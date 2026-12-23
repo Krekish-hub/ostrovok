@@ -208,6 +208,10 @@ fn covers_monitor(w: HWND) -> bool {
         if w.is_invalid() || w == GetShellWindow() {
             return false;
         }
+        // обычное окно, развёрнутое кнопкой: без панели Windows оно тоже занимает весь экран, но это не игра
+        if IsZoomed(w).as_bool() && GetWindowLongPtrW(w, GWL_STYLE) as u32 & WS_THICKFRAME.0 != 0 {
+            return false;
+        }
         let mut r = RECT::default();
         let mut m = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
         let ok = GetWindowRect(w, &mut r).is_ok()

@@ -243,7 +243,13 @@ nav button.icon sup{position:absolute;right:1px;top:-1px;margin:0;line-height:1}
 .app img,.app .stub{width:32px;height:32px;margin:0 auto 5px;display:grid;place-items:center;border-radius:9px;transition:transform .35s var(--out);pointer-events:none}
 .app .stub{background:var(--fill);font-size:14px;font-weight:600}
 .app:hover img,.app.sel img{transform:translateY(-2px) scale(1.08)}.app:active img{transform:scale(.9)}
-.app.pin::after{content:"";position:absolute;right:9px;top:8px;width:5px;height:5px;border-radius:3px;background:var(--shelf)}
+.app.pin::after{transition:opacity .15s;content:"";position:absolute;right:9px;top:8px;width:5px;height:5px;border-radius:3px;background:var(--shelf)}
+.app .pinb{position:absolute;right:3px;top:2px;width:22px;height:22px;border-radius:11px;display:grid;place-items:center;background:#3a3a40;color:var(--ink);opacity:0;transform:scale(.5);transition:opacity .16s,transform .3s var(--out),background .2s;pointer-events:none}
+.app:hover .pinb{opacity:1;transform:none;pointer-events:auto}
+.app .pinb:hover{background:var(--shelf);color:#000}
+.app .pinb svg{width:12px;height:12px}
+.app .pinb path+path{transition:opacity .2s}.app.pin .pinb path+path{opacity:0}
+.app.pin:hover::after{opacity:0}
 .app.held{opacity:.45}
 .app.go img{transform:translateY(-16px) scale(1.35);opacity:0;transition:transform .4s var(--out),opacity .3s}
 #p-start.on .app.in{animation:rise .45s var(--out) backwards;animation-delay:calc(var(--n)*16ms)}
@@ -412,6 +418,7 @@ nav .nest{display:block;width:24px;height:24px;margin:0 auto}
       <section class="page" id="p-dock">
         <div class="row set">Прятать панель<button class="sw" role="switch" id="d-hide" aria-label="Прятать панель"></button></div>
         <div class="row set">Размер<div class="row seg" id="d-size" role="radiogroup" aria-label="Размер панели"><i></i><button role="radio">Малый</button><button role="radio">Средний</button><button role="radio">Большой</button></div></div>
+        <div class="row set">Увеличение<div class="row seg" id="d-grow" role="radiogroup" aria-label="Увеличение значков под курсором"><i></i><button role="radio">Нет</button><button role="radio">Немного</button><button role="radio">Сильное</button></div></div>
         <div class="dim" id="d-hint" style="font-size:12px;margin-top:6px"></div>
       </section>
 
@@ -624,7 +631,7 @@ function render(){
   const at = tabs.indexOf(S.tab);
   $$('.page').forEach((p, n) => { p.style.setProperty('--from', n < at ? '-14px' : '14px'); p.classList.toggle('on', n === at) });
   const rows = Math.min(2, Math.ceil(S.files.length / 4));
-  const pageH = { start:232, shelf: rows ? rows * 86 + 50 : 104, home: S.bright == null ? 128 : 164, music:154, timer:120, notes: S.list.length ? Math.min(3, S.list.length) * 46 + 6 : 104, settings:232, dock:92, rings: 32 + 51 * Math.ceil(Object.keys(vals).length / 3) }[S.tab];
+  const pageH = { start:232, shelf: rows ? rows * 86 + 50 : 104, home: S.bright == null ? 128 : 164, music:154, timer:120, notes: S.list.length ? Math.min(3, S.list.length) * 46 + 6 : 104, settings:232, dock:126, rings: 32 + 51 * Math.ceil(Object.keys(vals).length / 3) }[S.tab];
   const pw = S.pet ? 1 : 0;                              // место для питомца
   const sizes = {
     idle: timing ? [176 + 18 * pw,34,17] : music ? [152 + 18 * pw,34,17] : [124 + 16 * pw,34,17], track: [364,56,28], peek: timing ? [288 + 32 * pw,40,20] : [268 + 32 * pw,40,20],
@@ -771,8 +778,10 @@ function drawApps(enter){
   grid.replaceChildren(...list.map((a, n) => {
     const b = document.createElement('button'), t = document.createElement('div');
     b.className = 'app' + (ids.includes(a.id) ? ' pin' : '') + (enter && n < 10 ? ' in' : '') + (n === A.sel ? ' sel' : '');
-    b.style.setProperty('--n', n); b.tabIndex = -1; b._a = a; b.title = a.name + '\nПравая кнопка: ' + (ids.includes(a.id) ? 'открепить' : 'закрепить');
+    b.style.setProperty('--n', n); b.tabIndex = -1; b._a = a; b.title = a.name;
     appIcon(b, a.id, a.name); t.className = 'clip'; t.textContent = a.name; b.append(t);
+    const p = document.createElement('span'); p.className = 'pinb'; p.title = ids.includes(a.id) ? 'Убрать из закреплённых' : 'Закрепить здесь и в нижней панели';
+    p.innerHTML = '<svg viewBox="0 0 12 12"><path d="M2 6h8"/><path d="M6 2v8"/></svg>'; b.append(p);
     return b;
   }));
   if (!list.length){ const d = document.createElement('div'); d.className = 'none'; d.textContent = A.all.length ? 'Ничего не нашлось' : 'Собираю список программ'; grid.append(d) }
@@ -816,7 +825,16 @@ function launch(b){
 function pinApp(b){
   const id = b._a.id, ids = pinned(), on = !ids.includes(id);
   A.pins = on ? [...ids, id] : ids.filter(p => p !== id); store.set('pins', A.pins);
-  if (find.value.trim()) b.classList.toggle('pin', on); else drawApps();
+  if (find.value.trim()){ b.classList.toggle('pin', on); b.querySelector('.pinb').title = on ? 'Убрать из закреплённых' : 'Закрепить здесь и в нижней панели'; return }
+  // видно, куда программа переехала: соседи расступаются, она летит на своё место
+  const at = () => new Map([...grid.querySelectorAll('.app')].map(b => [b._a.id, b.getBoundingClientRect()])), was = at(), k = grid.getBoundingClientRect().width / grid.offsetWidth || 1;
+  drawApps(); if (calm.matches) return;
+  const now = at(), view = grid.getBoundingClientRect();
+  grid.querySelectorAll('.app').forEach(b => {
+    const w = was.get(b._a.id), n = now.get(b._a.id); if (!w || n.top > view.bottom || w.left === n.left && w.top === n.top) return;
+    const me = b._a.id === id; if (me) b.style.zIndex = 2;
+    b.animate([{ transform:`translate(${(w.left - n.left) / k}px,${Math.max(-140, Math.min(200, (w.top - n.top) / k))}px)`, opacity: me ? 1 : .6 }, { transform:'none', opacity:1 }], { duration: me ? 420 : 320, easing:'cubic-bezier(.22,1,.36,1)' });
+  });
 }
 function pick(n){
   const all = [...grid.querySelectorAll('.app')]; if (!all.length) return;
@@ -847,9 +865,9 @@ $('#powers').onclick = e => {
   native({ t:'start', do:'power', id: what }); closeStart();
 };
 grid.addEventListener('contextmenu', e => { const b = e.target.closest('.app'); if (b) pinApp(b) });
-grid.addEventListener('click', e => { const b = e.target.closest('.app'); if (b && !A.moved) launch(b) });
+grid.addEventListener('click', e => { const b = e.target.closest('.app'); if (!b || A.moved) return; if (e.target.closest('.pinb')) pinApp(b); else launch(b) });
 // закреплённые можно переставлять мышью
-grid.addEventListener('pointerdown', e => { A.moved = false; const b = e.target.closest('.app.pin'); if (b && !e.button && !find.value.trim()) A.grab = { b, x: e.clientX, y: e.clientY } });
+grid.addEventListener('pointerdown', e => { A.moved = false; const b = !e.target.closest('.pinb') && e.target.closest('.app.pin'); if (b && !e.button && !find.value.trim()) A.grab = { b, x: e.clientX, y: e.clientY } });
 addEventListener('pointermove', e => {
   const g = A.grab; if (!g) return;
   if (!A.moved && Math.hypot(e.clientX - g.x, e.clientY - g.y) < 6) return;
@@ -1348,13 +1366,14 @@ $('#s-update').onclick = () => { if (newer) return getUpdate(); updButton('Пр�
 /* ---------- настройки ---------- */
 $('#s-upd').onclick = () => { S.upd = !S.upd; store.set('upd', S.upd); native({ t:'update', do:'auto', on: S.upd }); settings(); if (!S.upd) offer() };
 $('#s-track').onclick = () => { S.track = !S.track; store.set('track', S.track); settings() };
-const dockLook = { hide:true, size:1, ...store.get('dock', {}) };
+const dockLook = { hide:true, size:1, grow:2, ...store.get('dock', {}) };
 function lookDock(){
-  $('#d-hide').ariaChecked = dockLook.hide; $('#d-size').style.setProperty('--at', dockLook.size); $$('#d-size button').forEach((b, n) => b.ariaChecked = n === dockLook.size);
+  $('#d-hide').ariaChecked = dockLook.hide;
+  for (const k of ['size', 'grow']){ $('#d-' + k).style.setProperty('--at', dockLook[k]); $$(`#d-${k} button`).forEach((b, n) => b.ariaChecked = n === dockLook[k]) }
   $('#d-hint').textContent = dockLook.hide ? 'Подведите курсор к нижнему краю, и она выедет' : 'Под панель внизу экрана выделено место';
 }
 $('#d-hide').onclick = () => { dockLook.hide = !dockLook.hide; store.set('dock', dockLook); lookDock() };
-$('#d-size').onclick = e => { const n = [...$('#d-size').querySelectorAll('button')].indexOf(e.target.closest('button')); if (n >= 0 && n !== dockLook.size){ dockLook.size = n; store.set('dock', dockLook); lookDock() } };
+for (const k of ['size', 'grow']) $('#d-' + k).onclick = e => { const n = [...$('#d-' + k).querySelectorAll('button')].indexOf(e.target.closest('button')); if (n >= 0 && n !== dockLook[k]){ dockLook[k] = n; store.set('dock', dockLook); lookDock() } };
 $('#to-tasks').onclick = () => { native({ t:'tasks' }); S.open = false; render() };
 $('#to-dock').onclick = () => openTab('dock'); lookDock();
 function settings(){ $('#to-dock').hidden = S.bar !== 'dock'; $('#s-upd').ariaChecked = S.upd; $$('#s-bar button').forEach((b, n) => { b.ariaChecked = b.dataset.bar === S.bar; if (b.dataset.bar === S.bar) $('#s-bar').style.setProperty('--at', n) }); $('#s-track').ariaChecked = S.track; $('#s-pet').ariaChecked = S.pet; $('#s-auto').ariaChecked = S.auto; $('#s-notes').ariaChecked = S.notes; $('#s-sound').ariaChecked = S.sound }

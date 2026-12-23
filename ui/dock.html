@@ -15,7 +15,7 @@ svg{display:block;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:
 #dock:not(.up){transition-duration:.38s;transition-timing-function:cubic-bezier(.5,0,.8,.4)}
 #bar{position:absolute;left:0;bottom:8px;height:62px;border-radius:22px;background:linear-gradient(#17171bf2,#060608f2);
   box-shadow:0 0 0 .5px #000a,0 10px 30px -8px #000b,inset 0 0 0 1px #ffffff1a,inset 0 1px 0 #ffffff1f;will-change:transform,width}
-.it{position:absolute;left:0;bottom:8px;width:44px;height:62px;transform-origin:50% 100%}
+.it{position:absolute;left:0;bottom:8px;width:44px;height:62px;transform-origin:50% 100%;will-change:transform}
 .pic{position:absolute;left:0;bottom:11px;width:44px;height:44px;transform-origin:50% 100%;display:grid;place-items:center;will-change:transform}
 .pic img{width:44px;height:44px;-webkit-user-drag:none;transition:filter .15s}
 .it.held{z-index:2}
@@ -28,6 +28,7 @@ svg{display:block;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:
 .dot{position:absolute;left:50%;bottom:4px;width:4px;height:4px;margin-left:-2px;border-radius:2px;background:#ffffffa0;transform:scale(0);transition:transform .35s var(--out),width .35s var(--out),margin .35s var(--out),background .25s}
 .run .dot{transform:none}
 .front .dot{width:14px;margin-left:-7px;background:var(--blue)}
+.back .dot{transform:none;background:#ffffff45}
 .sep::before{content:"";position:absolute;left:21.500px;bottom:15px;width:1px;height:32px;background:#ffffff26}
 #tip{position:absolute;left:0;bottom:0;padding:.4em .9em;border-radius:.9em;background:#0b0b0ef5;box-shadow:0 4px 16px -4px #000a,inset 0 0 0 1px #ffffff1a;white-space:nowrap;max-width:24em;overflow:hidden;text-overflow:ellipsis;font-size:calc(12.500px*var(--u,1));opacity:0;pointer-events:none;transition:opacity .14s}
 #tip.on{opacity:1}
@@ -79,13 +80,16 @@ svg{display:block;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:
 .box .foot{display:flex;justify-content:space-between;align-items:center;gap:.6em;margin-top:.5em;color:var(--dim)}
 .box .foot button{height:2em;padding:0 .850em;border-radius:1em;color:var(--dim);white-space:nowrap;transition:color .2s,background .2s}
 .box .foot button:hover{color:var(--ink);background:var(--fill)}
+#tray .cap{height:1.500em;margin-bottom:.45em;padding:0 .4em;text-align:center;line-height:1.500em;color:var(--dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;transition:color .2s}
+#tray .cap.on{color:var(--ink)}
 #tray .grid{display:grid;grid-template-columns:repeat(var(--n,5),3.1em);gap:.3em;justify-content:center;min-height:3.1em}
 #tray .grid button{height:3.1em;border-radius:.9em;display:grid;place-items:center;transition:background .2s,transform .35s var(--out)}
 #tray .grid button:hover{background:var(--fill)}
 #tray .grid button:active{transform:scale(.9)}
 #tray img{width:1.700em;height:1.700em;-webkit-user-drag:none}
-#tray .foot span{flex:1;min-width:0;padding-left:.4em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-#tray{min-width:19.500em;max-width:24em}
+#tray .foot{justify-content:center}
+/* ширина зависит только от числа значков: от названий карточка не должна шевелиться */
+#tray{width:calc(var(--w,5)*3.4em + 1.540em)}
 #cal{width:22em}
 #cal .now{display:flex;align-items:baseline;justify-content:space-between;padding:0 .5em .6em}
 #cal .now b{font-size:2.300em;font-weight:600;letter-spacing:-.02em;font-variant-numeric:tabular-nums}
@@ -134,7 +138,7 @@ svg{display:block;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:
   <div class="line" id="q-sun"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 3v1.500M12 19.500V21M3 12h1.500M19.500 12H21M5.600 5.600l1.100 1.100M17.300 17.300l1.100 1.100M5.600 18.400l1.100-1.100M17.300 6.700l1.100-1.100"/></svg><div class="bar" data-lvl="bright"><i><em></em></i></div><span class="num"></span><span class="more"></span></div>
   <div class="foot"><button id="q-all">Все параметры</button></div>
 </div>
-<div class="box" id="tray"><div class="grid"></div><div class="foot"><span></span><button id="t-win" title="Если какого-то значка здесь нет">Панель Windows</button></div></div>
+<div class="box" id="tray"><div class="cap"></div><div class="grid"></div><div class="foot"><button id="t-win" title="Если какого-то значка здесь нет">Панель Windows</button></div></div>
 <div class="box" id="cal"><div class="now"><b></b><span></span></div>
   <div class="head"><b></b><button data-go="-1" aria-label="Прошлый месяц"><svg viewBox="0 0 24 24"><path d="M14.500 6 8.500 12l6 6"/></svg></button><button data-go="0" aria-label="Сегодня"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.500"/></svg></button><button data-go="1" aria-label="Следующий месяц"><svg viewBox="0 0 24 24"><path d="m9.500 6 6 6-6 6"/></svg></button></div>
   <div class="week"></div><div class="days"></div><div class="foot"><span></span><button id="c-note">Уведомления Windows</button></div></div>
@@ -145,22 +149,22 @@ const $ = s => document.querySelector(s);
 const native = m => window.ipc && window.ipc.postMessage(JSON.stringify(m));
 const store = { get(k, d){ try{ return JSON.parse(localStorage[k]) ?? d }catch{ return d } }, set(k, v){ try{ localStorage[k] = JSON.stringify(v) }catch{} } };
 const calm = matchMedia('(prefers-reduced-motion:reduce)');
-const D = { names:{}, icons:{}, asked:new Set(), run:[], front:0, lang:'', pins: store.get('pins', []), mouse:null, over:false, menu:null, drag:null, quick:false, hide:true, early:true };
+const D = { names:{}, icons:{}, asked:new Set(), run:[], alive:[], front:0, lang:'', pins: store.get('pins', []), mouse:null, over:false, menu:null, drag:null, quick:false, hide:true, early:true };
 /* ---------- вид: размер и нужно ли прятаться. Меняют его в настройках островка ---------- */
-const sizes = [.66, .8, 1];
+const GROW = .62, sizes = [.66, .8, 1], grows = [0, .3, GROW];
 function look(){
-  const l = store.get('dock', {}), size = sizes[l.size ?? 1] ?? .8; D.hide = l.hide !== false;
+  const l = store.get('dock', {}), size = sizes[l.size ?? 1] ?? .8; D.hide = l.hide !== false; D.grow = grows[l.grow ?? 2] ?? GROW;
   document.documentElement.style.setProperty('--u', 1 / size); native({ t:'dock', do:'look', hide: D.hide, size });
 }
 // спрятанная панель выезжает к курсору у нижнего края и на пустом рабочем столе
 let downT, up = false;
 function reveal(){
-  const need = !D.hide || D.over || D.menu || D.quick || D.box || D.drag || D.early || !D.front;
+  const need = !D.gone && (!D.hide || D.over || D.menu || D.quick || D.box || D.drag || D.early || !D.front);
   clearTimeout(downT);
   const set = on => { if (up === on) return; up = on; $('#dock').classList.toggle('up', on); kick() };
-  if (need) set(D.ready); else downT = setTimeout(() => set(false), 420);
+  if (need) set(D.ready); else if (D.gone) set(false); else downT = setTimeout(() => set(false), 420);
 }
-const ICON = 44, SLOT = 54, GROW = .62, REACH = 135;
+const ICON = 44, SLOT = 54, REACH = 135;
 const wide = it => it.tool === 'clock' ? 80 : SLOT, half = it => it.tool === 'clock' ? 34 : ICON / 2;
 
 /* ---------- из чего состоит панель ---------- */
@@ -177,7 +181,7 @@ const items = new Map();                                 // ключ -> элем
 let order = [];
 const wins = key => D.run.filter(w => w.key === key);
 function wanted(){
-  const pins = D.pins.filter(id => D.names[id]), run = [...new Set(D.run.map(w => w.key))].filter(k => !pins.includes(k));
+  const pins = D.pins.filter(id => D.names[id] || D.drag?.it.key === id), run = [...new Set(D.run.map(w => w.key))].filter(k => !pins.includes(k));
   // новые программы встают в конец и потом места не меняют
   run.sort((a, b) => (items.get(a)?.born ?? Infinity) - (items.get(b)?.born ?? Infinity));
   return ['#start', '|1', ...pins, ...(run.length ? ['|2', ...run] : []), '|3', '#tasks', '#tray', '#lang', '#quick', '#clock'];
@@ -204,6 +208,7 @@ function draw(){
     if (it.tool) continue;
     const w = wins(k); it.name = D.names[k] || w[0]?.name || '';
     it.el.classList.toggle('run', !!w.length); it.el.classList.toggle('front', w.some(x => x.h === D.front));
+    it.back = !w.length && D.alive.includes(k); it.el.classList.toggle('back', it.back);   // окна закрыты, но программа работает
     if (w.length && it.wait) it.wait = false;
     const url = D.icons[k];
     if (url && it.url !== url){ it.url = url; const i = new Image(); i.src = url; i.draggable = false; it.pic.replaceChildren(i) }
@@ -211,23 +216,24 @@ function draw(){
   }
   const need = list.filter(k => !'#|'.includes(k[0]) && !D.icons[k] && !D.asked.has(k));
   if (need.length){ need.forEach(k => D.asked.add(k)); native({ t:'dock', do:'icons', ids: need }) }
-  if (swapped){ layout(); for (const [k, it] of items) if (before.has(k)) it.off += before.get(k) - it.x }
+  if (swapped){ layout(); for (const [k, it] of items) if (before.has(k)) it.off = (it.off || 0) + before.get(k) - it.x }
   kick();
 }
 
 /* ---------- увеличение под курсором ---------- */
-let raf = 0, last = 0, wake = 0, rect = '';
+let raf = 0, last = 0, wake = 0, rect = '', held = null, eye = null;     // eye: курсор, сглаженный по времени
 const line = () => [...items.values()].filter(it => !it.gone || it.a > .01).sort((a, b) => place(a) - place(b));
 const place = it => { const n = order.indexOf(it.key); return n < 0 ? (it.at ?? 99) + .5 : (it.at = n) };
 function layout(){
   const all = line(), mid = innerWidth / 2;
   // места без увеличения: от них считаем и размер, и то, какая точка панели под курсором
   let total = 0; for (const it of all){ it.w0 = (it.sep ? 15 : wide(it)) * it.a; it.r0 = total; total += it.w0 }
-  const left0 = mid - total / 2, m = D.mouse == null ? null : Math.max(0, Math.min(total, D.mouse - left0));
+  const left0 = mid - total / 2, m = eye == null ? null : Math.max(0, Math.min(total, eye - left0));
   let x = 0, map = 0;
   for (const it of all){
     const d = m == null ? 9e9 : Math.abs(m - it.r0 - it.w0 / 2);
-    it.goal = it.sep || d > REACH ? 1 : 1 + (it.tool === 'clock' ? .25 : GROW) * wake * Math.cos(d / REACH * Math.PI / 2) ** 2;
+    // размер берём сразу, без своей задержки: иначе он отстаёт от положения панели и она дёргается
+    it.s = it.sep || d > REACH ? 1 : 1 + (it.tool === 'clock' ? D.grow * .4 : D.grow) * wake * Math.cos(d / REACH * Math.PI / 2) ** 2;
     const w = it.w0 * it.s;
     if (m != null && m >= it.r0 && m <= it.r0 + it.w0 + .01) map = x + (it.w0 ? (m - it.r0) / it.w0 : 0) * w;
     it.x = x + w / 2; x += w;
@@ -235,18 +241,29 @@ function layout(){
   // точка под курсором остаётся на месте, панель растёт в обе стороны от неё
   const left = m == null ? mid - x / 2 : (mid - x / 2) * (1 - wake) + (left0 + m - map) * wake;
   for (const it of all) it.x += left;
-  return { left, width: x };
+  return { left, width: x, left0, width0: total };
+}
+// пружина без перелёта: трогается и останавливается мягко, сколько бы раз ни сменилась цель
+function glide(o, k, to, w, dt){
+  const vk = k + 'V', x = (o[k] || 0) - to, v = o[vk] || 0, j = v + w * x, e = Math.exp(-w * dt);
+  const nx = (x + j * dt) * e, nv = (v - w * j * dt) * e;
+  if (Math.abs(nx) < .05 && Math.abs(nv) < 1){ o[k] = to; o[vk] = 0; return false }
+  o[k] = to + nx; o[vk] = nv; return true;
 }
 function frame(now){
   const dt = Math.min(.05, (now - last) / 1000); last = now; let busy = false;
   const near = (v, to, speed) => { const n = to + (v - to) * Math.exp(-dt * speed); if (Math.abs(n - to) < .001) return to; busy = true; return n };
-  wake = near(wake, D.over && !D.menu && !D.quick && (!D.box || D.box === 'peek') && up ? 1 : 0, 14); if (!wake && !D.over) D.mouse = null;
+  const g = D.drag?.moved ? D.drag : null;
+  // пока значок несут, увеличения нет: места стоят ровно, и видно, куда он встанет
+  wake = near(wake, D.over && !g && !D.menu && !D.quick && (!D.box || D.box === 'peek') && up ? 1 : 0, 13); if (!wake && !D.over) D.mouse = null;
+  if (D.mouse == null) eye = null; else if (eye == null || wake < .02) eye = D.mouse;
+  else { const n = D.mouse + (eye - D.mouse) * Math.exp(-dt * 26); if (Math.abs(n - D.mouse) < .05) eye = D.mouse; else { eye = n; busy = true } }
   for (const [k, it] of items){
-    it.a = near(it.a, it.gone ? 0 : 1, 11); it.off = near(it.off, 0, 14);
+    it.a = near(it.a, it.gone ? 0 : 1, 11); if (glide(it, 'off', 0, 19, dt)) busy = true;
     if (it.gone && it.a < .01){ it.el.remove(); items.delete(k) }
   }
-  const b = layout();
-  for (const it of items.values()) it.s = near(it.s, it.goal ?? 1, 26);
+  const b = layout(), hot = !D.grow && wake ? under() : null;
+  if (g){ g.grab = near(g.grab, 0, 12); g.it.off = D.mouse - g.grab - g.it.x; g.it.offV = 0 }   // взятый значок едет за курсором
   $('#bar').style.transform = `translateX(${b.left - 9}px)`; $('#bar').style.width = b.width + 18 + 'px';
   for (const it of items.values()){
     let y = 0;
@@ -255,10 +272,9 @@ function frame(now){
       if (t >= 1 && !it.wait || t > 9){ it.hop = 0; y = 0 } else if (Math.floor(t) !== it.n){ it.n = Math.floor(t); if (!it.wait && t >= 1){ it.hop = 0; y = 0 } }
       busy = true;
     }
-    const held = D.drag?.moved && D.drag.it === it && D.mouse != null;      // взятый значок едет за курсором
-    it.lift = near(it.lift || 0, held ? 1 : 0, 18); y += it.lift * 9;
-    it.el.style.transform = `translateX(${(held ? D.mouse : it.x + it.off) - half(it)}px)`; it.el.style.opacity = it.a;
-    if (it.pic) it.pic.style.transform = `translateY(${-y}px) scale(${it.s * (.4 + .6 * it.a)})`;
+    it.lift = near(it.lift || 0, g?.it === it ? 1 : 0, 16); it.hot = near(it.hot || 0, it === hot ? 1 : 0, 18); y += it.lift * 9 + it.hot * 4;
+    it.el.style.transform = `translateX(${it.x + it.off - half(it)}px)`; it.el.style.opacity = it.a;
+    if (it.pic) it.pic.style.transform = `translateY(${-y}px) scale(${it.s * (.4 + .6 * it.a) * (1 + .1 * it.lift)})`;
   }
   tip(); area(b);
   raf = busy ? requestAnimationFrame(frame) : 0;
@@ -267,8 +283,13 @@ function kick(){ if (!raf){ last = performance.now(); raf = requestAnimationFram
 // где панель ловит мышь; остальное окно прозрачно и для нажатий
 function area(b){
   const pop = D.menu ? $('#menu') : D.quick ? $('#quick') : D.box ? $('#' + D.box) : null, m = pop && { left: pop.offsetLeft, right: pop.offsetLeft + pop.offsetWidth };
-  const l = Math.round(m ? Math.min(b.left - 9, m.left) : b.left - 9), r = Math.round(m ? Math.max(b.left + b.width + 9, m.right) : b.left + b.width + 9);
-  const v = up ? [l, m ? Math.round(innerHeight - 84 - pop.offsetHeight) : innerHeight - (wake > .3 ? 92 : 70), r - l] : [0, innerHeight, 0];
+  // с запасом и ступеньками: край панели движется, а курсор не должен оказаться снаружи; и программу не будим каждый кадр
+  let l = Math.min(b.left, b.left0) - 16, r = Math.max(b.left + b.width, b.left0 + b.width0) + 16;
+  if (m){ l = Math.min(l, m.left); r = Math.max(r, m.right) }
+  // под курсором область только растёт: закрылось окно, панель стала уже, но прятаться ей ещё рано
+  if (D.over && up && held){ l = Math.min(l, held[0]); r = Math.max(r, held[1]) }
+  l = Math.floor(l / 12) * 12; r = Math.ceil(r / 12) * 12; held = [l, r];
+  const v = up ? [l, m ? Math.round(innerHeight - 84 - pop.offsetHeight) : innerHeight - (wake * D.grow > .18 ? 92 : 74), r - l] : [0, innerHeight, 0];
   if (v.join() !== rect){ rect = v.join(); native({ t:'dock', do:'rect', x: v[0], y: v[1], w: v[2] }) }
 }
 function under(){
@@ -278,7 +299,8 @@ function under(){
 function tip(){
   const it = D.menu || D.quick || D.box || D.drag?.moved ? null : under(), el = $('#tip'); el.classList.toggle('on', !!it);
   if (!it) return;
-  if (el.textContent !== it.name){ el.textContent = it.name; el._w = el.offsetWidth }
+  const text = it.back ? it.name + ' · работает в фоне' : it.name;
+  if (el.textContent !== text){ el.textContent = text; el._w = el.offsetWidth }
   const x = Math.max(4, Math.min(innerWidth - el._w - 4, it.x - el._w / 2));
   el.style.transform = `translate(${x}px,${-(8 + 11 + ICON * it.s + 12)}px)`;
 }
@@ -304,10 +326,12 @@ function menu(it){
     el.replaceChildren();
     w.slice(0, 5).forEach(x => add(x.title, () => native({ t:'dock', do:'show', h: x.h })));
     if (w.length) el.append(document.createElement('hr'));
-    if (D.names[it.key]){
-      if (w.length) add('Новое окно', () => native({ t:'dock', do:'launch', id: it.key }));
+    // программу без ярлыка тоже можно закрепить: запоминаем её саму
+    const listed = !!D.names[it.key], file = /^[a-z]:\\.+\.exe$/i.test(it.key);
+    if (listed && w.length) add('Новое окно', () => native({ t:'dock', do:'launch', id: it.key }));
+    if (listed || file){
       const on = D.pins.includes(it.key);
-      add(on ? 'Открепить' : 'Закрепить', () => { D.pins = on ? D.pins.filter(p => p !== it.key) : [...D.pins, it.key]; store.set('pins', D.pins); draw() });
+      add(on ? 'Открепить' : 'Закрепить', () => { D.pins = on ? D.pins.filter(p => p !== it.key) : [...D.pins, it.key]; store.set('pins', D.pins); if (file && on === listed) native({ t:'dock', do:'own', id: it.key, on: !on }); if (!on) D.names[it.key] ??= it.name; draw() });
     }
     if (w.length) add(w.length > 1 ? 'Закрыть все окна' : 'Закрыть', () => w.forEach(x => native({ t:'dock', do:'close', h: x.h })), 'bad');
     el.style.left = Math.max(6, Math.min(innerWidth - el.offsetWidth - 6, it.x - el.offsetWidth / 2)) + 'px';
@@ -334,9 +358,15 @@ function box(id, it){
   reveal(); kick();
 }
 // значки программ: нажатия передаём им самим, вместе с правой кнопкой и двойным щелчком
-const T = { els: new Map() };
+const T = { els: new Map(), empty:false, wait:0 };
+// название под курсором; между соседними значками прежнее не гаснет, чтобы строка не мигала
+function cap(name){
+  clearTimeout(T.wait); const el = $('#tray .cap'), set = () => { el.classList.toggle('on', !!name); el.textContent = name || (T.empty ? 'Пока пусто' : 'Значки программ') };
+  if (name || !el.classList.contains('on')) set(); else T.wait = setTimeout(set, 160);
+}
 function tray(list){
-  const grid = $('#tray .grid'); $('#tray').style.setProperty('--n', Math.min(6, Math.max(4, Math.ceil(Math.sqrt(list.length * 1.8)))));
+  const grid = $('#tray .grid'), cols = Math.min(6, Math.max(5, Math.ceil(Math.sqrt(list.length * 1.8))));
+  $('#tray').style.setProperty('--w', cols); $('#tray').style.setProperty('--n', Math.max(1, Math.min(cols, list.length)));
   for (const [id, b] of T.els) if (!list.some(i => i.id === id)){ b.remove(); T.els.delete(id) }
   for (const i of list){
     let b = T.els.get(i.id);
@@ -344,12 +374,12 @@ function tray(list){
       b = document.createElement('button'); b.append(new Image()); b.firstChild.draggable = false; T.els.set(i.id, b); grid.append(b);
       const tell = (button, e) => native({ t:'dock', do:'icon', id: i.id, button, double: e.detail > 1 && e.detail % 2 === 0 });
       b.onclick = e => tell(0, e); b.onauxclick = e => { if (e.button === 1) tell(1, e) }; b.oncontextmenu = e => { e.preventDefault(); e.stopPropagation(); tell(2, e) };
-      b.onpointerenter = () => $('#tray .foot span').textContent = b._tip; b.onpointerleave = () => $('#tray .foot span').textContent = '';
+      b.onpointerenter = () => cap(b._tip); b.onpointerleave = () => cap('');
     }
-    b._tip = i.tip; b.ariaLabel = i.tip; if (b.matches(':hover')) $('#tray .foot span').textContent = i.tip;
+    b._tip = i.tip; b.ariaLabel = i.tip; if (b.matches(':hover')) cap(i.tip);
     const url = i.url || ''; if (b._url !== url){ b._url = url; b.firstChild.src = url }
   }
-  if (!list.length) $('#tray .foot span').textContent = 'Пока пусто';
+  T.empty = !list.length; if (!$('#tray .cap').classList.contains('on')) cap('');
   if (D.box === 'tray'){ fit($('#tray'), D.at); kick() }
 }
 $('#t-win').onclick = () => { native({ t:'dock', do:'windows' }); box(null) };
@@ -470,35 +500,55 @@ addEventListener('pointermove', e => {
   if (!(D.peek && e.target.closest('#peek'))) D.mouse = e.clientX;
   aim(e); if (!window.ipc) { const o = innerHeight - e.clientY < 92 || !!D.menu || D.quick; if (o !== D.over) window.fromNative({ t:'hover', on:o }) }
   const g = D.drag;
-  if (g && (g.moved || Math.abs(e.clientX - g.x) > 7)){
+  if (g && (g.moved || Math.hypot(e.clientX - g.x, e.clientY - g.y) > 7)){
     if (g.it.tool){ D.drag = null; return kick() }
-    g.moved = true; g.it.el.classList.add('held'); const to = under();
-    // среди закреплённых меняем место или закрепляем, среди остальных открытых меняем порядок
-    if (to && to !== g.it && !to.tool && !g.it.tool && Date.now() - (g.at || 0) > 160){
-      if (D.pins.includes(to.key) && D.names[g.it.key]){
-        g.at = Date.now(); const from = D.pins.indexOf(g.it.key), p = D.pins.filter(k => k !== g.it.key), n = p.indexOf(to.key);
-        p.splice(from >= 0 && from < D.pins.indexOf(to.key) ? n + 1 : n, 0, g.it.key); D.pins = p; draw();
-      } else if (!D.pins.includes(to.key) && !D.pins.includes(g.it.key)){
-        g.at = Date.now(); const run = order.slice(order.indexOf('|2') + 1, order.indexOf('|3')), ages = run.map(k => items.get(k).born), n = run.indexOf(to.key);
-        run.splice(run.indexOf(g.it.key), 1); run.splice(n, 0, g.it.key); run.forEach((k, i) => items.get(k).born = ages[i]); draw();
-      }
+    if (!g.moved){
+      g.moved = true; g.grab = D.mouse - g.it.x - g.it.off; g.pins = D.pins; g.it.el.classList.add('held');
+      try{ $('#items').setPointerCapture(e.pointerId) }catch{}           // уведут за край окна: значок не потеряется
     }
+    part(g);
   }
   kick();
 });
+/* Куда встанет значок: соседи расступаются, и на его месте остаётся пустая ячейка. Ячейки одинаковые и стоят на месте,
+   поэтому берём ближайшую к курсору, с небольшим запасом, чтобы на границе соседи не метались. */
+function part(g){
+  const it = g.it, two = order.indexOf('|2'), three = order.indexOf('|3'), end = two < 0 ? three : two, key = it.key;
+  const pins = order.slice(2, end), run = two < 0 ? [] : order.slice(two + 1, three), mine = g.pins.includes(key);
+  const first = k => { const b = layout(); return b.left0 + items.get(k).r0 }, x = D.mouse;   // решает курсор, а не край значка
+  // свою ячейку программа из второй половины получает, только когда её принесли к закреплённым
+  const from = pins.length ? first(pins[0]) : first('|1') + 15, to = from + pins.length * SLOT, can = D.names[key] || /^[a-z]:\\.+\.exe$/i.test(key);
+  const here = mine || can && x < to + (pins.includes(key) ? 4 : -4);
+  const slot = (list, start) => {
+    const now = list.indexOf(key), n = Math.max(0, Math.min(list.length - (now < 0 ? 0 : 1), Math.round((x - start - SLOT / 2) / SLOT)));
+    const far = i => Math.abs(x - start - (i + .5) * SLOT); return now >= 0 && far(n) > far(now) - 6 ? now : n;
+  };
+  if (here){
+    const n = slot(pins, from), p = pins.filter(k => k !== key); p.splice(n, 0, key);
+    if (p.join() !== pins.join()){ D.pins = [...p, ...g.pins.filter(k => !p.includes(k) && !D.names[k])]; draw() }   // пропавшие из списка не теряем
+  } else if (pins.includes(key)){ D.pins = g.pins; draw() }                // передумал закреплять, вернулся к открытым
+  else if (run.length > 1){
+    const n = slot(run, first(run[0])), p = run.filter(k => k !== key), ages = run.map(k => items.get(k).born).sort((a, b) => a - b); p.splice(n, 0, key);
+    if (p.join() !== run.join()){ p.forEach((k, i) => items.get(k).born = ages[i]); draw() }
+  }
+}
 addEventListener('pointerdown', e => {
   if (e.target.closest('#menu,#quick,.box')) return;
   if (D.menu){ menu(null); return }
   if (D.quick){ quick(false); return }
   if (D.box === 'tray' || D.box === 'cal'){ box(null); return }
   clearTimeout(peekT); peekT = 0; if (D.peek) box(null);
-  const it = under(); if (it && !e.button) D.drag = { it, x: e.clientX };
+  const it = under(); if (it && !e.button) D.drag = { it, x: e.clientX, y: e.clientY };
 });
 addEventListener('pointerup', e => {
-  const g = D.drag; D.drag = null; if (!g || e.button) return;
-  if (g.moved){ store.set('pins', D.pins); if (D.mouse != null) g.it.off = D.mouse - g.it.x; g.it.el.classList.remove('held') } else if (under() === g.it) press(g.it);
+  const g = D.drag; if (!g || e.button) return; D.drag = null;
+  if (g.moved){
+    store.set('pins', D.pins); eye = D.mouse; g.it.el.classList.remove('held'); reveal();
+    if (!D.names[g.it.key] && D.pins.includes(g.it.key)){ native({ t:'dock', do:'own', id: g.it.key, on:true }); D.names[g.it.key] = g.it.name }
+  } else if (under() === g.it) press(g.it);
   kick();
 });
+addEventListener('pointercancel', () => { const g = D.drag; D.drag = null; if (g?.moved){ D.pins = g.pins; g.it.el.classList.remove('held'); draw() } });
 addEventListener('auxclick', e => { if (e.target.closest('.box')) return; const it = under(); if (e.button === 1 && it && !it.tool && D.names[it.key]) native({ t:'dock', do:'launch', id: it.key }) });
 addEventListener('contextmenu', e => { e.preventDefault(); if (e.target.closest('.box')) return; const it = under(); if (it && !it.tool) menu(it) });
 addEventListener('wheel', e => e.preventDefault(), { passive:false });
@@ -509,6 +559,9 @@ addEventListener('resize', kick);
 /* ---------- события от Windows ---------- */
 let leaveT, earlyT;
 window.fromNative = m => {
+  // островок унесли на другой экран: уезжаем здесь и показываемся там
+  if (m.t === 'away'){ D.gone = true; D.over = false; D.drag = null; menu(null); quick(false); box(null); reveal() }
+  if (m.t === 'here'){ D.gone = false; D.over = false; D.mouse = null; D.early = true; clearTimeout(earlyT); earlyT = setTimeout(() => { D.early = false; reveal() }, 1800); reveal(); kick() }
   if (m.t === 'hover'){
     clearTimeout(leaveT); D.over = m.on; if (m.x != null) D.mouse = m.x;
     if (!m.on){ if (D.drag?.moved) D.drag.it.el.classList.remove('held'); D.drag = null; clearTimeout(peekT); peekT = 0; if (D.menu || D.quick || D.box) leaveT = setTimeout(() => { menu(null); quick(false); box(null) }, D.peek ? 220 : D.menu ? 350 : 700) } else tick();
@@ -522,7 +575,7 @@ window.fromNative = m => {
   if (m.t === 'join') setTimeout(() => { if (D.quick) native({ t:'dock', do:'nets' }) }, 2500);
   if (m.t === 'names'){ D.names = m.map; draw() }
   if (m.t === 'icons'){ Object.assign(D.icons, m.map); draw() }
-  if (m.t === 'run'){ D.run = m.list; D.front = m.front; D.lang = m.lang; draw();
+  if (m.t === 'run'){ D.run = m.list; D.alive = m.alive || []; D.front = m.front; D.lang = m.lang; draw();
     if (D.peek){ const now = wins(D.peek.key).map(w => w.h).join(); if (!now) box(null); else if (now !== [...$('#peek').children].map(s => s._h).join()) box('peek', D.peek) } if (!D.ready){ D.ready = true; earlyT = setTimeout(() => { D.early = false; reveal() }, 2600) } reveal() }
 };
 look(); level('bright'); draw(); native({ t:'dock', do:'ready' });

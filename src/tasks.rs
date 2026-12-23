@@ -67,19 +67,59 @@ unsafe extern "system" {
     fn NtQuerySystemInformation(class: i32, out: *mut c_void, len: u32, need: *mut u32) -> i32;
 }
 
-struct Proc {
-    pid: u32,
+/// Полный путь процесса, который нас к себе не пускает: запущен от другого пользователя или системой.
+#[repr(C)]
+struct Image {
+    pid: usize,
+    name: UNICODE_STRING,
+}
+
+fn image(pid: u32) -> Option<String> {
+    let mut buf = vec![0u16; 1024];
+    let mut q = Image { pid: pid as usize, name: UNICODE_STRING { Length: 0, MaximumLength: 2048, Buffer: PWSTR(buf.as_mut_ptr()) } };
+    let r = unsafe { NtQuerySystemInformation(88, &mut q as *mut _ as _, size_of::<Image>() as u32, std::ptr::null_mut()) };
+    let full = String::from_utf16_lossy(&buf[..q.name.Length as usize / 2]);
+    if r < 0 || full.is_empty() {
+        return None;
+    }
+    // «\Device\HarddiskVolume5\Happ\Happ.exe» -> «D:\Happ\Happ.exe»
+    ('A'..='Z').find_map(|d| {
+        let mut to = [0u16; 512];
+        let n = unsafe { QueryDosDeviceW(&HSTRING::from(format!("{d}:")), Some(&mut to)) } as usize;
+        let device = String::from_utf16_lossy(&to[..to.iter().position(|&c| c == 0).unwrap_or(0).min(n)]);
+        full.strip_prefix(&device).filter(|rest| !device.is_empty() && rest.starts_with('\\')).map(|rest| format!("{d}:{rest}"))
+    })
+}
+
+/// Пути программ, которые запустили этот процесс, от ближайшей.
+pub fn parents(pid: u32) -> Vec<String> {
+    let all: HashMap<u32, (u32, i64)> = processes().into_iter().map(|p| (p.pid, (p.parent, p.created))).collect();
+    let (mut out, mut at) = (Vec::new(), pid);
+    while let Some((parent, born)) = all.get(&at).copied().filter(|_| out.len() < 4) {
+        // номер закрывшегося родителя мог достаться чужому процессу, он моложе
+        if all.get(&parent).is_none_or(|p| p.1 > born) {
+            break;
+        }
+        let Some(p) = path(parent) else { break };
+        out.push(p);
+        at = parent;
+    }
+    out
+}
+
+pub struct Proc {
+    pub pid: u32,
     parent: u32,
-    created: i64,
+    pub created: i64,
     time: i64,
     memory: i64,
     io: i64,
     threads: u32,
-    name: String,
+    pub name: String,
 }
 
 /// Все процессы одним запросом: прав на каждый из них для этого не нужно.
-fn processes() -> Vec<Proc> {
+pub fn processes() -> Vec<Proc> {
     let mut buf: Vec<u64> = vec![0; 1 << 17];
     loop {
         let mut need = 0;
@@ -109,9 +149,9 @@ fn processes() -> Vec<Proc> {
     }
 }
 
-fn path(pid: u32) -> Option<String> {
+pub fn path(pid: u32) -> Option<String> {
     unsafe {
-        let p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let Ok(p) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return image(pid) };
         let mut name = vec![0u16; 1024];
         let mut n = name.len() as u32;
         let ok = QueryFullProcessImageNameW(p, PROCESS_NAME_WIN32, PWSTR(name.as_mut_ptr()), &mut n).is_ok();

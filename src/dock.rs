@@ -1,16 +1,16 @@
 //! Нижняя панель вместо панели задач: какие окна открыты, какой программе они принадлежат,
 //! место внизу экрана (его по нашей заявке выделяет сама Windows) и область мыши.
 use crate::sys::Pace;
-use crate::{start, Hit, Msg};
+use crate::{start, tasks, Hit, Msg};
 use serde_json::{json, Map, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::Mutex;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 use tao::event_loop::EventLoopProxy;
-use windows::core::{Interface, GUID, HSTRING};
+use windows::core::HSTRING;
 use windows::Win32::Foundation::*;
 use windows::Win32::Globalization::LCIDToLocaleName;
 use windows::Win32::System::Com::*;
@@ -129,26 +129,53 @@ struct Apps {
 }
 
 fn load() -> Apps {
-    const TARGET: PROPERTYKEY = PROPERTYKEY { fmtid: GUID::from_u128(0xB9B4B3FC_2B51_4A42_B5D8_324146AFCF25), pid: 2 };
     let mut a = Apps { items: HashMap::new(), by: HashMap::new() };
-    for (id, name, item) in start::apps().unwrap_or_default() {
+    for start::App { id, name, item, exe } in start::apps().unwrap_or_default() {
         a.by.insert(id.to_lowercase(), id.clone());
-        let target = item.cast::<IShellItem2>().ok().and_then(|i| unsafe {
-            let p = i.GetString(&TARGET).ok()?;
-            let s = p.to_string().ok();
-            CoTaskMemFree(Some(p.0 as _));
-            s
-        });
-        if let Some(t) = target.filter(|t| t.to_lowercase().ends_with(".exe")) {
+        if let Some(exe) = exe {
             // один exe бывает у нескольких ярлыков, берём с самым коротким именем: «CPU-Z», а не «Edit CPU-Z…»
-            let short = a.by.get(&t.to_lowercase()).and_then(|o| a.items.get(o)).is_none_or(|(n, _)| n.len() > name.len());
-            if short {
-                a.by.insert(t.to_lowercase(), id.clone());
+            if a.by.get(&exe).and_then(|o| a.items.get(o)).is_none_or(|(n, _)| n.len() > name.len()) {
+                a.by.insert(exe, id.clone());
             }
         }
         a.items.insert(id, (name, item));
     }
     a
+}
+
+/// Программы из списка, которые работают: им нужна отметка, даже если все окна закрыты (сидят у часов).
+#[derive(Default)]
+struct Alive {
+    /// Процесс (номер и время запуска) -> программа из списка.
+    seen: HashMap<(u32, i64), Option<String>>,
+    at: Option<Instant>,
+    ids: Vec<String>,
+}
+
+impl Alive {
+    fn look(&mut self, apps: &Apps) {
+        if self.at.is_some_and(|t| t.elapsed() < Duration::from_secs(3)) {
+            return;
+        }
+        self.at = Some(Instant::now());
+        // путь спрашиваем только у процессов с подходящим именем файла
+        let files: HashSet<&str> = apps.by.keys().filter(|k| k.ends_with(".exe")).filter_map(|k| k.rsplit('\\').next()).collect();
+        let all = tasks::processes();
+        let mut seen = HashMap::new();
+        for p in &all {
+            let name = p.name.to_lowercase();
+            if !files.contains(name.as_str()) || name == "explorer.exe" {
+                continue;
+            }
+            let key = (p.pid, p.created);
+            let id = self.seen.remove(&key).unwrap_or_else(|| apps.by.get(&tasks::path(p.pid)?.to_lowercase()).cloned());
+            seen.insert(key, id);
+        }
+        self.seen = seen;
+        self.ids = self.seen.values().flatten().cloned().collect();
+        self.ids.sort();
+        self.ids.dedup();
+    }
 }
 
 /// Какой программе принадлежит окно: (ключ для панели, имя).
@@ -162,10 +189,18 @@ fn owner(h: HWND, apps: &Apps) -> (String, String) {
     }
     let name = exe.rsplit('\\').next().unwrap_or("").trim_end_matches(".exe").to_string();
     // ярлык Discord и похожих ведёт на программу обновления, поэтому остаётся сверить название
-    match apps.items.iter().find(|(_, a)| !name.is_empty() && a.0.eq_ignore_ascii_case(&name)) {
-        Some((id, a)) => (id.clone(), a.0.clone()),
-        None => (exe, name),
+    if let Some((id, a)) = apps.items.iter().find(|(_, a)| !name.is_empty() && a.0.eq_ignore_ascii_case(&name)) {
+        return (id.clone(), a.0.clone());
     }
+    // окно рисует помощник из папки самой программы: у Steam это steamwebhelper.exe
+    let mut pid = 0;
+    unsafe { GetWindowThreadProcessId(h, Some(&mut pid)) };
+    let helped = tasks::parents(pid).into_iter().map(|p| p.to_lowercase()).filter(|p| p.rsplit_once('\\').is_some_and(|(dir, _)| exe.to_lowercase().starts_with(&format!("{dir}\\")))).find_map(|p| apps.by.get(&p));
+    if let Some((id, a)) = helped.and_then(|id| apps.items.get_key_value(id)) {
+        return (id.clone(), a.0.clone());
+    }
+    let nice = tasks::describe(&exe).filter(|n| n.chars().count() <= 40).unwrap_or(name);
+    (exe, nice)
 }
 
 pub fn watch(p: EventLoopProxy<Msg>, commands: Receiver<Cmd>) {
@@ -179,6 +214,7 @@ pub fn watch(p: EventLoopProxy<Msg>, commands: Receiver<Cmd>) {
     let mut known: HashMap<isize, (String, String)> = HashMap::new();
     let mut last = Value::Null;
     let mut before = 0isize; // последнее обычное окно впереди
+    let mut alive = Alive::default();
     loop {
         // спрятанной панели достаточно знать, не опустел ли рабочий стол
         let pace = Duration::from_millis(if SHOWN.load(Ordering::Relaxed) { 300 } else { 700 });
@@ -189,6 +225,7 @@ pub fn watch(p: EventLoopProxy<Msg>, commands: Receiver<Cmd>) {
                 on = true;
                 last = Value::Null;
                 known.clear();
+                alive = Alive::default();
                 apps = load();
                 loaded = Instant::now();
                 say(json!({"t": "names", "map": apps.items.iter().map(|(id, a)| (id.clone(), json!(a.0))).collect::<Map<_, _>>()}));
@@ -260,7 +297,10 @@ pub fn watch(p: EventLoopProxy<Msg>, commands: Receiver<Cmd>) {
                 json!({"h": h.0 as i64, "title": title, "key": key, "name": name})
             })
             .collect();
-        let v = json!({"t": "run", "list": run, "front": before as i64, "lang": lang()});
+        if SHOWN.load(Ordering::Relaxed) || alive.at.is_none() {
+            alive.look(&apps);
+        }
+        let v = json!({"t": "run", "list": run, "front": before as i64, "lang": lang(), "alive": alive.ids});
         if v != last {
             if !say(v.clone()) {
                 return;

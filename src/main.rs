@@ -118,15 +118,26 @@ fn free(screens: &[Area], own: usize, game: Option<(i32, i32)>) -> (usize, bool)
     screens.iter().enumerate().filter(|(_, a)| !busy(a)).min_by_key(|(_, a)| near(a)).map_or((own, true), |(n, _)| (n, false))
 }
 
-/// Экран для окна: `name`, если такой подключён, иначе главный. Экран с игрой уступаем ей.
-fn monitor(window: &Window, name: &str) -> Option<(MonitorHandle, bool)> {
-    let mut all: Vec<_> = window.available_monitors().collect();
-    let main = window.primary_monitor().and_then(|m| m.name());
-    let find = |n: Option<&str>| all.iter().position(|m| n.is_some() && m.name().as_deref() == n);
-    let own = find(Some(name).filter(|n| !n.is_empty())).or_else(|| find(main.as_deref())).unwrap_or(0);
-    let areas: Vec<_> = all.iter().map(area).collect();
+/// Все подключённые экраны с именами.
+fn screens(window: &Window) -> Vec<(String, Area)> {
+    let all = window.available_monitors().map(|m| (m.name().unwrap_or_default(), area(&m)));
+    // проверка на одном мониторе: делаем вид, что его половины это два экрана
+    if cfg!(debug_assertions) && std::env::var_os("OSTROVOK_HALVES").is_some() {
+        return all.flat_map(|(n, a)| [(n.clone(), Area { w: a.w / 2, ..a }), (n + "+", Area { x: a.x + a.w / 2, w: a.w / 2, ..a })]).collect();
+    }
+    all.collect()
+}
+
+/// Экран, где живёт островок: выбранный, если он подключён, иначе главный. Экран с игрой уступаем ей.
+fn monitor(window: &Window) -> Option<(Area, bool)> {
+    let all = screens(window);
+    let main = window.primary_monitor().and_then(|m| m.name()).unwrap_or_default();
+    let name = SCREEN.lock().unwrap().clone();
+    let find = |n: &str| all.iter().position(|(own, _)| !n.is_empty() && own == n);
+    let own = find(&name).or_else(|| find(&main)).unwrap_or(0);
+    let areas: Vec<_> = all.iter().map(|(_, a)| *a).collect();
     let (n, covered) = free(&areas, own, *GAME.lock().unwrap());
-    (n < all.len()).then(|| (all.swap_remove(n), covered))
+    areas.get(n).map(|a| (*a, covered))
 }
 
 /// Островок тянут мышью: ставит его под курсор, хоть на другой экран.
@@ -135,10 +146,10 @@ fn drag(window: &Window, grab: f64) {
     if unsafe { windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut c) }.is_err() {
         return;
     }
-    let all: Vec<_> = window.available_monitors().collect();
-    let areas: Vec<_> = all.iter().map(area).collect();
+    let all = screens(window);
+    let areas: Vec<_> = all.iter().map(|(_, a)| *a).collect();
     if let Some((n, shift)) = settle(&areas, (c.x, c.y), grab) {
-        *SCREEN.lock().unwrap() = all[n].name().unwrap_or_default();
+        *SCREEN.lock().unwrap() = all[n].0.clone();
         SHIFT.store(shift, Ordering::Relaxed);
         place(window);
     }
@@ -146,14 +157,12 @@ fn drag(window: &Window, grab: f64) {
 
 /// Ставит окно на его место вверху экрана. Если оно уже там, ничего не трогает.
 fn place(window: &Window) {
-    let name = SCREEN.lock().unwrap().clone();
-    if let Some((m, covered)) = monitor(window, &name) {
+    if let Some((m, covered)) = monitor(window) {
         HIDDEN.store(covered, Ordering::Relaxed);
-        let size: PhysicalSize<u32> = LogicalSize::new(STAGE.0, STAGE.1).to_physical(m.scale_factor());
-        let room = (m.size().width as i32 / 2 - (212.0 * m.scale_factor()) as i32).max(0);
-        let shift = ((SHIFT.load(Ordering::Relaxed) as f64 * m.scale_factor()) as i32).clamp(-room, room);
-        let x = m.position().x + (m.size().width as i32 - size.width as i32) / 2 + shift;
-        let target = PhysicalPosition::new(x, m.position().y);
+        let size: PhysicalSize<u32> = LogicalSize::new(STAGE.0, STAGE.1).to_physical(m.scale);
+        let room = (m.w / 2 - (212.0 * m.scale) as i32).max(0);
+        let shift = ((SHIFT.load(Ordering::Relaxed) as f64 * m.scale) as i32).clamp(-room, room);
+        let target = PhysicalPosition::new(m.x + (m.w - size.width as i32) / 2 + shift, m.y);
         if window.outer_position().ok() != Some(target) {
             window.set_outer_position(target);
         }
@@ -172,7 +181,15 @@ struct Dock {
     rect: (f64, f64, f64),
     thumbs: Vec<isize>,
     rest: Rest,
+    /// Левый верхний угол экрана, на котором панель стоит.
+    spot: Option<(i32, i32)>,
+    /// Уезжает за край, чтобы появиться на другом экране: с какого времени.
+    leaving: Option<Instant>,
+    proxy: EventLoopProxy<Msg>,
 }
+
+/// Сколько панель уезжает за край перед переездом (в dock.html это .38 с).
+const LEAVE: Duration = Duration::from_millis(400);
 
 /// Страница, на которую давно не смотрят, отдаёт память: браузерный движок чистит кэш рисования и скриптов.
 #[derive(Default)]
@@ -240,7 +257,7 @@ impl Dock {
             .with_url("island://localhost/dock")
             .build(&window)
             .ok()?;
-        let mut dock = Dock { webview, window, room: None, rect: (0.0, 0.0, 0.0), thumbs: Vec::new(), rest: Rest::default() };
+        let mut dock = Dock { webview, window, room: None, rect: (0.0, 0.0, 0.0), thumbs: Vec::new(), rest: Rest::default(), spot: None, leaving: None, proxy: proxy.clone() };
         dock.place();
         tray::WANT.store(true, Ordering::Relaxed);
         spawn(proxy, "tray", tray::watch);
@@ -289,35 +306,60 @@ impl Dock {
         }
     }
 
-    /// Низ главного экрана по центру. Зовётся раз в секунду и трогает окно, только если место сбилось.
+    /// Низ экрана, на котором островок. Зовётся раз в секунду и трогает окно, только если место сбилось.
     fn place(&mut self) {
-        let Some((m, covered)) = monitor(&self.window, "") else { return };
+        let Some((m, covered)) = monitor(&self.window) else { return };
+        let spot = Some((m.x, m.y));
+        let moved = self.spot.is_some() && self.spot != spot;
+        // если панель на виду, сначала плавно уезжает на прежнем экране, потом выезжает на новом
+        if moved && dock::SHOWN.load(Ordering::Relaxed) && screens(&self.window).iter().any(|(_, a)| Some((a.x, a.y)) == self.spot) {
+            match self.leaving {
+                None => {
+                    self.leaving = Some(Instant::now());
+                    self.thumbs(&[]);
+                    self.say(&json!({"t": "away"}));
+                    let proxy = self.proxy.clone();
+                    std::thread::spawn(move || {
+                        std::thread::sleep(LEAVE + Duration::from_millis(20));
+                        let _ = proxy.send_event(Msg::Reposition);
+                    });
+                    return;
+                }
+                Some(t) if t.elapsed() < LEAVE => return,
+                _ => {}
+            }
+        }
+        let back = self.leaving.take().is_some() || moved;
+        self.spot = spot;
         dock::HIDDEN.store(covered, Ordering::Relaxed);
-        let (scale, at, full) = (m.scale_factor(), m.position(), m.size());
-        let w = ((DOCK.0 * scale) as u32).min(full.width);
+        let (scale, full) = (m.scale, m.w as u32);
+        let w = ((DOCK.0 * scale) as u32).min(full);
         let size = PhysicalSize::new(w, (DOCK.1 * scale) as u32);
-        let bottom = at.y + full.height as i32;
-        let target = PhysicalPosition::new(at.x + (full.width as i32 - w as i32) / 2, bottom - size.height as i32);
+        let bottom = m.y + m.h;
+        let target = PhysicalPosition::new(m.x + (m.w - w as i32) / 2, bottom - size.height as i32);
         if self.window.inner_size() != size {
             self.window.set_inner_size(size);
         }
         if self.window.outer_position().ok() != Some(target) {
             self.window.set_outer_position(target);
         }
-        *dock::EDGE.lock().unwrap() = Hit { left: at.x, right: at.x + full.width as i32, top: bottom - 2, bottom };
+        *dock::EDGE.lock().unwrap() = Hit { left: m.x, right: m.x + m.w, top: bottom - 2, bottom };
         let height = (DOCK_ROOM * scale * self.zoom()) as i32;
         // спрятанной панели место не нужно: окна раскрываются на весь экран
-        let room = (!dock::HIDE.load(Ordering::Relaxed)).then_some((at.x, full.width as i32, bottom, height));
+        let room = (!dock::HIDE.load(Ordering::Relaxed)).then_some((m.x, m.w, bottom, height));
         if self.room != room {
             if self.room.is_some() {
                 dock::release(self.window.hwnd());
             }
             self.room = room;
             if room.is_some() {
-                dock::reserve(self.window.hwnd(), height, RECT { left: at.x, top: at.y, right: at.x + full.width as i32, bottom });
+                dock::reserve(self.window.hwnd(), height, RECT { left: m.x, top: m.y, right: m.x + m.w, bottom });
             }
         }
         self.area();
+        if back {
+            self.say(&json!({"t": "here"}));
+        }
     }
 
     fn zoom(&self) -> f64 {
@@ -357,9 +399,9 @@ impl Tasks {
             .build(target)
             .ok()?;
         // на том экране, где сейчас нет игры
-        if let Some((m, _)) = monitor(&window, &SCREEN.lock().unwrap().clone()) {
-            let (at, full, own) = (m.position(), m.size(), window.outer_size());
-            window.set_outer_position(PhysicalPosition::new(at.x + (full.width as i32 - own.width as i32) / 2, at.y + (full.height as i32 - own.height as i32) / 2));
+        if let Some((m, _)) = monitor(&window) {
+            let own = window.outer_size();
+            window.set_outer_position(PhysicalPosition::new(m.x + (m.w - own.width as i32) / 2, m.y + (m.h - own.height as i32) / 2));
         }
         // заголовок того же цвета, что и окно
         unsafe {
@@ -528,6 +570,7 @@ fn main() {
         if let Event::LoopDestroyed = event {
             dock = None;
             taskbar::restore();
+            bright::restore();
             return;
         }
         // установщик просит закрыться перед обновлением или удалением
@@ -654,6 +697,9 @@ fn main() {
                     *hit.lock().unwrap() = hit_area(&window, size);
                     if v["end"] == true {
                         to_ui(json!({"t": "place", "x": SHIFT.load(Ordering::Relaxed), "screen": *SCREEN.lock().unwrap()}));
+                        if let Some(d) = &mut dock {
+                            d.place(); // нижняя панель переезжает вместе с островком
+                        }
                     }
                 }
                 "volume" => sys::set_volume(v["v"].as_f64().unwrap_or(0.0) as f32 / 100.0),
@@ -775,6 +821,11 @@ fn main() {
                         "launch" => {
                             let _ = starter.send(start::Cmd::Launch(v["id"].as_str().unwrap_or("").to_string()));
                             return;
+                        }
+                        // программы без ярлыка: запомнить или забыть, затем прислать список заново
+                        "own" => {
+                            start::adopt(v["id"].as_str().unwrap_or(""), v["on"] == true);
+                            dock::Cmd::Ready
                         }
                         "start" => return to_ui(json!({"t": "hotkey"})),
                         // вид панели: прятать ли её и какого она размера

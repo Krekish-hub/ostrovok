@@ -1,8 +1,9 @@
 //! «Пуск» в островке: программы из списка Windows, открытые окна, питание и вызов по Alt + Пробел.
-use crate::{sys, Msg};
+use crate::{sys, tasks, Msg};
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::Duration;
@@ -87,23 +88,150 @@ pub fn picture(px: &[u8], side: i32) -> Option<String> {
     Some(format!("data:image/bmp;base64,{text}"))
 }
 
-/// Тот же список, что в «Пуске» Windows: (идентификатор, название, сам элемент).
-pub fn apps() -> Result<Vec<(String, String, IShellItem)>> {
+/// Программа из списка.
+pub struct App {
+    /// Идентификатор из списка Windows или полный путь, если программу нашли мы сами.
+    pub id: String,
+    pub name: String,
+    pub item: IShellItem,
+    /// Какой exe она запускает, маленькими буквами.
+    pub exe: Option<String>,
+}
+
+fn property(item: &IShellItem, key: &PROPERTYKEY) -> Option<String> {
+    unsafe { take(item.cast::<IShellItem2>().ok()?.GetString(key)) }.filter(|s| !s.is_empty())
+}
+
+fn target(item: &IShellItem) -> Option<String> {
+    const TARGET: PROPERTYKEY = PROPERTYKEY { fmtid: GUID::from_u128(0xB9B4B3FC_2B51_4A42_B5D8_324146AFCF25), pid: 2 };
+    property(item, &TARGET).map(|t| t.to_lowercase()).filter(|t| t.ends_with(".exe"))
+}
+
+fn by_path(path: &str) -> Option<IShellItem> {
+    unsafe { SHCreateItemFromParsingName(&HSTRING::from(path), None) }.ok()
+}
+
+/// Все программы: список «Пуска» Windows и то, что её поиск находит, а в этом списке нет:
+/// ярлыки на рабочем столе (многие ставят на другой диск и создают ярлык только там) и добавленное человеком.
+pub fn apps() -> Result<Vec<App>> {
+    let mut out = Vec::new();
     unsafe {
         let folder: IShellItem = SHGetKnownFolderItem(&FOLDERID_AppsFolder, KF_FLAG_DEFAULT, None)?;
         let all: IEnumShellItems = folder.BindToHandler(None, &BHID_EnumItems)?;
-        let mut out = Vec::new();
+        let mut bad = 0;
         loop {
             let mut one = [None];
             let mut n = 0;
-            let _ = all.Next(&mut one, Some(&mut n));
-            let Some(item) = one[0].take().filter(|_| n == 1) else { break };
+            let end = all.Next(&mut one, Some(&mut n));
+            let Some(item) = one[0].take().filter(|_| n == 1) else {
+                // из-за одного сломанного ярлыка остальной список терять нельзя
+                bad += 1;
+                if end.is_err() && bad < 20 {
+                    continue;
+                }
+                break;
+            };
             if let (Some(name), Some(id)) = (take(item.GetDisplayName(SIGDN_NORMALDISPLAY)), take(item.GetDisplayName(SIGDN_PARENTRELATIVEPARSING))) {
-                out.push((id, name, item));
+                out.push(App { exe: target(&item), id, name, item });
             }
         }
-        Ok(out)
     }
+    let mut names: HashSet<String> = out.iter().map(|a| a.name.to_lowercase()).collect();
+    let mut known: HashSet<String> = out.iter().filter_map(|a| a.exe.clone()).collect();
+    for path in shortcuts() {
+        let Some(name) = path.file_stem().map(|n| n.to_string_lossy().to_string()).filter(|n| !names.contains(&n.to_lowercase())) else { continue };
+        let path = path.to_string_lossy().to_string();
+        let Some(item) = by_path(&path) else { continue };
+        let exe = target(&item);
+        if path.to_lowercase().ends_with(".lnk") {
+            const ARGS: PROPERTYKEY = PROPERTYKEY { fmtid: GUID::from_u128(0x436F2667_14E2_4FEB_B30A_146C53B5B674), pid: 100 };
+            let Some(exe) = &exe else { continue };
+            // один exe с разными ключами это разные программы: сайты-приложения Chrome, профили
+            if junk(&name, exe) || known.contains(exe) && property(&item, &ARGS).is_none() || !std::path::Path::new(exe).exists() {
+                continue;
+            }
+            known.insert(exe.clone());
+        }
+        names.insert(name.to_lowercase());
+        out.push(App { id: path, name, item, exe });
+    }
+    for path in own() {
+        let low = path.to_lowercase();
+        if let Some(item) = (!known.contains(&low)).then(|| by_path(&path)).flatten() {
+            out.push(App { name: tasks::describe(&path).unwrap_or_else(|| stem(&path)), item, exe: Some(low), id: path });
+        }
+    }
+    Ok(out)
+}
+
+/// «D:\Игры\Game.exe» -> «Game».
+pub fn stem(path: &str) -> String {
+    std::path::Path::new(path).file_stem().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()
+}
+
+/// Удаление программы, справка и служебные средства самой Windows в списке не нужны.
+fn junk(name: &str, exe: &str) -> bool {
+    let (name, file) = (name.to_lowercase(), stem(exe).to_lowercase());
+    let windows = std::env::var("SystemRoot").unwrap_or("C:\\Windows".into()).to_lowercase() + "\\";
+    ["uninstall", "удал", "деинстал", "readme", "справка"].iter().any(|w| name.contains(w)) || file.starts_with("unins") || exe.starts_with(&windows)
+}
+
+/// Ярлыки рабочего стола (своего и общего) и папок «Пуска». Ссылки берём только на игры, а не на сайты.
+fn shortcuts() -> Vec<PathBuf> {
+    let folder = |id| unsafe { take(SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None)) }.map(PathBuf::from);
+    let mut out = Vec::new();
+    let mut open: Vec<(PathBuf, u32)> = [(&FOLDERID_Desktop, 0), (&FOLDERID_PublicDesktop, 0), (&FOLDERID_Programs, 3), (&FOLDERID_CommonPrograms, 3)].into_iter().filter_map(|(id, deep)| Some((folder(id)?, deep))).collect();
+    while let Some((dir, deep)) = (!open.is_empty()).then(|| open.remove(0)) {
+        for f in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let path = f.path();
+            let kind = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+            if f.file_type().is_ok_and(|t| t.is_dir()) {
+                if deep > 0 {
+                    open.push((path, deep - 1));
+                }
+            } else if kind == "lnk" || kind == "url" && game(&std::fs::read(&path).unwrap_or_default()) {
+                out.push(path);
+            }
+        }
+    }
+    out
+}
+
+/// Ярлык-ссылка запускает игру: `URL=steam://rungameid/…`, а не открывает сайт или файл.
+fn game(file: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(file).to_lowercase();
+    let url = text.lines().find_map(|l| l.trim().strip_prefix("url=")).unwrap_or("");
+    ["steam://rungameid/", "com.epicgames.launcher://apps/", "uplay://launch/", "origin", "battlenet://"].iter().any(|p| url.starts_with(p))
+}
+
+fn own_file() -> PathBuf {
+    sys::data_dir().join("programs")
+}
+
+/// Программы без ярлыков, которые человек закрепил сам, пока они были открыты.
+fn own() -> Vec<String> {
+    std::fs::read_to_string(own_file()).unwrap_or_default().lines().map(str::to_string).filter(|p| program(p)).collect()
+}
+
+/// Полный путь к существующей программе на своём диске.
+fn program(path: &str) -> bool {
+    path.as_bytes().get(1..3) == Some(b":\\") && path.to_lowercase().ends_with(".exe") && std::path::Path::new(path).is_file()
+}
+
+pub fn adopt(path: &str, on: bool) {
+    let mut list = own();
+    list.retain(|p| !p.eq_ignore_ascii_case(path));
+    if on && program(path) {
+        list.push(path.into());
+    }
+    let _ = std::fs::write(own_file(), list.join("\n"));
+}
+
+/// Чем открыть программу из списка: ярлыком, самим exe или через список Windows.
+fn address(id: &str) -> String {
+    let low = id.to_lowercase();
+    let file = low.as_bytes().get(1..3) == Some(b":\\") && (low.ends_with(".lnk") || low.ends_with(".url"));
+    if file || own().iter().any(|p| p == id) { id.into() } else { format!("shell:AppsFolder\\{id}") }
 }
 
 /// Идентификатор приложения, который задан самому окну (все приложения из магазина и многие обычные).
@@ -130,16 +258,9 @@ pub fn package_app(h: HWND) -> Option<String> {
 }
 
 pub fn window_exe(h: HWND) -> Option<String> {
-    unsafe {
-        let mut pid = 0;
-        GetWindowThreadProcessId(h, Some(&mut pid));
-        let p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
-        let mut name = vec![0u16; 1024];
-        let mut n = name.len() as u32;
-        let ok = QueryFullProcessImageNameW(p, PROCESS_NAME_WIN32, PWSTR(name.as_mut_ptr()), &mut n).is_ok();
-        let _ = CloseHandle(p);
-        ok.then(|| String::from_utf16_lossy(&name[..n as usize]))
-    }
+    let mut pid = 0;
+    unsafe { GetWindowThreadProcessId(h, Some(&mut pid)) };
+    tasks::path(pid)
 }
 
 unsafe extern "system" fn each(h: HWND, out: LPARAM) -> BOOL {
@@ -242,11 +363,12 @@ pub fn watch(p: EventLoopProxy<Msg>, commands: Receiver<Cmd>) {
         wait = Duration::from_secs(3600);
         match cmd {
             Cmd::Launch(id) => {
-                if known.iter().any(|(k, _)| *k == id) {
+                // сразу после запуска список ещё не собран, а программу могли закрепить только что
+                if known.iter().any(|(k, _)| *k == id) || apps().is_ok_and(|all| all.iter().any(|a| a.id == id)) {
                     unsafe {
                         let _ = AllowSetForegroundWindow(ASFW_ANY);
                     }
-                    sys::open(&format!("shell:AppsFolder\\{id}"));
+                    sys::open(&address(&id));
                 }
             }
             Cmd::Window(h) => unsafe {
@@ -269,14 +391,14 @@ pub fn watch(p: EventLoopProxy<Msg>, commands: Receiver<Cmd>) {
                     return;
                 }
                 let Ok(all) = apps() else { continue };
-                let names: Vec<_> = all.iter().map(|(id, name, _)| (id.clone(), name.clone())).collect();
+                let names: Vec<_> = all.iter().map(|a| (a.id.clone(), a.name.clone())).collect();
                 if names == known {
                     continue;
                 }
-                let fresh: Vec<_> = all.iter().filter(|(id, ..)| !known.iter().any(|(k, _)| k == id)).collect();
+                let fresh: Vec<_> = all.iter().filter(|a| !known.iter().any(|(k, _)| *k == a.id)).collect();
                 say(json!({"t": "apps", "list": names.iter().map(|(id, name)| json!({"id": id, "name": name})).collect::<Vec<_>>()}));
                 for part in fresh.chunks(8) {
-                    let list: Vec<_> = part.iter().filter_map(|(id, _, item)| Some(json!({"id": id, "url": icon(item, SIDE)?}))).collect();
+                    let list: Vec<_> = part.iter().filter_map(|a| Some(json!({"id": a.id, "url": icon(&a.item, SIDE)?}))).collect();
                     if !say(json!({"t": "icons", "list": list})) {
                         return;
                     }
@@ -362,7 +484,7 @@ pub fn probe() -> String {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
     }
     let all = apps().unwrap_or_default();
-    let pictures = all.iter().filter(|(_, _, i)| icon(i, SIDE).is_some()).count();
+    let pictures = all.iter().filter(|a| icon(&a.item, SIDE).is_some()).count();
     format!("{} apps, {pictures} icons, {} windows", all.len(), windows().len())
 }
 
