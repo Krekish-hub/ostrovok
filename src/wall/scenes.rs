@@ -1,0 +1,870 @@
+//! Рисунки живых обоев. Высота экрана всегда 1080 единиц, ширина по его форме.
+//! Тяжёлое (небо, горы, дома) рисуется один раз и дальше только двигается готовыми картинками.
+use crate::paint::{color, ease, mix, r, Glide, Paint, BGRA, C};
+use windows::core::Result;
+use windows::Win32::Graphics::Direct2D::Common::*;
+use windows::Win32::Graphics::Direct2D::*;
+use windows_numerics::{Matrix3x2, Vector2};
+
+pub const TALL: f32 = 1080.0;
+/// Запас по краям у слоёв, которые ходят за курсором.
+const EDGE: f32 = 48.0;
+
+/// Цвета сцены.
+#[derive(Clone, Copy)]
+pub struct Tone {
+    top: C,
+    low: C,
+    haze: C,
+    ink: C,
+    light: C,
+}
+
+pub const TONES: [Tone; 5] = [
+    Tone { top: 0x05070fff, low: 0x182750ff, haze: 0x3a55a8ff, ink: 0x04060dff, light: 0xb4c7ffff },
+    Tone { top: 0x0a0612ff, low: 0x30204fff, haze: 0x7448aeff, ink: 0x06030cff, light: 0xdcc0ffff },
+    Tone { top: 0x030a0aff, low: 0x0e332eff, haze: 0x2c8571ff, ink: 0x020807ff, light: 0xaef2d8ff },
+    Tone { top: 0x10070aff, low: 0x431c2dff, haze: 0xb3524bff, ink: 0x090306ff, light: 0xffcba8ff },
+    Tone { top: 0x07080aff, low: 0x22262cff, haze: 0x555c67ff, ink: 0x040506ff, light: 0xe2e7efff },
+];
+
+fn see(c: C, k: f32) -> C {
+    c & !255 | ((c & 255) as f32 * k.clamp(0.0, 1.0)) as u32
+}
+
+/// Свои случайные числа: рисунок каждый раз одинаковый.
+#[derive(Clone)]
+pub struct Dice(u32);
+
+impl Dice {
+    pub fn new(seed: u32) -> Dice {
+        Dice(seed.wrapping_mul(2654435769) | 1)
+    }
+    /// От 0 до 1.
+    fn one(&mut self) -> f32 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 17;
+        self.0 ^= self.0 << 5;
+        (self.0 >> 8) as f32 / 16777216.0
+    }
+    fn between(&mut self, a: f32, b: f32) -> f32 {
+        a + (b - a) * self.one()
+    }
+}
+
+/// Курсор в единицах сцены и то, что с ним связано.
+#[derive(Clone, Default)]
+pub struct Mouse {
+    pub x: f32,
+    pub y: f32,
+    /// Сглаженное место: за ним ходят слои и свет.
+    pub sx: Glide,
+    pub sy: Glide,
+    /// Насколько он сейчас над рабочим столом, 0..1.
+    pub here: Glide,
+    pub on: bool,
+    /// Щелчки: место и сколько секунд назад.
+    pub taps: Vec<(f32, f32, f32)>,
+}
+
+impl Mouse {
+    /// Шаг времени. true, пока что-то ещё движется.
+    pub fn step(&mut self, dt: f32) -> bool {
+        let mut live = self.here.go(self.on as u8 as f32, dt, 5.0);
+        live |= self.sx.go(self.x, dt, 7.0);
+        live |= self.sy.go(self.y, dt, 7.0);
+        self.taps.iter_mut().for_each(|t| t.2 += dt);
+        self.taps.retain(|t| t.2 < 3.0);
+        live || !self.taps.is_empty()
+    }
+}
+
+/// Чем рисуем: холст, мягкое пятно и размеры экрана.
+pub struct Kit {
+    blob: ID2D1Bitmap1,
+    round: ID2D1StrokeStyle1,
+    d2: ID2D1Factory1,
+}
+
+type Dc = ID2D1DeviceContext;
+
+fn at(x: f32, y: f32) -> Vector2 {
+    Vector2 { X: x, Y: y }
+}
+
+impl Kit {
+    pub fn new(p: &Paint) -> Result<Kit> {
+        const N: usize = 128;
+        let mut px = vec![0u8; N * N * 4];
+        for (n, q) in px.chunks_exact_mut(4).enumerate() {
+            let (x, y) = ((n % N) as f32 - 63.5, (n / N) as f32 - 63.5);
+            let k = (1.0 - x.hypot(y) / 63.0).clamp(0.0, 1.0);
+            q.fill((k * k * (3.0 - 2.0 * k) * 255.0) as u8);
+        }
+        unsafe {
+            let d2: ID2D1Factory1 = windows::core::Interface::cast(&p.dc.GetFactory()?)?;
+            let round = d2.CreateStrokeStyle(&D2D1_STROKE_STYLE_PROPERTIES1 { startCap: D2D1_CAP_STYLE_ROUND, endCap: D2D1_CAP_STYLE_ROUND, dashCap: D2D1_CAP_STYLE_ROUND, lineJoin: D2D1_LINE_JOIN_ROUND, miterLimit: 4.0, ..Default::default() }, None)?;
+            Ok(Kit { blob: p.bitmap(&px, N as u32, N as u32)?, round, d2 })
+        }
+    }
+
+    /// Мягкое пятно света.
+    fn glow(&self, p: &Paint, x: f32, y: f32, w: f32, h: f32, c: C) {
+        if c & 255 == 0 {
+            return;
+        }
+        let to = D2D_RECT_F { left: x - w, top: y - h, right: x + w, bottom: y + h };
+        unsafe {
+            p.dc.SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
+            p.dc.FillOpacityMask(&self.blob, p.ink(c), Some(&to), None);
+            p.dc.SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+        }
+    }
+
+    fn dot(&self, p: &Paint, x: f32, y: f32, size: f32, c: C) {
+        if c & 255 > 0 {
+            unsafe { p.dc.FillEllipse(&D2D1_ELLIPSE { point: at(x, y), radiusX: size, radiusY: size }, p.ink(c)) };
+        }
+    }
+
+    fn line(&self, p: &Paint, a: (f32, f32), b: (f32, f32), w: f32, c: C) {
+        if c & 255 > 0 {
+            unsafe { p.dc.DrawLine(at(a.0, a.1), at(b.0, b.1), p.ink(c), w, &self.round) };
+        }
+    }
+
+    /// Фигура по точкам: замкнутая, если `fill`.
+    fn path(&self, points: &[Vector2], fill: bool) -> Result<ID2D1PathGeometry1> {
+        unsafe {
+            let g = self.d2.CreatePathGeometry()?;
+            let s = g.Open()?;
+            s.BeginFigure(points[0], if fill { D2D1_FIGURE_BEGIN_FILLED } else { D2D1_FIGURE_BEGIN_HOLLOW });
+            s.AddLines(&points[1..]);
+            s.EndFigure(if fill { D2D1_FIGURE_END_CLOSED } else { D2D1_FIGURE_END_OPEN });
+            s.Close()?;
+            Ok(g)
+        }
+    }
+
+    /// Готовая картинка размером с экран и запасом по краям. `k`: пикселей в единице сцены.
+    fn layer(&self, p: &Paint, wide: f32, k: f32, draw: impl FnOnce(&Dc) -> Result<()>) -> Result<ID2D1Bitmap1> {
+        unsafe {
+            let dc = p.dc.GetDevice()?.CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)?;
+            let how = D2D1_BITMAP_PROPERTIES1 { pixelFormat: BGRA, dpiX: 96.0, dpiY: 96.0, bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET, ..Default::default() };
+            let size = D2D_SIZE_U { width: ((wide + EDGE * 2.0) * k).ceil() as u32, height: (TALL * k).ceil() as u32 };
+            let b = dc.CreateBitmap(size, None, 0, &how)?;
+            dc.SetTarget(&b);
+            dc.BeginDraw();
+            dc.Clear(Some(&color(0, 1.0)));
+            dc.SetTransform(&Matrix3x2 { M11: k, M12: 0.0, M21: 0.0, M22: k, M31: EDGE * k, M32: 0.0 });
+            draw(&dc)?;
+            dc.EndDraw(None, None)?;
+            dc.SetTarget(None);
+            Ok(b)
+        }
+    }
+
+    fn put(&self, p: &Paint, b: &ID2D1Bitmap1, k: f32, by: f32, down: f32) {
+        unsafe {
+            let s = b.GetSize();
+            let to = D2D_RECT_F { left: by - EDGE, top: down, right: by - EDGE + s.width / k, bottom: down + s.height / k };
+            p.dc.DrawBitmap(b, Some(&to), p.alpha, D2D1_INTERPOLATION_MODE_LINEAR, None, None);
+        }
+    }
+
+    /// Фон без полосок: переходы тёмных цветов считаем сами и чуть подмешиваем шум.
+    fn sky(&self, p: &Paint, wide: f32, k: f32, paint: impl Fn(f32, f32) -> [f32; 3] + Sync) -> Result<ID2D1Bitmap1> {
+        let (w, h) = (((wide + EDGE * 2.0) * k).ceil() as usize, (TALL * k).ceil() as usize);
+        let mut px = vec![255u8; w * h * 4];
+        let rows = h.div_ceil(4);
+        std::thread::scope(|s| {
+            for (part, rows_px) in px.chunks_mut(rows * w * 4).enumerate() {
+                let paint = &paint;
+                s.spawn(move || {
+                    let mut dice = Dice::new(part as u32 * 77 + 5);
+                    for (n, q) in rows_px.chunks_exact_mut(4).enumerate() {
+                        let c = paint((n % w) as f32 / k - EDGE, (n / w + part * rows) as f32 / k);
+                        let noise = dice.one() + dice.one() - 0.5;
+                        for (to, v) in q.iter_mut().zip([c[2], c[1], c[0]]) {
+                            *to = (v + noise).clamp(0.0, 255.0) as u8;
+                        }
+                    }
+                });
+            }
+        });
+        p.bitmap(&px, w as u32, h as u32)
+    }
+}
+
+fn rgb(c: C) -> [f32; 3] {
+    [(c >> 24) as f32, (c >> 16 & 255) as f32, (c >> 8 & 255) as f32]
+}
+
+fn blend(a: [f32; 3], b: [f32; 3], k: f32) -> [f32; 3] {
+    let k = k.clamp(0.0, 1.0);
+    [a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k, a[2] + (b[2] - a[2]) * k]
+}
+
+fn soft(k: f32) -> f32 {
+    let k = k.clamp(0.0, 1.0);
+    k * k * (3.0 - 2.0 * k)
+}
+
+/// Плавная случайная линия от -1 до 1.
+fn wave(seed: u32, x: f32) -> f32 {
+    let f = |n: f32| Dice::new((n as i32 as u32).wrapping_mul(374761393) ^ seed).one() * 2.0 - 1.0;
+    let n = x.floor();
+    f(n) + (f(n + 1.0) - f(n)) * soft(x - n)
+}
+
+/// Небо с луной: общее у гор, леса и города.
+fn night(kit: &Kit, p: &Paint, wide: f32, k: f32, t: Tone, moon: (f32, f32, f32), line: f32) -> Result<ID2D1Bitmap1> {
+    let (top, low, haze, light) = (rgb(t.top), rgb(t.low), rgb(t.haze), rgb(t.light));
+    kit.sky(p, wide, k, move |x, y| {
+        let d = (y / line).min(1.0);
+        let mut c = blend(top, low, d * d * 0.95);
+        // дымка у горизонта и рыхлые полосы облаков
+        c = blend(c, haze, 0.42 * (1.0 - ((y - line) / 300.0).abs()).clamp(0.0, 1.0).powi(2));
+        let cloud = wave(11, x / 420.0 + y / 900.0) + 0.5 * wave(23, x / 170.0) + wave(31, y / 90.0 + x / 1300.0);
+        c = blend(c, haze, 0.05 * cloud.max(0.0) * soft(y / 260.0));
+        let far = (x - moon.0).hypot(y - moon.1);
+        c = blend(c, light, 0.30 * (1.0 - far / (moon.2 * 9.0)).clamp(0.0, 1.0).powi(3));
+        if far < moon.2 + 1.5 {
+            // пятна на луне
+            let spot = [(-0.32, -0.2, 0.30), (0.25, 0.12, 0.22), (-0.05, 0.45, 0.18), (0.38, -0.38, 0.14)].iter().map(|(a, b, s)| soft(1.3 - (x - moon.0 - a * moon.2).hypot(y - moon.1 - b * moon.2) / (s * moon.2))).fold(0.0, f32::max);
+            let face = blend(blend(light, [255.0; 3], 0.45), haze, 0.16 * spot + 0.10 * soft((x - moon.0 + y - moon.1) / moon.2 * 0.5 + 0.4));
+            c = blend(c, face, (moon.2 + 0.7 - far) / 1.4);
+        }
+        c
+    })
+}
+
+struct Star {
+    x: f32,
+    y: f32,
+    size: f32,
+    pace: f32,
+    shift: f32,
+}
+
+fn starry(dice: &mut Dice, n: usize, wide: f32, low: f32) -> Vec<Star> {
+    (0..n).map(|_| Star { x: dice.between(0.0, wide), y: low * dice.one().powf(1.25), size: 0.6 + 1.3 * dice.one().powi(3), pace: dice.between(0.35, 1.3), shift: dice.between(0.0, 6.3) }).collect()
+}
+
+fn twinkle(kit: &Kit, p: &Paint, stars: &[Star], c: C, t: f32, by: f32, m: &Mouse) {
+    for s in stars {
+        let (x, y) = (s.x + by, s.y);
+        // под курсором звёзды разгораются
+        let near = m.here.x * (1.0 - (x - m.sx.x).hypot(y - m.sy.x) / 260.0).max(0.0);
+        kit.dot(p, x, y, s.size * (1.0 + 0.7 * near), see(c, 0.40 + 0.28 * (t * s.pace + s.shift).sin() + 0.6 * near));
+    }
+}
+
+/// Падающая звезда: сама изредка и от щелчка.
+fn meteor(kit: &Kit, p: &Paint, x: f32, y: f32, t: f32, c: C) {
+    if !(0.0..1.1).contains(&t) {
+        return;
+    }
+    let (go, k) = (ease(t / 1.1) * 520.0, soft(t / 0.12) * soft((1.1 - t) / 0.6));
+    let (hx, hy) = (x + go, y + go * 0.42);
+    for n in 0..14 {
+        let (a, b) = (n as f32 / 14.0, (n + 1) as f32 / 14.0);
+        let long = 210.0 * soft(t / 0.3);
+        kit.line(p, (hx - long * a, hy - long * 0.42 * a), (hx - long * b, hy - long * 0.42 * b), 2.4 * (1.0 - a), see(c, k * (1.0 - a).powi(2) * 0.9));
+    }
+    kit.glow(p, hx, hy, 16.0, 16.0, see(c, k * 0.8));
+}
+
+fn meteors(kit: &Kit, p: &Paint, wide: f32, t: f32, m: &Mouse, c: C) {
+    for &(x, y, age) in &m.taps {
+        meteor(kit, p, x, y, age, c);
+    }
+    let n = (t / 17.0).floor();
+    let mut d = Dice::new(n as u32 + 900);
+    let (x, y, wait) = (d.between(0.05, 0.7) * wide, d.between(40.0, 260.0), d.between(3.0, 13.0));
+    meteor(kit, p, x, y, t - n * 17.0 - wait, see(c, 0.8));
+}
+
+pub enum Scene {
+    Peaks(Peaks),
+    Forest(Forest),
+    City(City),
+    Links(Links),
+    Waves(Waves),
+}
+
+impl Scene {
+    pub fn new(kit: &Kit, p: &Paint, id: &str, tone: usize, wide: f32, k: f32) -> Result<Scene> {
+        let t = TONES[tone.min(TONES.len() - 1)];
+        Ok(match id {
+            "forest" => Scene::Forest(Forest::new(kit, p, t, wide, k)?),
+            "city" => Scene::City(City::new(kit, p, t, wide, k)?),
+            "stars" => Scene::Links(Links::new(kit, p, t, wide, k)?),
+            "waves" => Scene::Waves(Waves::new(kit, p, t, wide, k)?),
+            _ => Scene::Peaks(Peaks::new(kit, p, t, wide, k)?),
+        })
+    }
+
+    /// `t`: время сцены, `dt`: шаг с прошлого кадра. true: внутри ещё что-то успокаивается.
+    pub fn draw(&mut self, kit: &Kit, p: &Paint, t: f32, dt: f32, m: &Mouse) -> bool {
+        match self {
+            Scene::Peaks(s) => s.draw(kit, p, t, m),
+            Scene::Forest(s) => return s.draw(kit, p, t, dt, m),
+            Scene::City(s) => return s.draw(kit, p, t, dt, m),
+            Scene::Links(s) => return s.draw(kit, p, t, dt, m),
+            Scene::Waves(s) => s.draw(kit, p, t, m),
+        }
+        false
+    }
+}
+
+/// Насколько слой уезжает от курсора: дальние меньше, ближние больше.
+fn drift(m: &Mouse, wide: f32, far: f32) -> f32 {
+    -(m.sx.x / wide - 0.5) * 2.0 * far
+}
+
+// ---------- горы ----------
+
+pub struct Peaks {
+    wide: f32,
+    k: f32,
+    tone: Tone,
+    sky: ID2D1Bitmap1,
+    rows: Vec<ID2D1Bitmap1>,
+    stars: Vec<Star>,
+}
+
+impl Peaks {
+    fn new(kit: &Kit, p: &Paint, tone: Tone, wide: f32, k: f32) -> Result<Peaks> {
+        let sky = night(kit, p, wide, k, tone, (wide * 0.72, 235.0, 52.0), 640.0)?;
+        let mut rows = Vec::new();
+        for n in 0..5u32 {
+            let far = n as f32 / 4.0;
+            let (base, rise, step) = (560.0 + 112.0 * n as f32, 205.0 - 30.0 * n as f32, 330.0 - 42.0 * n as f32);
+            let top = |x: f32| {
+                let u = x / step + n as f32 * 7.3;
+                // острые вершины вдали, пологие холмы вблизи
+                let sharp = 1.0 - wave(n * 97 + 3, u).abs();
+                let v = 0.62 * sharp * sharp + 0.24 * (1.0 - wave(n * 31 + 9, u * 2.3).abs()) + 0.09 * wave(n + 50, u * 6.1) + 0.045 * wave(n + 70, u * 15.0);
+                base - rise * (v * (1.0 - far * 0.35) - 0.25)
+            };
+            let c = mix(mix(tone.haze, tone.low, 0.52 + 0.4 * far), tone.ink, (0.24 + 0.80 * far).min(1.0));
+            rows.push(kit.layer(p, wide, k, |dc| unsafe {
+                let mut line: Vec<Vector2> = (0..=((wide + EDGE * 2.0) / 4.0) as i32).map(|i| at(i as f32 * 4.0 - EDGE, top(i as f32 * 4.0 - EDGE))).collect();
+                line.extend([at(wide + EDGE, TALL), at(-EDGE, TALL)]);
+                let g = kit.path(&line, true)?;
+                dc.FillGeometry(&g, &shade(dc, base - rise, TALL.min(base + 260.0), c, mix(c, tone.haze, 0.30 * (1.0 - far)))?, None);
+                // лунный свет по гребню
+                let rim = dc.CreateSolidColorBrush(&color(see(tone.light, 0.20 * (1.0 - far) + 0.05), 1.0), None)?;
+                dc.DrawGeometry(&kit.path(&line[..line.len() - 2], false)?, &rim, 1.3, None);
+                Ok(())
+            })?);
+        }
+        Ok(Peaks { wide, k, tone, sky, rows, stars: starry(&mut Dice::new(4), 110, wide, 520.0) })
+    }
+
+    fn draw(&self, kit: &Kit, p: &Paint, t: f32, m: &Mouse) {
+        let rise = -(m.sy.x / TALL - 0.5) * 2.0;
+        kit.put(p, &self.sky, self.k, drift(m, self.wide, 4.0), 0.0);
+        twinkle(kit, p, &self.stars, self.tone.light, t, drift(m, self.wide, 6.0), m);
+        meteors(kit, p, self.wide, t, m, self.tone.light);
+        for (n, row) in self.rows.iter().enumerate() {
+            let far = n as f32 / 4.0;
+            kit.put(p, row, self.k, drift(m, self.wide, 7.0 + 36.0 * far), rise * (1.0 + 7.0 * far) + 8.0 * far);
+            // туман между хребтами медленно плывёт
+            if n < 4 {
+                for i in 0..3 {
+                    let span = self.wide + 1400.0;
+                    let x = (t * (5.0 + 3.0 * n as f32) + i as f32 * span / 3.0 + n as f32 * 330.0).rem_euclid(span) - 700.0;
+                    kit.glow(p, x, 690.0 + 105.0 * n as f32, 620.0, 62.0, see(self.tone.haze, 0.17 - 0.028 * n as f32));
+                }
+            }
+        }
+        kit.glow(p, m.sx.x, m.sy.x, 330.0, 330.0, see(self.tone.light, 0.075 * m.here.x));
+    }
+}
+
+/// Кисть с переходом сверху вниз.
+fn shade(dc: &Dc, from: f32, to: f32, a: C, b: C) -> Result<ID2D1LinearGradientBrush> {
+    unsafe {
+        let stops = [D2D1_GRADIENT_STOP { position: 0.0, color: color(a, 1.0) }, D2D1_GRADIENT_STOP { position: 1.0, color: color(b, 1.0) }];
+        let stops = ID2D1RenderTarget::CreateGradientStopCollection(dc, &stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)?;
+        dc.CreateLinearGradientBrush(&D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES { startPoint: at(0.0, from), endPoint: at(0.0, to) }, None, &stops)
+    }
+}
+
+// ---------- лес ----------
+
+struct Fly {
+    x: f32,
+    y: f32,
+    vx: f32,
+    vy: f32,
+    shift: f32,
+    pace: f32,
+}
+
+pub struct Forest {
+    wide: f32,
+    k: f32,
+    tone: Tone,
+    sky: ID2D1Bitmap1,
+    rows: Vec<ID2D1Bitmap1>,
+    stars: Vec<Star>,
+    flies: Vec<Fly>,
+    boom: f32,
+}
+
+impl Forest {
+    fn new(kit: &Kit, p: &Paint, tone: Tone, wide: f32, k: f32) -> Result<Forest> {
+        let sky = night(kit, p, wide, k, tone, (wide * 0.30, 300.0, 78.0), 760.0)?;
+        let mut rows = Vec::new();
+        for n in 0..4u32 {
+            let far = n as f32 / 3.0;
+            let mut dice = Dice::new(40 + n);
+            let c = mix(mix(tone.haze, tone.low, 0.45 + 0.4 * far), tone.ink, (0.28 + 0.80 * far).min(1.0));
+            rows.push(kit.layer(p, wide, k, |dc| unsafe {
+                let ground = |x: f32| 830.0 + 62.0 * n as f32 + 22.0 * wave(n + 5, x / 260.0) + 7.0 * wave(n + 15, x / 60.0);
+                let brush = shade(dc, 430.0 + 70.0 * n as f32, TALL, c, mix(c, tone.haze, 0.24 * (1.0 - far)))?;
+                let mut x = -EDGE - 30.0;
+                while x < wide + EDGE + 40.0 {
+                    // поляна посередине: ближние деревья расступаются
+                    let open = soft(((x / wide - 0.5).abs() - 0.10 * far) / (0.12 + 0.34 * far));
+                    let tall = (150.0 + 92.0 * n as f32) * dice.between(0.62, 1.22) * (0.30 + 0.70 * open);
+                    let half = tall * dice.between(0.17, 0.23);
+                    let (foot, crown) = (ground(x) + 14.0, ground(x) + 14.0 - tall);
+                    let mut left = vec![at(x, crown)];
+                    let mut right = Vec::new();
+                    let floors = 5 + n as i32;
+                    for f in 1..=floors {
+                        let u = f as f32 / floors as f32;
+                        let (y, w) = (crown + tall * 0.94 * u, half * u.powf(0.86));
+                        let lean = dice.between(0.88, 1.12);
+                        left.extend([at(x - w * lean, y + tall * 0.022), at(x - w * 0.46, y - tall * 0.004)]);
+                        right.extend([at(x + w * (2.0 - lean), y + tall * 0.022), at(x + w * 0.46, y - tall * 0.004)]);
+                    }
+                    left.extend([at(x - half * 0.09, foot), at(x + half * 0.09, foot)]);
+                    right.reverse();
+                    // ветки справа идут снизу вверх: у пары сначала выемка, потом кончик
+                    left.extend(right);
+                    dc.FillGeometry(&kit.path(&left, true)?, &brush, None);
+                    x += half * dice.between(0.75, 1.55) + 8.0;
+                }
+                let mut line: Vec<Vector2> = (0..=((wide + EDGE * 2.0) / 8.0) as i32).map(|i| at(i as f32 * 8.0 - EDGE, ground(i as f32 * 8.0 - EDGE))).collect();
+                line.extend([at(wide + EDGE, TALL), at(-EDGE, TALL)]);
+                dc.FillGeometry(&kit.path(&line, true)?, &brush, None);
+                if n == 3 {
+                    // трава у самого края
+                    let grass = dc.CreateSolidColorBrush(&color(mix(c, tone.haze, 0.10), 1.0), None)?;
+                    let mut x = -EDGE;
+                    while x < wide + EDGE {
+                        let (tall, bend, y) = (dice.between(10.0, 34.0), dice.between(-9.0, 9.0), ground(x) + 6.0);
+                        dc.FillGeometry(&kit.path(&[at(x - 1.6, y), at(x + bend, y - tall), at(x + 1.6, y)], true)?, &grass, None);
+                        x += dice.between(3.0, 9.0);
+                    }
+                }
+                Ok(())
+            })?);
+        }
+        let mut dice = Dice::new(99);
+        let flies = (0..38).map(|_| Fly { x: dice.between(0.0, wide), y: dice.between(620.0, 980.0), vx: 0.0, vy: 0.0, shift: dice.between(0.0, 6.3), pace: dice.between(0.7, 1.6) }).collect();
+        Ok(Forest { wide, k, tone, sky, rows, stars: starry(&mut Dice::new(8), 90, wide, 560.0), flies, boom: 9.0 })
+    }
+
+    fn draw(&mut self, kit: &Kit, p: &Paint, t: f32, dt: f32, m: &Mouse) -> bool {
+        kit.put(p, &self.sky, self.k, drift(m, self.wide, 4.0), 0.0);
+        twinkle(kit, p, &self.stars, self.tone.light, t, drift(m, self.wide, 6.0), m);
+        self.boom += dt;
+        let tap = m.taps.last().filter(|q| q.2 < dt * 1.5 + 0.001).copied();
+        if tap.is_some() {
+            self.boom = 0.0;
+        }
+        for (n, row) in self.rows.iter().enumerate() {
+            let far = n as f32 / 3.0;
+            kit.put(p, row, self.k, drift(m, self.wide, 7.0 + 38.0 * far), 6.0 * far);
+            if n < 3 {
+                for i in 0..2 {
+                    let span = self.wide + 1500.0;
+                    let x = (t * (4.0 + 3.0 * n as f32) + i as f32 * span / 2.0 + n as f32 * 410.0).rem_euclid(span) - 750.0;
+                    kit.glow(p, x, 850.0 + 60.0 * n as f32, 680.0, 70.0, see(self.tone.haze, 0.16 - 0.03 * n as f32));
+                }
+            }
+        }
+        let warm = mix(0xffdf8aff, self.tone.light, 0.22);
+        for (n, f) in self.flies.iter_mut().enumerate() {
+            // бродят сами по себе, а к курсору слетаются и кружат вокруг
+            let (a, b) = (t * f.pace * 0.55 + f.shift, t * f.pace * 0.43 + f.shift * 2.1);
+            let (mut ax, mut ay) = (26.0 * a.sin() + 14.0 * (b * 2.3).cos(), 20.0 * b.cos() + 10.0 * (a * 1.9).sin());
+            ay += (780.0 + 90.0 * (f.shift * 3.0).sin() - f.y) * 0.10;
+            let (dx, dy) = (m.sx.x - f.x, m.sy.x - f.y);
+            let d = dx.hypot(dy).max(1.0);
+            let pull = m.here.x * (1.0 - d / 520.0).max(0.0) * soft((self.boom - 0.7) / 1.2);
+            let ring = 46.0 + 34.0 * (f.shift * 5.0).sin();
+            ax += pull * (dx / d * (d - ring) * 3.2 - dy / d * 130.0);
+            ay += pull * (dy / d * (d - ring) * 3.2 + dx / d * 130.0);
+            if let Some((tx, ty, _)) = tap {
+                let (dx, dy) = (f.x - tx, f.y - ty);
+                let d = dx.hypot(dy).max(8.0);
+                let k = 620.0 * (1.0 - d / 520.0).max(0.0);
+                f.vx += dx / d * k;
+                f.vy += dy / d * k;
+            }
+            f.vx += (ax - f.vx * 1.9) * dt;
+            f.vy += (ay - f.vy * 1.9) * dt;
+            f.x += f.vx * dt;
+            f.y += f.vy * dt;
+            if f.x < -40.0 { f.x = self.wide + 30.0 } else if f.x > self.wide + 40.0 { f.x = -30.0 }
+            let k = (0.50 + 0.50 * (t * f.pace * 1.5 + f.shift * 4.0).sin()).powf(1.5) * 0.8 + 0.2 * pull + 0.5 * soft(1.0 - self.boom);
+            let s = 0.75 + 0.5 * (n % 3) as f32 / 2.0;
+            kit.glow(p, f.x, f.y, 30.0 * s, 30.0 * s, see(warm, 0.42 * k));
+            kit.dot(p, f.x, f.y, 1.9 * s, see(0xfff6d8ff, k));
+        }
+        kit.glow(p, m.sx.x, m.sy.x, 260.0, 260.0, see(self.tone.light, 0.06 * m.here.x));
+        self.boom < 2.0
+    }
+}
+
+// ---------- город ----------
+
+struct Pane {
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    layer: usize,
+    /// Горит ли сам по себе и насколько ярко сейчас.
+    own: bool,
+    k: f32,
+    seed: f32,
+}
+
+pub struct City {
+    wide: f32,
+    k: f32,
+    tone: Tone,
+    sky: ID2D1Bitmap1,
+    rows: Vec<ID2D1Bitmap1>,
+    stars: Vec<Star>,
+    panes: Vec<Pane>,
+    masts: Vec<(f32, f32, usize)>,
+}
+
+impl City {
+    fn new(kit: &Kit, p: &Paint, tone: Tone, wide: f32, k: f32) -> Result<City> {
+        let sky = night(kit, p, wide, k, tone, (wide * 0.80, 190.0, 40.0), 800.0)?;
+        let (mut rows, mut panes, mut masts, mut front) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        for n in 0..3usize {
+            let far = n as f32 / 2.0;
+            let mut dice = Dice::new(300 + n as u32);
+            let c = mix(mix(tone.haze, tone.low, 0.42 + 0.4 * far), tone.ink, (0.30 + 0.78 * far).min(1.0));
+            let mut boxes = Vec::new();
+            let mut x = -EDGE - 20.0;
+            while x < wide + EDGE {
+                let w = dice.between(52.0, 118.0) * (1.0 + 0.35 * far);
+                let hill = 0.55 + 0.45 * (1.0 - ((x / wide - 0.5) * 2.0).powi(2) * 0.55) - 0.22 * far;
+                let tall = (420.0 - 60.0 * far) * hill * dice.between(0.42, 1.12);
+                boxes.push((x, TALL - 70.0 - tall, w, dice.one()));
+                x += w + if dice.one() < 0.3 { dice.between(4.0, 26.0) } else { 0.0 };
+            }
+            front.push(boxes.iter().map(|b| (b.0, b.0 + b.2, b.1)).collect::<Vec<_>>());
+            for &(x, y, w, kind) in &boxes {
+                let (gap, pw, ph) = (15.0 + 3.0 * far, 5.6 + 1.6 * far, 7.6 + 2.2 * far);
+                let count = ((w - 14.0) / gap).floor().max(1.0);
+                let left = x + (w - (count - 1.0) * gap - pw) / 2.0;
+                let mut py = y + 18.0;
+                while py < TALL - 60.0 {
+                    for i in 0..count as i32 {
+                        if dice.one() < 0.88 {
+                            panes.push(Pane { x: left + i as f32 * gap, y: py, w: pw, h: ph, layer: n, own: dice.one() < 0.15, k: 0.0, seed: dice.one() });
+                        }
+                    }
+                    py += gap * 1.25;
+                }
+                if kind > 0.80 {
+                    masts.push((x + w / 2.0, y - 52.0, n));
+                }
+            }
+            rows.push(kit.layer(p, wide, k, |dc| unsafe {
+                let brush = shade(dc, 380.0, TALL, c, mix(c, tone.haze, 0.30 * (1.0 - far)))?;
+                let edge = dc.CreateSolidColorBrush(&color(see(tone.light, 0.10 * (1.0 - far) + 0.035), 1.0), None)?;
+                for &(x, y, w, kind) in &boxes {
+                    dc.FillRectangle(&D2D_RECT_F { left: x, top: y, right: x + w, bottom: TALL }, &brush);
+                    if (0.45..0.62).contains(&kind) {
+                        // уступ на крыше
+                        dc.FillRectangle(&D2D_RECT_F { left: x + w * 0.2, top: y - 20.0, right: x + w * 0.8, bottom: y + 1.0 }, &brush);
+                    } else if (0.62..0.72).contains(&kind) {
+                        dc.FillGeometry(&kit.path(&[at(x, y + 0.5), at(x + w, y + 0.5), at(x + w, y - w * 0.32)], true)?, &brush, None);
+                    } else if kind > 0.80 {
+                        dc.FillRectangle(&D2D_RECT_F { left: x + w / 2.0 - 1.2, top: y - 52.0, right: x + w / 2.0 + 1.2, bottom: y + 1.0 }, &brush);
+                    }
+                    dc.DrawLine(at(x, y + 0.6), at(x + w, y + 0.6), &edge, 1.2, None);
+                }
+                // тёмные окна есть всегда: загораются поверх них
+                let glass = dc.CreateSolidColorBrush(&color(see(mix(tone.haze, tone.light, 0.3), 0.09), 1.0), None)?;
+                for q in panes.iter().filter(|q| q.layer == n) {
+                    dc.FillRectangle(&D2D_RECT_F { left: q.x, top: q.y, right: q.x + q.w, bottom: q.y + q.h }, &glass);
+                }
+                Ok(())
+            })?);
+        }
+        // окна, которые закрыл ближний дом, не рисуем
+        panes.retain(|q: &Pane| !front[q.layer + 1..].iter().flatten().any(|b: &(f32, f32, f32)| q.x > b.0 + 30.0 && q.x + q.w < b.1 - 30.0 && q.y > b.2));
+        for q in &mut panes {
+            q.k = q.own as u8 as f32;
+        }
+        Ok(City { wide, k, tone, sky, rows, stars: starry(&mut Dice::new(12), 70, wide, 460.0), panes, masts })
+    }
+
+    fn draw(&mut self, kit: &Kit, p: &Paint, t: f32, dt: f32, m: &Mouse) -> bool {
+        kit.put(p, &self.sky, self.k, drift(m, self.wide, 4.0), 0.0);
+        twinkle(kit, p, &self.stars, self.tone.light, t, drift(m, self.wide, 5.0), m);
+        let warm = [0xffd38aff, 0xffe3b0ff, 0xffbe73ff, mix(0xcfe0ffff, self.tone.light, 0.5)];
+        let mut busy = false;
+        let mut n = 0;
+        for (layer, row) in self.rows.iter().enumerate() {
+            let far = layer as f32 / 2.0;
+            let by = drift(m, self.wide, 6.0 + 26.0 * far);
+            kit.put(p, row, self.k, by, 0.0);
+            while n < self.panes.len() && self.panes[n].layer == layer {
+                let q = &mut self.panes[n];
+                n += 1;
+                let (cx, cy) = (q.x + by, q.y);
+                // люди включают и гасят свет сами
+                let turn = ((t / (26.0 + 40.0 * q.seed) + q.seed * 9.0).sin() > 0.93) as u8 as f32;
+                let mut to = if q.own { 0.85 - turn } else { turn * 0.7 }.max(0.0);
+                let d = (cx - m.sx.x).hypot(cy - m.sy.x);
+                to = to.max(m.here.x * (1.35 - d / (125.0 + 90.0 * q.seed)).clamp(0.0, 1.0));
+                for &(tx, ty, age) in &m.taps {
+                    let ring = (cx - tx).hypot(cy - ty) - age * 620.0;
+                    to = to.max((1.0 - (ring / 90.0).abs()).max(0.0) * soft((2.0 - age) / 0.8));
+                }
+                // загорается быстро, гаснет медленно
+                let was = q.k;
+                q.k += (to - q.k) * (dt * if to > q.k { 13.0 } else { 1.1 + 1.2 * q.seed }).min(1.0);
+                busy |= (was - q.k).abs() > 0.002;
+                if q.k > 0.02 {
+                    let c = warm[(q.seed * 3.99) as usize];
+                    p.fill(r(cx, cy, q.w, q.h), 0.0, see(c, q.k * (0.42 + 0.40 * far)));
+                }
+            }
+            if layer < 2 {
+                let span = self.wide + 1400.0;
+                let x = (t * 6.0 + layer as f32 * 900.0).rem_euclid(span) - 700.0;
+                kit.glow(p, x, 860.0, 760.0, 90.0, see(self.tone.haze, 0.17));
+            }
+        }
+        for &(x, y, layer) in &self.masts {
+            let k = soft(((t * 0.8 + x * 0.01).sin() - 0.2) / 0.5);
+            let x = x + drift(m, self.wide, 13.0 * layer as f32 + 6.0);
+            kit.glow(p, x, y, 13.0, 13.0, see(0xff4a4aff, 0.55 * k));
+            kit.dot(p, x, y, 1.8, see(0xff7a70ff, 0.35 + 0.65 * k));
+        }
+        // машины по набережной
+        let by = drift(m, self.wide, 36.0);
+        p.fill(r(-EDGE, TALL - 56.0, self.wide + EDGE * 2.0, 60.0), 0.0, self.tone.ink);
+        for i in 0..16 {
+            let right = i % 2 == 0;
+            let v = 46.0 + 9.0 * (i % 5) as f32;
+            let span = self.wide + 300.0;
+            let u = (t * v + i as f32 * 377.0).rem_euclid(span) - 150.0;
+            let (x, y, c) = if right { (u, TALL - 34.0, 0xfff0ccff) } else { (self.wide - u, TALL - 44.0, 0xff5a4aff) };
+            kit.glow(p, x + by, y, 22.0, 6.0, see(c, 0.55));
+            kit.dot(p, x + by, y, 1.6, see(c, 0.95));
+        }
+        kit.glow(p, m.sx.x, m.sy.x, 240.0, 240.0, see(0xffd9a0ff, 0.055 * m.here.x));
+        busy
+    }
+}
+
+// ---------- созвездия ----------
+
+struct Node {
+    x: f32,
+    y: f32,
+    vx: f32,
+    vy: f32,
+    /// Собственное медленное движение.
+    dx: f32,
+    dy: f32,
+    size: f32,
+}
+
+pub struct Links {
+    wide: f32,
+    k: f32,
+    tone: Tone,
+    sky: ID2D1Bitmap1,
+    stars: Vec<Star>,
+    nodes: Vec<Node>,
+}
+
+impl Links {
+    fn new(kit: &Kit, p: &Paint, tone: Tone, wide: f32, k: f32) -> Result<Links> {
+        let (top, low, haze) = (rgb(tone.top), rgb(tone.low), rgb(tone.haze));
+        let sky = kit.sky(p, wide, k, move |x, y| {
+            // туманность наискосок
+            let u = (y - 250.0 - x * 0.32) / 330.0;
+            let fog = wave(3, x / 310.0 + y / 700.0) * 0.5 + wave(9, x / 130.0 - y / 240.0) * 0.28 + wave(17, y / 95.0 + x / 400.0) * 0.2;
+            let band = (1.0 - (u + fog * 0.6).abs()).clamp(0.0, 1.0);
+            let c = blend(top, low, 0.25 + 0.35 * y / TALL);
+            blend(blend(c, low, band * 0.6), haze, band * band * 0.26 * (0.7 + 0.5 * fog))
+        })?;
+        let mut dice = Dice::new(21);
+        let count = (wide * TALL / 17500.0) as usize;
+        let nodes = (0..count).map(|_| {
+            let (a, v) = (dice.between(0.0, 6.3), dice.between(4.0, 13.0));
+            Node { x: dice.between(0.0, wide), y: dice.between(0.0, TALL), vx: 0.0, vy: 0.0, dx: a.cos() * v, dy: a.sin() * v, size: 1.1 + 1.7 * dice.one().powi(2) }
+        }).collect();
+        Ok(Links { wide, k, tone, sky, stars: starry(&mut Dice::new(77), 130, wide, TALL), nodes })
+    }
+
+    fn draw(&mut self, kit: &Kit, p: &Paint, t: f32, dt: f32, m: &Mouse) -> bool {
+        kit.put(p, &self.sky, self.k, drift(m, self.wide, 9.0), 0.0);
+        twinkle(kit, p, &self.stars, see(self.tone.light, 0.55), t, drift(m, self.wide, 14.0), m);
+        let tap = m.taps.last().filter(|q| q.2 < dt * 1.5 + 0.001).copied();
+        let mut busy = false;
+        for a in &mut self.nodes {
+            let (dx, dy) = (m.sx.x - a.x, m.sy.x - a.y);
+            let d = dx.hypot(dy).max(1.0);
+            // рядом с курсором звёзды чуть расступаются, подальше тянутся к нему
+            let k = m.here.x * ((1.0 - d / 330.0).max(0.0) * 70.0 - (1.0 - d / 95.0).max(0.0) * 420.0);
+            a.vx += (dx / d * k - a.vx * 1.6) * dt;
+            a.vy += (dy / d * k - a.vy * 1.6) * dt;
+            if let Some((tx, ty, _)) = tap {
+                let (dx, dy) = (a.x - tx, a.y - ty);
+                let d = dx.hypot(dy).max(10.0);
+                let k = 520.0 * (1.0 - d / 460.0).max(0.0);
+                a.vx += dx / d * k;
+                a.vy += dy / d * k;
+            }
+            busy |= a.vx.abs() + a.vy.abs() > 1.0;
+            a.x += (a.vx + a.dx) * dt;
+            a.y += (a.vy + a.dy) * dt;
+            for (v, end) in [(&mut a.x, self.wide), (&mut a.y, TALL)] {
+                if *v < -60.0 { *v = end + 50.0 } else if *v > end + 60.0 { *v = -50.0 }
+            }
+        }
+        const FAR: f32 = 168.0;
+        for (n, a) in self.nodes.iter().enumerate() {
+            let near = |x: f32, y: f32| m.here.x * (1.0 - (x - m.sx.x).hypot(y - m.sy.x) / 340.0).max(0.0);
+            for b in &self.nodes[n + 1..] {
+                let (dx, dy) = (a.x - b.x, a.y - b.y);
+                if dx.abs() < FAR && dy.abs() < FAR {
+                    let d = dx.hypot(dy);
+                    if d < FAR {
+                        let lit = near((a.x + b.x) / 2.0, (a.y + b.y) / 2.0);
+                        kit.line(p, (a.x, a.y), (b.x, b.y), 1.0 + 0.5 * lit, see(self.tone.light, (1.0 - d / FAR).powf(1.3) * (0.20 + 0.55 * lit)));
+                    }
+                }
+            }
+            let lit = near(a.x, a.y);
+            let d = (a.x - m.sx.x).hypot(a.y - m.sy.x);
+            if d < 210.0 && m.here.x > 0.01 {
+                kit.line(p, (a.x, a.y), (m.sx.x, m.sy.x), 1.1, see(self.tone.light, m.here.x * (1.0 - d / 210.0) * 0.6));
+            }
+            kit.glow(p, a.x, a.y, a.size * 7.0, a.size * 7.0, see(self.tone.light, 0.16 + 0.35 * lit));
+            kit.dot(p, a.x, a.y, a.size * (1.0 + 0.4 * lit), see(mix(self.tone.light, 0xffffffff, 0.4), 0.72 + 0.28 * lit));
+        }
+        for &(x, y, age) in &m.taps {
+            let k = soft((1.1 - age) / 0.8);
+            if k > 0.0 {
+                let size = 30.0 + 430.0 * ease(age / 1.1);
+                unsafe { p.dc.DrawEllipse(&D2D1_ELLIPSE { point: at(x, y), radiusX: size, radiusY: size }, p.ink(see(self.tone.light, 0.30 * k)), 1.4, None) };
+            }
+        }
+        kit.glow(p, m.sx.x, m.sy.x, 230.0, 230.0, see(self.tone.light, 0.07 * m.here.x));
+        busy
+    }
+}
+
+// ---------- волны ----------
+
+pub struct Waves {
+    wide: f32,
+    k: f32,
+    tone: Tone,
+    sky: ID2D1Bitmap1,
+    /// Поперечник линии: из его кусочков видеокарта складывает все волны одним вызовом.
+    thread: ID2D1Bitmap1,
+    dc: ID2D1DeviceContext3,
+    batch: ID2D1SpriteBatch,
+    to: Vec<D2D_RECT_F>,
+    ink: Vec<D2D1_COLOR_F>,
+    lean: Vec<Matrix3x2>,
+}
+
+const REACH: f32 = 360.0;
+/// Длина одного кусочка волны.
+const STEP: f32 = 12.0;
+
+impl Waves {
+    fn new(kit: &Kit, p: &Paint, tone: Tone, wide: f32, k: f32) -> Result<Waves> {
+        let (top, low, haze) = (rgb(tone.top), rgb(tone.low), rgb(tone.haze));
+        let sky = kit.sky(p, wide, k, move |x, y| {
+            let c = blend(top, low, soft(y / TALL) * 0.50);
+            blend(c, haze, 0.20 * (1.0 - (x - wide * 0.68).hypot((y - 620.0) * 1.6) / 1050.0).clamp(0.0, 1.0).powi(2))
+        })?;
+        let mut px = Vec::new();
+        for a in [0u8, 0, 14, 184, 184, 14, 0, 0] {
+            px.extend([a; 32]);
+        }
+        let dc: ID2D1DeviceContext3 = windows::core::Interface::cast(&p.dc)?;
+        let batch = unsafe { dc.CreateSpriteBatch()? };
+        Ok(Waves { wide, k, tone, sky, thread: p.bitmap(&px, 8, 8)?, dc, batch, to: Vec::new(), ink: Vec::new(), lean: Vec::new() })
+    }
+
+    fn draw(&mut self, kit: &Kit, p: &Paint, t: f32, m: &Mouse) {
+        const ROWS: usize = 24;
+        kit.put(p, &self.sky, self.k, 0.0, 0.0);
+        self.to.clear();
+        self.ink.clear();
+        self.lean.clear();
+        let light = rgb(self.tone.light);
+        for n in 0..ROWS {
+            let u = n as f32 / (ROWS - 1) as f32;
+            let base = 215.0 + 800.0 * u.powf(1.12);
+            let own = rgb(mix(self.tone.haze, self.tone.light, 0.45 * u));
+            let mut last: Option<f32> = None;
+            let mut x = -STEP;
+            while x < self.wide + STEP * 2.0 {
+                let mut y = base
+                    + (26.0 + 30.0 * u) * (x * 0.0021 + t * 0.21 + u * 2.6).sin()
+                    + (13.0 + 12.0 * u) * (x * 0.0052 - t * 0.29 + u * 5.1).sin()
+                    + 5.0 * (x * 0.0127 + t * 0.52 + u * 9.0).sin();
+                // под курсором линии поднимаются холмом
+                let (dx, dy) = ((x - m.sx.x) / 190.0, (base - m.sy.x) / 250.0);
+                y -= 76.0 * m.here.x * (-dx * dx - dy * dy).exp();
+                for &(tx, ty, age) in &m.taps {
+                    let d = (x - tx).hypot((base - ty) * 1.5);
+                    let ring = (d - age * 430.0) / 80.0;
+                    y -= 40.0 * (-ring * ring).exp() * (ring * 1.7).cos() * soft((2.4 - age) / 1.8);
+                }
+                if let Some(was) = last {
+                    // возле курсора линия светлеет и становится чуть толще
+                    let lit = 0.75 * m.here.x * (1.0 - (x - STEP / 2.0 - m.sx.x).hypot((y + was) / 2.0 - m.sy.x) / REACH).max(0.0);
+                    let (a, lean) = ((0.18 + 0.30 * u) * (1.0 - lit), (y - was) / STEP);
+                    let c = |i: usize| (light[i] * lit + own[i] * a) / (lit + a) / 255.0;
+                    // картинка рассчитана на линию в полтора пикселя, в ней восемь строк
+                    let half = (1.2 + 0.7 * u + 0.5 * lit) * lean.hypot(1.0) * 8.0 / 3.0;
+                    self.to.push(D2D_RECT_F { left: 0.0, top: -half, right: STEP, bottom: half });
+                    self.ink.push(D2D1_COLOR_F { r: c(0), g: c(1), b: c(2), a: (lit + a) * p.alpha });
+                    self.lean.push(Matrix3x2 { M11: 1.0, M12: lean, M21: 0.0, M22: 1.0, M31: x - STEP, M32: was });
+                }
+                last = Some(y);
+                x += STEP;
+            }
+        }
+        unsafe {
+            self.batch.Clear();
+            let n = self.to.len() as u32;
+            if self.batch.AddSprites(n, self.to.as_ptr(), None, Some(self.ink.as_ptr()), Some(self.lean.as_ptr()), size_of::<D2D_RECT_F>() as u32, 0, size_of::<D2D1_COLOR_F>() as u32, size_of::<Matrix3x2>() as u32).is_ok() {
+                self.dc.SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
+                self.dc.DrawSpriteBatch(&self.batch, 0, n, &self.thread, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1_SPRITE_OPTIONS_NONE);
+                self.dc.SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+            }
+        }
+        kit.glow(p, m.sx.x, m.sy.x, 300.0, 300.0, see(self.tone.haze, 0.16 * m.here.x));
+    }
+}
+
+

@@ -55,7 +55,7 @@ impl R {
 /// Цвет как в CSS: 0xRRGGBBAA.
 pub type C = u32;
 
-fn color(c: C, k: f32) -> D2D1_COLOR_F {
+pub fn color(c: C, k: f32) -> D2D1_COLOR_F {
     let f = |n: u32| (c >> n & 255) as f32 / 255.0;
     D2D1_COLOR_F { r: f(24), g: f(16), b: f(8), a: f(0) * k }
 }
@@ -150,6 +150,8 @@ pub struct Paint {
     /// Общая прозрачность того, что рисуется сейчас.
     pub alpha: f32,
     pub frame: u32,
+    /// Сколько обновлений экрана держится один кадр.
+    pub pace: u32,
     /// Экран уже ждёт кадр.
     free: std::cell::Cell<bool>,
     size: (u32, u32),
@@ -236,7 +238,7 @@ impl Paint {
             let fluent = fluent.as_bool();
             let ready = swap.GetFrameLatencyWaitableObject();
             let mut me = Paint {
-                scale, alpha: 1.0, frame: 0, free: Default::default(), size, d2, dc, swap, ready, _hold: (screen, target, visual), brush, round, write, fluent,
+                scale, alpha: 1.0, frame: 0, pace: 1, free: Default::default(), size, d2, dc, swap, ready, _hold: (screen, target, visual), brush, round, write, fluent,
                 family: if fluent { "Segoe UI Variable Text" } else { "Segoe UI" }.into(),
                 formats: HashMap::new(), words: HashMap::new(), shapes: HashMap::new(), folders: HashMap::new(), moved: Vec::new(),
             };
@@ -298,7 +300,7 @@ impl Paint {
 
             self.dc.EndDraw(None, None)?;
 
-            self.swap.Present(1, DXGI_PRESENT(0)).ok()?;
+            self.swap.Present(self.pace, DXGI_PRESENT(0)).ok()?;
         }
         // надписи, которых давно нет на экране, больше не держим
         if self.frame % 256 == 0 || self.words.len() > 3000 {
@@ -308,7 +310,7 @@ impl Paint {
         Ok(())
     }
 
-    fn ink(&self, c: C) -> &ID2D1SolidColorBrush {
+    pub fn ink(&self, c: C) -> &ID2D1SolidColorBrush {
         unsafe { self.brush.SetColor(&color(c, self.alpha)) };
         &self.brush
     }
@@ -598,7 +600,7 @@ impl Drop for Paint {
     }
 }
 
-const BGRA: D2D1_PIXEL_FORMAT = D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED };
+pub const BGRA: D2D1_PIXEL_FORMAT = D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED };
 
 /// Контур из записи SVG (M L H V C A Z, большие и маленькие). Сверх неё `O x y r`: круг, `Q x y w h r`: прямоугольник.
 unsafe fn outline(text: &str, sink: &ID2D1GeometrySink) {

@@ -1,0 +1,452 @@
+//! Живые обои: своё окно между обоями Windows и значками рабочего стола. Настоящие обои не трогаем,
+//! поэтому выключить их значит просто закрыть окно. Рисует отдельный процесс `--wall`: видеодрайвер
+//! занимает память там, где его открыли, а сбой рисунка не заденет островок.
+mod scenes;
+
+use crate::paint::{ease, Card, Paint};
+use scenes::{Kit, Mouse, Scene, TALL};
+use serde_json::{json, Value};
+use std::io::Write;
+use std::os::windows::process::CommandExt;
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::mpsc::{channel, Receiver, TryRecvError};
+use std::time::{Duration, Instant};
+use windows::core::{w, Result, BOOL, PCWSTR};
+use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Direct2D::Common::*;
+use windows::Win32::Graphics::Direct2D::*;
+use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+use windows::Win32::UI::HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
+use windows::Win32::UI::WindowsAndMessaging::*;
+use windows_numerics::Matrix3x2;
+
+// ---------- сторона островка ----------
+
+/// Процесс с обоями. Закрылся островок, оборвался ввод, и он выходит сам.
+pub struct Wall {
+    child: Child,
+    to: ChildStdin,
+}
+
+impl Wall {
+    /// Меняет обои. Запускает процесс, если нужен, а на «none» просит его плавно уйти.
+    pub fn hang(wall: &mut Option<Wall>, v: &Value) {
+        let v = json!({"id": v["id"], "tone": v["tone"], "calm": v["calm"]});
+        if let Some(w) = wall {
+            if w.child.try_wait().is_ok_and(|e| e.is_none()) && writeln!(w.to, "{v}").is_ok() {
+                return;
+            }
+        }
+        *wall = None;
+        if v["id"] != "none" {
+            *wall = Wall::start(&v);
+        }
+    }
+
+    fn start(v: &Value) -> Option<Wall> {
+        const NO_WINDOW: u32 = 0x0800_0000;
+        let mut child = Command::new(std::env::current_exe().ok()?).arg("--wall").stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).creation_flags(NO_WINDOW).spawn().ok()?;
+        let mut to = child.stdin.take()?;
+        writeln!(to, "{v}").ok()?;
+        Some(Wall { child, to })
+    }
+}
+
+impl Drop for Wall {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+// ---------- сам процесс ----------
+
+const CLASS: PCWSTR = w!("OstrovokWall");
+/// Разбудить цикл: пришла новая просьба.
+const RING: u32 = WM_APP + 1;
+
+/// Проверка без рабочего стола: окно за краем экрана, курсор задаёт просьба `mouse`.
+fn quiet() -> bool {
+    cfg!(debug_assertions) && std::env::var_os("OSTROVOK_QUIET").is_some()
+}
+
+unsafe extern "system" fn heard(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    match m {
+        WM_ERASEBKGND => LRESULT(1),
+        WM_NCHITTEST => LRESULT(HTTRANSPARENT as isize),
+        WM_PAINT => {
+            let _ = ValidateRect(Some(h), None);
+            LRESULT(0)
+        }
+        _ => DefWindowProcW(h, m, w, l),
+    }
+}
+
+fn class_of(h: HWND) -> String {
+    let mut name = [0u16; 64];
+    let n = unsafe { GetClassNameW(h, &mut name) } as usize;
+    String::from_utf16_lossy(&name[..n])
+}
+
+/// Куда встать: родитель и окно, под которым наше место. Устройство рабочего стола зависит от версии Windows.
+unsafe fn place() -> Option<(HWND, Option<HWND>)> {
+    let desk = FindWindowW(w!("Progman"), None).ok()?;
+    let icons = |h: HWND| FindWindowExW(Some(h), None, w!("SHELLDLL_DefView"), None).ok();
+    // эта просьба отделяет обои от значков: без неё их рисует само окно значков, и нас за ним не видно
+    let mut done = 0;
+    SendMessageTimeoutW(desk, 0x052C, WPARAM(0xD), LPARAM(1), SMTO_NORMAL, 1000, Some(&mut done));
+    // Windows 11 24H2 и новее: обои (WorkerW) и значки живут в одном окне, наше место прямо под значками
+    if GetWindowLongW(desk, GWL_EXSTYLE) as u32 & WS_EX_NOREDIRECTIONBITMAP.0 != 0 {
+        return Some((desk, Some(icons(desk)?)));
+    }
+    let mut top = None;
+    loop {
+        top = Some(FindWindowExW(None, top, None, None).ok()?);
+        if icons(top?).is_some() {
+            return FindWindowExW(None, top, w!("WorkerW"), None).ok().map(|h| (h, None));
+        }
+    }
+}
+
+/// Все экраны внутри общего прямоугольника.
+fn screens() -> (RECT, Vec<RECT>) {
+    unsafe extern "system" fn add(_: HMONITOR, _: HDC, a: *mut RECT, to: LPARAM) -> BOOL {
+        (*(to.0 as *mut Vec<RECT>)).push(*a);
+        BOOL(1)
+    }
+    unsafe {
+        let mut all: Vec<RECT> = Vec::new();
+        let _ = EnumDisplayMonitors(None, None, Some(add), LPARAM(&mut all as *mut _ as isize));
+        let (x, y) = (GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_YVIRTUALSCREEN));
+        (RECT { left: x, top: y, right: x + GetSystemMetrics(SM_CXVIRTUALSCREEN), bottom: y + GetSystemMetrics(SM_CYVIRTUALSCREEN) }, all)
+    }
+}
+
+/// Виден ли на экране хоть кусочек рабочего стола: смотрим, чьё окно в точках сетки.
+unsafe fn seen(all: &[RECT], desk: HWND) -> bool {
+    if OPENED.with(|o| o.replace(true)) && GetForegroundWindow().is_invalid() {
+        return false; // экран блокировки
+    }
+    // игра или видео на весь экран: соседние экраны тоже замирают, видеокарта нужна ей
+    let (front, mut f) = (GetForegroundWindow(), RECT::default());
+    if !front.is_invalid() && !is_desk(front, desk) && !IsZoomed(front).as_bool() && GetWindowRect(front, &mut f).is_ok() && all.iter().any(|a| f.left <= a.left && f.top <= a.top && f.right >= a.right && f.bottom >= a.bottom) {
+        return false;
+    }
+    all.iter().any(|a| {
+        (0..60).any(|n| {
+            let (x, y) = (n % 10, n / 10);
+            let p = POINT { x: a.left + (a.right - a.left) * (2 * x + 1) / 20, y: a.top + (a.bottom - a.top) * (2 * y + 1) / 12 };
+            is_desk(WindowFromPoint(p), desk)
+        })
+    })
+}
+
+thread_local! {
+    static OPENED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+unsafe fn is_desk(h: HWND, desk: HWND) -> bool {
+    !h.is_invalid() && {
+        let top = GetAncestor(h, GA_ROOT);
+        top == desk || matches!(class_of(top).as_str(), "Progman" | "WorkerW")
+    }
+}
+
+/// Один экран со своей сценой. Прежняя тает поверх новой.
+struct View {
+    at: RECT,
+    /// Пикселей в единице сцены.
+    k: f32,
+    wide: f32,
+    scene: Scene,
+    old: Option<Scene>,
+    mouse: Mouse,
+}
+
+struct Show {
+    p: Paint,
+    kit: Kit,
+    views: Vec<View>,
+    /// Когда сменилась сцена и сколько уже проявлена вся картинка.
+    since: Instant,
+    shown: f32,
+}
+
+#[derive(Clone, PartialEq)]
+struct Want {
+    id: String,
+    tone: usize,
+    calm: bool,
+}
+
+impl Show {
+    fn new(h: HWND, whole: RECT, all: &[RECT], want: &Want) -> Result<Show> {
+        let size = ((whole.right - whole.left) as u32, (whole.bottom - whole.top) as u32);
+        let p = Paint::new(h, size, 1.0, Card::wake()?)?;
+        let kit = Kit::new(&p)?;
+        let mut views = Vec::new();
+        for a in all {
+            let k = (a.bottom - a.top) as f32 / TALL;
+            let wide = (a.right - a.left) as f32 / k;
+            let at = RECT { left: a.left - whole.left, top: a.top - whole.top, right: a.right - whole.left, bottom: a.bottom - whole.top };
+            let mut mouse = Mouse { x: wide / 2.0, y: TALL / 2.0, ..Default::default() };
+            (mouse.sx.x, mouse.sy.x) = (mouse.x, mouse.y);
+            views.push(View { at, k, wide, scene: Scene::new(&kit, &p, &want.id, want.tone, wide, k)?, old: None, mouse });
+        }
+        Ok(Show { p, kit, views, since: Instant::now() - Duration::from_secs(9), shown: 0.0 })
+    }
+
+    fn change(&mut self, want: &Want) -> Result<()> {
+        for v in &mut self.views {
+            let new = Scene::new(&self.kit, &self.p, &want.id, want.tone, v.wide, v.k)?;
+            v.old = Some(std::mem::replace(&mut v.scene, new));
+        }
+        self.since = Instant::now();
+        Ok(())
+    }
+
+    /// Кадр. true: ещё есть чему двигаться, даже если само время сцены стоит.
+    fn draw(&mut self, t: f32, dt: f32, fade: f32) -> Result<bool> {
+        let turn = self.since.elapsed().as_secs_f32() / 0.8;
+        let mut busy = turn < 1.0;
+        self.p.begin();
+        let dc = self.p.dc.clone();
+        let whole = |k: f32| D2D1_LAYER_PARAMETERS1 { contentBounds: D2D_RECT_F { left: 0.0, top: 0.0, right: 1e5, bottom: 1e5 }, maskTransform: Matrix3x2::identity(), opacity: k, ..Default::default() };
+        unsafe {
+            if fade < 1.0 {
+                dc.PushLayer(&whole(ease(fade)), None);
+            }
+            for v in &mut self.views {
+                dc.SetTransform(&Matrix3x2 { M11: v.k, M12: 0.0, M21: 0.0, M22: v.k, M31: v.at.left as f32, M32: v.at.top as f32 });
+                dc.PushAxisAlignedClip(&D2D_RECT_F { left: 0.0, top: 0.0, right: v.wide, bottom: TALL }, D2D1_ANTIALIAS_MODE_ALIASED);
+                busy |= v.scene.draw(&self.kit, &self.p, t, dt, &v.mouse);
+                if turn < 1.0 {
+                    if let Some(old) = &mut v.old {
+                        dc.PushLayer(&whole(1.0 - ease(turn)), None);
+                        old.draw(&self.kit, &self.p, t, dt, &v.mouse);
+                        dc.PopLayer();
+                    }
+                } else {
+                    v.old = None;
+                }
+                dc.PopAxisAlignedClip();
+            }
+            dc.SetTransform(&Matrix3x2::identity());
+            if fade < 1.0 {
+                dc.PopLayer();
+            }
+        }
+        self.p.end()?;
+        Ok(busy)
+    }
+}
+
+fn read(v: &Value, want: &mut Want) {
+    if let Some(id) = v["id"].as_str() {
+        want.id = id.into();
+    }
+    want.tone = v["tone"].as_u64().unwrap_or(want.tone as u64) as usize;
+    want.calm = v["calm"].as_bool().unwrap_or(want.calm);
+}
+
+pub fn serve() {
+    let (tell, asks) = channel::<Value>();
+    let me = unsafe { windows::Win32::System::Threading::GetCurrentThreadId() };
+    std::thread::spawn(move || {
+        for line in std::io::stdin().lines().map_while(std::result::Result::ok) {
+            if let Ok(v) = serde_json::from_str(&line) {
+                let _ = tell.send(v);
+                let _ = unsafe { PostThreadMessageW(me, RING, WPARAM(0), LPARAM(0)) };
+            }
+        }
+        // островок закрылся
+        std::process::exit(0);
+    });
+    let Ok(first) = asks.recv() else { return };
+    let mut want = Want { id: "none".into(), tone: 0, calm: false };
+    read(&first, &mut want);
+    unsafe {
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        let module = GetModuleHandleW(None).unwrap_or_default();
+        RegisterClassExW(&WNDCLASSEXW { cbSize: size_of::<WNDCLASSEXW>() as u32, lpfnWndProc: Some(heard), hInstance: module.into(), lpszClassName: CLASS, ..Default::default() });
+    }
+    while want.id != "none" {
+        // Проводник перезапустили, экраны поменялись или видеокарта пропала: начинаем заново
+        if let Err(_e) = unsafe { live(&asks, &mut want) } {
+            #[cfg(debug_assertions)]
+            eprintln!("wall: {_e}");
+        }
+        if want.id != "none" {
+            std::thread::sleep(Duration::from_millis(1200));
+            // пока рабочего стола не было, обои могли поменять или выключить
+            asks.try_iter().for_each(|v| read(&v, &mut want));
+        }
+    }
+}
+
+unsafe fn live(asks: &Receiver<Value>, want: &mut Want) -> Result<()> {
+    let (whole, all) = screens();
+    let (desk, icons) = if quiet() { (HWND::default(), None) } else { place().ok_or(E_FAIL)? };
+    let (w, tall) = (whole.right - whole.left, whole.bottom - whole.top);
+    let module = GetModuleHandleW(None)?;
+    let h = if quiet() {
+        CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, CLASS, w!(""), WS_POPUP, -4000, 0, w, tall, None, None, Some(module.into()), None)?
+    } else {
+        CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT, CLASS, w!(""), WS_CHILD | WS_CLIPSIBLINGS, 0, 0, w, tall, Some(desk), None, Some(module.into()), None)?
+    };
+    let done = run(h, desk, icons, whole, &all, asks, want);
+    let _ = DestroyWindow(h);
+    done
+}
+
+/// Сколько вертикальных обновлений экрана приходится на кадр, чтобы их было около `fps`.
+fn pace(refresh: u32, fps: u32) -> u32 {
+    ((refresh as f32 / fps as f32).round() as u32).clamp(1, 4)
+}
+
+unsafe fn run(h: HWND, desk: HWND, icons: Option<HWND>, whole: RECT, all: &[RECT], asks: &Receiver<Value>, want: &mut Want) -> Result<()> {
+    let mut show = Show::new(h, whole, all, want)?;
+    if !quiet() {
+        SetWindowPos(h, Some(icons.unwrap_or(HWND_BOTTOM)), 0, 0, whole.right - whole.left, whole.bottom - whole.top, SWP_NOACTIVATE)?;
+    }
+    let mut mode = DEVMODEW { dmSize: size_of::<DEVMODEW>() as u16, ..Default::default() };
+    let _ = EnumDisplaySettingsW(None, ENUM_CURRENT_SETTINGS, &mut mode);
+    let refresh = if mode.dmDisplayFrequency > 1 { mode.dmDisplayFrequency } else { 60 };
+    let (mut t, mut last, mut looked, mut powered) = (40.0f32, Instant::now(), Instant::now() - Duration::from_secs(1), Instant::now() - Duration::from_secs(60));
+    let (mut open, mut thrifty, mut held, mut leaving, mut moved) = (true, false, true, false, Instant::now() - Duration::from_secs(9));
+    let mut fake: Option<(f32, f32, bool)> = None;
+    let mut busy = true;
+    let mut raised = false;
+    let mut m = MSG::default();
+    loop {
+        while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
+            let _ = TranslateMessage(&m);
+            DispatchMessageW(&m);
+        }
+        if !IsWindow(Some(h)).as_bool() {
+            return Err(E_FAIL.into());
+        }
+        loop {
+            match asks.try_recv() {
+                Ok(v) => {
+                    if let Some(a) = v["mouse"].as_array() {
+                        fake = Some((a[0].as_f64().unwrap_or(0.0) as f32, a[1].as_f64().unwrap_or(0.0) as f32, v["tap"] == true));
+                        continue;
+                    }
+                    let mut new = want.clone();
+                    read(&v, &mut new);
+                    leaving = new.id == "none";
+                    if !leaving {
+                        if (&new.id, new.tone) != (&want.id, want.tone) {
+                            show.change(&new)?;
+                        }
+                        *want = new;
+                    }
+                    busy = true;
+                }
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => return Ok(()),
+            }
+        }
+        let now = Instant::now();
+        if now - powered > Duration::from_secs(5) {
+            powered = now;
+            let mut s = SYSTEM_POWER_STATUS::default();
+            thrifty = GetSystemPowerStatus(&mut s).is_ok() && (s.ACLineStatus == 0 || s.SystemStatusFlag == 1);
+        }
+        if now - looked > Duration::from_millis(250) {
+            looked = now;
+            open = quiet() || seen(all, desk);
+            if screens().0 != whole {
+                return Err(E_FAIL.into());
+            }
+        }
+        if !open {
+            // рабочий стол закрыт окнами или игрой: не рисуем и почти не просыпаемся
+            last = now;
+            MsgWaitForMultipleObjectsEx(None, 250, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+            continue;
+        }
+
+        // курсор, пока он над рабочим столом
+        let mut c = POINT::default();
+        let _ = GetCursorPos(&mut c);
+        let over = quiet() || is_desk(WindowFromPoint(c), desk);
+        let down = over && !quiet() && GetAsyncKeyState(VK_LBUTTON.0 as i32) as u16 & 0x8000 != 0;
+        let tap = down && !held;
+        held = down || !over;
+        for v in &mut show.views {
+            let (mut x, mut y) = ((c.x - whole.left - v.at.left) as f32 / v.k, (c.y - whole.top - v.at.top) as f32 / v.k);
+            let mut tap = tap;
+            let mut on = over;
+            if quiet() {
+                (x, y, tap) = fake.unwrap_or((v.mouse.x, v.mouse.y, false));
+                on = fake.is_some();
+            }
+            on &= x >= 0.0 && x < v.wide && (0.0..TALL).contains(&y);
+            if on {
+                if (x, y) != (v.mouse.x, v.mouse.y) || tap {
+                    moved = now;
+                }
+                if !v.mouse.on && v.mouse.here.x < 0.02 {
+                    // вошёл заново: свет загорается сразу под ним, а не едет через весь экран
+                    (v.mouse.sx.v, v.mouse.sy.v) = (0.0, 0.0);
+                }
+                (v.mouse.x, v.mouse.y) = (x, y);
+                if tap {
+                    v.mouse.taps.push((x, y, 0.0));
+                }
+            }
+            if on != v.mouse.on {
+                v.mouse.on = on;
+                busy = true;
+            }
+        }
+        if let Some(f) = &mut fake {
+            f.2 = false;
+        }
+
+        let calm = want.calm || thrifty;
+        let awake = now - moved < Duration::from_millis(2500);
+        if calm && !awake && !busy && show.shown >= 1.0 && !leaving {
+            // тихий режим: всё улеглось, ждём курсор
+            last = now;
+            MsgWaitForMultipleObjectsEx(None, 60, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+            continue;
+        }
+        let dt = (now - last).as_secs_f32().min(0.05);
+        last = now;
+        if !calm {
+            t += dt;
+        }
+        busy = false;
+        for v in &mut show.views {
+            busy |= v.mouse.step(dt);
+        }
+        show.shown = if leaving { show.shown.min(1.0) - dt / 0.45 } else { (show.shown + dt / 0.9).min(1.0) };
+        if show.shown <= 0.0 && leaving {
+            want.id = "none".into();
+            return Ok(());
+        }
+        // пока с обоями играют, кадров больше
+        show.p.pace = pace(refresh, if awake || leaving || show.shown < 1.0 { 120 } else { 48 });
+        let fade = show.shown;
+        busy |= show.draw(t, if calm { if awake { dt } else { dt * 0.5 } } else { dt }, fade)?;
+        busy |= fade < 1.0;
+        if !raised {
+            raised = true;
+            let _ = ShowWindow(h, SW_SHOWNOACTIVATE);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn paces() {
+        assert_eq!([(240, 120), (240, 48), (144, 120), (60, 120), (60, 48), (165, 48)].map(|(r, f)| super::pace(r, f)), [2, 4, 1, 1, 1, 3]);
+    }
+}

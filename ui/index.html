@@ -8,6 +8,7 @@
   --ink:#f5f5f7; --dim:#98989f; --faint:#ffffff14; --fill:#ffffff1c;
   --timer:#ffa630; --good:#3ddc75; --warn:#ff5d55; --cpu:#5cc8ff; --ram:#b69cff; --shelf:#6ea8ff;
   --acc:#f5f5f7;
+  --bg:#000; --main:var(--good); --lit:#ffffff12;       /* цвет островка, цвет переключателей, свет под курсором */
   --out:cubic-bezier(.22,1,.36,1);
 }
 *{box-sizing:border-box;margin:0;padding:0}
@@ -18,7 +19,7 @@ button:focus-visible{box-shadow:0 0 0 2px #fff8}
 svg{display:block;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
 
 #island{position:absolute;top:8px;left:50%;width:148px;height:34px;border-radius:17px;
-  background:#000;overflow:hidden;contain:strict;transform:translateX(-50%);
+  background:var(--bg);overflow:hidden;contain:strict;transform:translateX(-50%);
   box-shadow:0 0 0 .5px #0008,0 6px 20px -6px #0009}
 /* тонкий блик по краю: островок не сливается с тёмными окнами */
 #island::after{content:"";position:absolute;inset:0;border-radius:inherit;pointer-events:none;
@@ -27,7 +28,7 @@ svg{display:block;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:
 #island:active:not(:has(button:active,.bar:active,.tile:active)){transform:translateX(-50%) scale(.965);transition-duration:.12s}
 #island{transform-origin:50% 0}
 /* кружок рядом с островком: музыка, пока место занял таймер */
-#sat{position:absolute;top:8px;left:50%;width:34px;height:34px;border-radius:17px;background:#000;display:grid;place-items:center;visibility:hidden;
+#sat{position:absolute;top:8px;left:50%;width:34px;height:34px;border-radius:17px;background:var(--bg);display:grid;place-items:center;visibility:hidden;
   box-shadow:0 0 0 .5px #0008,0 6px 20px -6px #0009,inset 0 0 0 1px #ffffff17}
 #sat .art{width:24px;height:24px;border-radius:12px;font-size:12px}
 /* обложка в полёте между видами */
@@ -101,7 +102,7 @@ nav sup:empty{display:none}
 .bar em{display:block;height:100%;width:100%;background:var(--ink);border-radius:inherit;transform-origin:0 50%;transform:scaleX(0);transition:transform .18s var(--out)}
 .bar.drag em{transition:none}
 
-.pill{height:36px;padding:0 15px;border-radius:18px;background:var(--fill);transition:background .2s,transform .35s var(--out)}
+.pill{white-space:nowrap;height:36px;padding:0 15px;border-radius:18px;background:var(--fill);transition:background .2s,transform .35s var(--out)}
 .pill:hover{background:#ffffff2e}
 .pill:active,nav button:active{transform:scale(.94)}
 .pill.main{background:var(--timer);color:#241400;font-weight:600}
@@ -121,10 +122,13 @@ nav sup:empty{display:none}
 .seg button[aria-checked=true]{color:var(--ink)}
 .seg i{position:absolute;left:2px;top:2px;width:62px;height:22px;border-radius:11px;background:#5a5a61;transform:translateX(calc(var(--at,0)*62px));transition:transform .4s var(--out)}
 .set{height:26px;justify-content:space-between}
+.more{gap:7px}
+.more .pill{flex:1;padding:0;height:32px;border-radius:16px}
+#p-look .set,#p-wall .set{height:30px}
 .sw{width:42px;height:24px;border-radius:12px;background:#48484d;position:relative;transition:background .25s}
 .sw::after{content:"";position:absolute;left:3px;top:3px;width:18px;height:18px;border-radius:9px;background:#fff;transition:transform .4s var(--out),width .2s}
 .sw:active::after{width:21px}
-.sw[aria-checked=true]{background:var(--good)}
+.sw[aria-checked=true]{background:var(--main)}
 .sw[aria-checked=true]::after{transform:translateX(18px)}
 
 /* музыка: --acc берётся из обложки */
@@ -220,8 +224,8 @@ nav button.icon sup{position:absolute;right:1px;top:-1px;margin:0;line-height:1}
 #v-peek.on .ring circle+circle,#v-open.on #p-home.on .ring circle+circle{animation:sweep .9s var(--out) .12s backwards}
 @keyframes rise{from{transform:translateY(10px);opacity:0}}
 @keyframes sweep{from{stroke-dashoffset:100}}
-#shine{position:absolute;left:-110px;top:-110px;width:220px;height:220px;opacity:0;pointer-events:none;transition:opacity .35s;
-  background:radial-gradient(closest-side,#ffffff24,transparent)}
+#shine{position:absolute;left:-80px;top:-80px;width:160px;height:160px;opacity:0;pointer-events:none;transition:opacity .5s;
+  background:radial-gradient(closest-side,var(--lit),transparent)}
 .lit #shine{opacity:1}
 /* выбор кружков */
 #date{white-space:nowrap}
@@ -272,7 +276,7 @@ nav button.icon sup{position:absolute;right:1px;top:-1px;margin:0;line-height:1}
 .pick .ring circle{stroke-width:3.4}
 .pick[aria-pressed=true]{background:var(--fill);color:var(--ink);box-shadow:inset 0 0 0 1.5px #ffffff38}
 .pick[aria-pressed=true] .ring{opacity:1;transform:scale(1.06)}
-/* питомец Облачко: сидит на месте .nest того вида, который сейчас открыт */
+/* питомец сидит на месте .nest того вида, который сейчас открыт; рисунки в pets.js */
 .left{gap:7px}
 #v-idle .left{gap:6px}
 #v-idle .art{margin-right:2px}
@@ -295,8 +299,46 @@ nav .nest{display:block;width:24px;height:24px;margin:0 auto}
 #pet .jump,#pet .body{transform-origin:50% 88%}
 #pet .body{transition:scale .8s var(--out)}
 #pet .eyes{transition:transform .18s var(--out)}
-#pet .open{transform-origin:16px 18px}
-#pet .arc{stroke:#26325c;stroke-width:1.5;fill:none;opacity:0}
+.arc{stroke-width:1.5;fill:none;opacity:0}
+.mouth{transform:scale(0)}
+#pet .wear{transform-box:fill-box}
+#pet.held{transition:none;z-index:3;cursor:grabbing}
+#pet.held .open{scale:1.18}
+.puff{position:absolute;left:50%;top:0;width:14px;height:14px;margin:-7px;pointer-events:none;font-size:12px;line-height:14px;text-align:center}
+/* страница питомца: лужайка, кто живёт и во что одет */
+#yard{position:relative;height:98px;border-radius:18px;background:linear-gradient(180deg,#ffffff0a,#ffffff17);overflow:hidden}
+#yard .nest{position:absolute;left:26px;bottom:12px;width:64px;height:64px;margin:0}
+#yard::before{content:"";position:absolute;left:20px;bottom:9px;width:76px;height:12px;border-radius:50%;background:radial-gradient(closest-side,#0007,transparent)}
+#yard .say{position:absolute;left:122px;right:14px;top:11px}
+#yard .say b{font-size:15px;font-weight:600}
+#pet-love{margin-left:8px;letter-spacing:1px;color:#ff6fa8}
+#pet-love s{text-decoration:none;color:#ffffff2e}
+#yard .acts{position:absolute;left:122px;right:14px;bottom:11px;gap:7px}
+#yard .acts .pill{height:28px;padding:0 11px;font-size:12px}
+#yard .toy{position:absolute;left:0;bottom:11px;font-size:17px;line-height:20px;width:20px;pointer-events:none}
+#kinds{display:grid;grid-template-columns:repeat(8,1fr);gap:5px;margin-top:9px}
+#kinds button,#wears button{border-radius:13px;background:var(--faint);display:grid;place-items:center;transition:background .2s,transform .35s var(--out),box-shadow .25s}
+#kinds button{height:42px}
+#kinds button:hover,#wears button:hover{background:var(--fill)}
+#kinds button:active,#wears button:active{transform:scale(.92)}
+#kinds svg,#wears svg{stroke:none;overflow:visible;transition:transform .4s var(--out)}
+#kinds button:hover svg{transform:translateY(-2px) scale(1.08)}
+#kinds [aria-pressed=true],#wears [aria-pressed=true]{background:var(--fill);box-shadow:inset 0 0 0 1.5px var(--main)}
+#wears{gap:5px}
+#wears button{width:34px;height:30px;border-radius:11px}
+/* вид: цвета точками */
+.dots{gap:9px}
+.dots button{width:20px;height:20px;border-radius:10px;background:var(--c);box-shadow:inset 0 0 0 1px #ffffff40;transition:transform .35s var(--out),box-shadow .25s}
+.dots button:hover{transform:scale(1.15)}
+.dots button[aria-checked=true]{box-shadow:inset 0 0 0 1px #ffffff40,0 0 0 2.5px var(--bg),0 0 0 4.500px #ffffffd0}
+/* живые обои */
+#walls{display:grid;grid-template-columns:repeat(3,1fr);gap:7px}
+.wall{position:relative;height:64px;border-radius:14px;overflow:hidden;background:#0a0d18;transition:transform .35s var(--out),box-shadow .25s}
+.wall svg{position:absolute;inset:0;width:100%;height:100%;stroke:none;transition:transform .7s var(--out)}
+.wall:hover svg{transform:scale(1.07)}
+.wall:active{transform:scale(.96)}
+.wall span{position:absolute;left:0;right:0;bottom:0;padding:10px 0 4px;font-size:11px;text-align:center;background:linear-gradient(transparent,#000a)}
+.wall[aria-pressed=true]{box-shadow:0 0 0 2px var(--main)}
 #pet.joy .open,#pet.zz .open{opacity:0}
 #pet.joy .smile,#pet.zz:not(.joy) .shut{opacity:1}
 #pet.zz .body{scale:1.05 .9}
@@ -408,11 +450,36 @@ nav .nest{display:block;width:24px;height:24px;margin:0 auto}
         <div class="row set">Запускать вместе с Windows<button class="sw" role="switch" id="s-auto" aria-label="Запускать вместе с Windows"></button></div>
         <div class="row set">Показывать уведомления<button class="sw" role="switch" id="s-notes" aria-label="Показывать уведомления"></button></div>
         <div class="row set">Показывать новый трек<button class="sw" role="switch" id="s-track" aria-label="Показывать новый трек"></button></div>
-        <div class="row set">Питомец Облачко<button class="sw" role="switch" id="s-pet" aria-label="Питомец Облачко"></button></div>
+
         <div class="row set"><span class="row" style="gap:7px">Панель внизу<button class="pill" id="to-dock" hidden style="height:20px;padding:0 9px;font-size:11px">Вид</button></span><div class="row seg" id="s-bar" role="radiogroup" aria-label="Панель внизу"><i></i><button role="radio" data-bar="win">Windows</button><button role="radio" data-bar="none">Нет</button><button role="radio" data-bar="dock">Док</button></div></div>
         <div class="row set">Звук таймера<button class="sw" role="switch" id="s-sound" aria-label="Звук таймера"></button></div>
         <div class="row set">Обновляться без вопросов<button class="sw" role="switch" id="s-upd" aria-label="Обновляться без вопросов"></button></div>
-        <div class="row" style="gap:8px;margin-top:7px"><button class="pill" id="to-rings" style="flex:1;padding:0">Кружки</button><button class="pill" id="s-update" style="flex:1.5;padding:0">Обновления</button><button class="pill" id="quit" style="flex:1;padding:0" aria-label="Закрыть островок">Закрыть</button></div>
+        <div class="row more" style="margin-top:9px"><button class="pill" data-to="look">Вид</button><button class="pill" data-to="pet">Питомец</button><button class="pill" data-to="wall">Обои</button><button class="pill" id="to-rings">Кружки</button></div>
+        <div class="row more" style="margin-top:6px"><button class="pill" id="s-update" style="flex:1.7">Обновления</button><button class="pill" id="quit" aria-label="Закрыть островок">Закрыть</button></div>
+      </section>
+
+      <section class="page" id="p-look">
+        <div class="row set">Цвет островка<div class="row dots" id="l-bg" role="radiogroup" aria-label="Цвет островка"></div></div>
+        <div class="row set">Цвет кнопок<div class="row dots" id="l-acc" role="radiogroup" aria-label="Цвет кнопок"></div></div>
+        <div class="row set">Размер<div class="row seg" id="l-size" role="radiogroup" aria-label="Размер"><i></i><button role="radio">Обычный</button><button role="radio">Больше</button><button role="radio">Большой</button></div></div>
+        <div class="row set">Углы<div class="row seg" id="l-round" role="radiogroup" aria-label="Углы"><i></i><button role="radio">Круглые</button><button role="radio">Мягкие</button></div></div>
+        <div class="row set">Свет под мышкой<div class="row seg" id="l-light" role="radiogroup" aria-label="Свет под мышкой"><i></i><button role="radio">Нет</button><button role="radio">Слабый</button><button role="radio">Яркий</button></div></div>
+        <div class="row set">Движение<div class="row seg" id="l-move" role="radiogroup" aria-label="Движение"><i></i><button role="radio">Ровное</button><button role="radio">Живое</button><button role="radio">Упругое</button></div></div>
+      </section>
+
+      <section class="page" id="p-pet">
+        <div id="yard"><span class="nest"></span>
+          <div class="say"><b id="pet-name"></b><span id="pet-love"></span><div class="dim clip" id="pet-tip" style="font-size:12px;margin-top:2px"></div></div>
+          <div class="row acts"><button class="pill" id="pet-feed"></button><button class="pill" id="pet-ball">🎾 Мяч</button><button class="pill" id="pet-trick">Номер</button></div>
+        </div>
+        <div id="kinds"></div>
+        <div class="row" style="justify-content:space-between;margin-top:9px"><div class="row" id="wears"></div><span class="row" style="gap:9px">Виден<button class="sw" role="switch" id="s-pet" aria-label="Показывать питомца"></button></span></div>
+      </section>
+
+      <section class="page" id="p-wall">
+        <div id="walls"></div>
+        <div class="row set" style="margin-top:9px">Оттенок<div class="row dots" id="w-tone" role="radiogroup" aria-label="Оттенок"></div></div>
+        <div class="row set">Движение<div class="row seg" id="w-calm" role="radiogroup" aria-label="Движение обоев"><i></i><button role="radio">Тихо</button><button role="radio">Живо</button></div></div>
       </section>
 
       <section class="page" id="p-dock">
@@ -435,18 +502,12 @@ nav .nest{display:block;width:24px;height:24px;margin:0 auto}
   <div class="view row" id="v-power"><span id="pw-text"></span><span class="row" style="gap:9px;color:var(--c)"><span class="num" id="pw-n"></span><span class="batt"><u></u></span></span></div>
   <div class="view row" id="v-done"><svg width="26" height="26" viewBox="0 0 24 24"><path d="M6 10a6 6 0 0 1 12 0c0 5 2 6 2 7H4c0-1 2-2 2-7M10 20.5h4"/></svg><div style="flex:1;padding-left:6px;font-size:15px;font-weight:600">Время вышло</div><button class="pill" id="d-more">+1 мин</button><button class="pill main" id="d-stop">Готово</button></div>
 
-  <div id="pet"><div class="jump"><div class="body"><svg width="32" height="32" viewBox="0 0 32 32">
-    <defs><linearGradient id="fluff" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#eef4ff"/><stop offset="1" stop-color="#9fb9ff"/></linearGradient></defs>
-    <path fill="#7f9bee" d="M10.500 24h3v3.200a1.500 1.500 0 0 1-3 0zM18.500 24h3v3.200a1.500 1.500 0 0 1-3 0z"/>
-    <path fill="url(#fluff)" d="M8.500 25.500a6 6 0 0 1-1.300-11.850A6.300 6.300 0 0 1 12.600 8.300a7 7 0 0 1 11.500 4.200A6.600 6.600 0 0 1 23.500 25.500z"/>
-    <g fill="#ff9db5" opacity=".75"><circle cx="9.700" cy="21" r="1.500"/><circle cx="22.300" cy="21" r="1.500"/></g>
-    <g class="eyes"><g class="open" fill="#26325c"><ellipse cx="12.800" cy="18" rx="1.600" ry="2.200"/><ellipse cx="19.200" cy="18" rx="1.600" ry="2.200"/></g>
-      <path class="arc smile" d="M11 18.700q1.800-2.600 3.600 0M17.400 18.700q1.800-2.600 3.600 0"/><path class="arc shut" d="M11 18q1.800 1.900 3.600 0M17.400 18q1.800 1.900 3.600 0"/></g>
-  </svg></div></div></div>
+  <div id="pet"><div class="jump"><div class="body"></div></div></div>
 </div>
 
 <span class="art none" id="fly" data-art></span>
 
+<script src="pets.js"></script>
 <script>
 const $ = s => document.querySelector(s), $$ = s => [...document.querySelectorAll(s)];
 const native = m => window.ipc && window.ipc.postMessage(JSON.stringify(m));
@@ -457,6 +518,19 @@ const island = $('#island');
 /* ---------- пружина: ширина, высота и скругление ---------- */
 const spring = { w:{x:148,v:0,to:148}, h:{x:34,v:0,to:34}, r:{x:17,v:0,to:17}, sat:{x:0,v:0,to:0} };   // sat: насколько вышел кружок, 0..100
 let k = 260, c = 24, raf = 0, last = 0;
+/* ---------- вид: цвета, размер, углы, свет под курсором, характер движения ---------- */
+const skin = { bg:0, acc:0, size:0, round:0, light:1, move:1, ...store.get('look', {}) };
+const skins = {
+  bg: [['Чёрный', '#000'], ['Графит', '#18191e'], ['Полночь', '#0c1533'], ['Слива', '#20112f'], ['Хвоя', '#0a2019'], ['Дымка', '#0b0b0fbd']],
+  acc: [['Зелёный', ''], ['Синий', '#5b9dff'], ['Сиреневый', '#a98bff'], ['Розовый', '#ff7eb6'], ['Оранжевый', '#ffa04d'], ['Бирюзовый', '#3fcfc0']],
+  size: [1, 1.12, 1.25], light: ['#fff0', '#ffffff12', '#ffffff26'] };
+for (const [key, max] of [['bg', 6], ['acc', 6], ['size', 3], ['round', 2], ['light', 3], ['move', 3]]) if (!(skin[key] >= 0 && skin[key] < max)) skin[key] = +['light', 'move'].includes(key);
+function dress(){
+  const s = document.documentElement.style, a = skins.acc[skin.acc][1];
+  s.setProperty('--bg', skins.bg[skin.bg][1]); s.setProperty('--lit', skins.light[skin.light]);
+  for (const v of ['--main', '--shelf']) s.setProperty(v, a);      // пустое значение возвращает цвет из стилей
+}
+dress();
 /* ---------- слабый компьютер: замечаем рывки и убираем самое тяжёлое ---------- */
 const pace = { n:0, slow:0, bad:0 };
 let lite = Date.now() - store.get('lite', 0) < 7 * 864e5;   // через неделю проверим заново
@@ -485,12 +559,12 @@ function paint(){
   const {w,h,r,sat} = spring, out = sat.x / 100;
   $('#sat').style.cssText = out > .02 ? `visibility:visible;opacity:${Math.min(1, out * 2.5)};transform:translateX(${w.x / 2 - 38 + 46 * out}px) scale(${.45 + .55 * out})` : '';
   island.style.width = w.x + 'px'; island.style.height = h.x + 'px';
-  island.style.borderRadius = Math.min(r.x, h.x / 2) + 'px';
+  island.style.borderRadius = Math.min(r.x, h.x / 2) * (skin.round ? .58 : 1) + 'px';
 }
 function shape(w, h, r){
   if (spring.w.to === w && spring.h.to === h) return;
   const growing = w * h > spring.w.to * spring.h.to;
-  k = growing ? 260 : 330; c = growing ? 23 : 31;      // раскрытие с лёгким отскоком, сворачивание без него
+  [k, c] = [[[230, 30], [330, 36]], [[260, 23], [330, 31]], [[300, 17], [330, 24]]][skin.move][+!growing];      // раскрытие с лёгким отскоком, сворачивание без него
   spring.w.to = w; spring.h.to = h; spring.r.to = r;
   move();
 }
@@ -615,7 +689,7 @@ function fly(from, id){
 }
 function land(){ const a = flight; flight = null; document.body.classList.remove('flying'); a?.cancel() }
 
-const tabs = ['start','home','music','timer','shelf','notes','settings','dock','rings'];
+const tabs = ['start','home','music','timer','shelf','notes','settings','look','pet','wall','dock','rings'], inner = ['look','pet','wall','dock','rings'];   // inner: открываются из настроек
 function render(){
   if (S.tab === 'music' && !S.media) S.tab = 'home';
   const timing = !!S.timer, music = S.live && !timing;
@@ -627,11 +701,11 @@ function render(){
   $$('[data-notimer]').forEach(e => e.hidden = timing || music && 'nomusic' in e.dataset);
   $$('[data-music]').forEach(e => e.hidden = !music);
   $('nav [data-tab=music]').hidden = !S.media;
-  $$('nav [data-tab]').forEach(b => b.classList.toggle('on', b.dataset.tab === (S.tab === 'rings' || S.tab === 'dock' ? 'settings' : S.tab)));
+  $$('nav [data-tab]').forEach(b => b.classList.toggle('on', b.dataset.tab === (inner.includes(S.tab) ? 'settings' : S.tab)));
   const at = tabs.indexOf(S.tab);
   $$('.page').forEach((p, n) => { p.style.setProperty('--from', n < at ? '-14px' : '14px'); p.classList.toggle('on', n === at) });
   const rows = Math.min(2, Math.ceil(S.files.length / 4));
-  const pageH = { start:232, shelf: rows ? rows * 86 + 50 : 104, home: S.bright == null ? 128 : 164, music:154, timer:120, notes: S.list.length ? Math.min(3, S.list.length) * 46 + 6 : 104, settings:232, dock:126, rings: 32 + 51 * Math.ceil(Object.keys(vals).length / 3) }[S.tab];
+  const pageH = { start:232, shelf: rows ? rows * 86 + 50 : 104, home: S.bright == null ? 128 : 164, music:154, timer:120, notes: S.list.length ? Math.min(3, S.list.length) * 46 + 6 : 104, settings:241, look:192, pet:195, wall:214, dock:126, rings: 32 + 51 * Math.ceil(Object.keys(vals).length / 3) }[S.tab];
   const pw = S.pet ? 1 : 0;                              // место для питомца
   const sizes = {
     idle: timing ? [176 + 18 * pw,34,17] : music ? [152 + 18 * pw,34,17] : [124 + 16 * pw,34,17], track: [364,56,28], peek: timing ? [288 + 32 * pw,40,20] : [268 + 32 * pw,40,20],
@@ -652,34 +726,96 @@ function render(){
   petHome(id); sense(id); startShown(id === 'open' && S.tab === 'start');
 }
 
-/* ---------- питомец Облачко ---------- */
-const pet = $('#pet'), petJump = $('#pet .jump'), petBody = $('#pet .body'), petEyes = $('#pet .eyes'), petAt = { x:0, y:20, s:.75, on:false };
-let blinkT, napT, joyT;
+/* ---------- питомец: кто живёт, где сидит и как играет ---------- */
+const pet = $('#pet'), petJump = $('#pet .jump'), petBody = $('#pet .body'), petAt = { x:0, y:20, s:.75, dx:0, on:false };
+const P = { id: store.get('pet.id', 'cloud'), wear: store.get('pet.wear', 'none'), love: store.get('pet.love', {}), held:null, stroked:0, busy:0 };
+if (!PETS.pets[P.id]) P.id = 'cloud';
+let blinkT, napT, joyT, petEyes;
+function dressPet(){ petBody.innerHTML = PETS.draw(P.id, P.wear); petEyes = $('#pet .eyes'); petPage() }
 function petHome(id){
   document.body.classList.toggle('nopet', !S.pet);
-  // в «Обзоре» сидит у часов, на остальных вкладках и при четырёх кружках переходит наверх, к вкладкам
+  // в «Обзоре» сидит у часов, на своей странице на лужайке, на остальных вкладках и при четырёх кружках переходит наверх, к вкладкам
   const gap = $('nav .gap'), view = $('#v-' + id);
-  const nest = !S.pet ? null : id === 'open' ? S.tab === 'home' && shown().length < 4 ? $('#p-home .nest') : gap.offsetWidth >= 22 && $('nav .nest') : view.querySelector('.nest');
+  const nest = !S.pet ? null : id === 'open' ? S.tab === 'pet' ? $('#yard .nest') : S.tab === 'home' && shown().length < 4 ? $('#p-home .nest') : gap.offsetWidth >= 22 && $('nav .nest') : view.querySelector('.nest');
+  if (id !== 'open' || S.tab !== 'pet') petAt.dx = 0;
   if (nest && nest.offsetParent){
     // место считаем по вёрстке слева: сам островок ещё только растёт
     const w = nest.offsetWidth; let x = w / 2 - (id === 'idle' || id === 'peek' ? spring.w.to : view.offsetWidth) / 2, y = w / 2;
     for (let n = nest; n && n !== view; n = n.offsetParent){ x += n.offsetLeft; y += n.offsetTop }
     Object.assign(petAt, { x, y, s: w / 32, on:true });
   } else petAt.on = false;
-  const { x, y, s, on } = petAt;                        // без места питомец ныряет вниз
-  pet.style.transform = `translate(${x}px,${on ? y : y + 16}px) scale(${on ? s : s * .5})`;
-  pet.classList.toggle('here', on);
+  petPut();
   if (!hearing) petBody.style.transform = '';
+}
+function petPut(){
+  if (P.held?.on) return;
+  const { x, y, s, on, dx } = petAt;                    // без места питомец ныряет вниз
+  pet.style.transform = `translate(${x + dx}px,${on ? y : y + 16}px) scale(${on ? s : s * .5})`;
+  pet.classList.toggle('here', on);
 }
 function hop(high = 6, joy = 0){
   wake();
-  if (joy){ pet.classList.add('joy'); clearTimeout(joyT); joyT = setTimeout(() => pet.classList.remove('joy'), joy) }
+  if (joy) smile(joy);
   if (calm.matches || !petAt.on) return;
   petJump.getAnimations().forEach(a => a.cancel());
   petJump.animate([
     { transform:'none', easing:'ease-out' }, { transform:'scale(1.16,.76)', offset:.16, easing:'cubic-bezier(.2,.7,.4,1)' },
     { transform:`translateY(${-high}px) scale(.92,1.12)`, offset:.45, easing:'cubic-bezier(.6,0,.8,.4)' },
     { transform:'scale(1.14,.8)', offset:.72, easing:'ease-out' }, { transform:'scale(.97,1.05)', offset:.87 }, { transform:'none' }], { duration: 640 });
+  if (joy) fidget();
+}
+function smile(ms){ pet.classList.add('joy'); clearTimeout(joyT); joyT = setTimeout(() => pet.classList.remove('joy'), ms) }
+// хвост, крылья и лапы
+function fidget(times = 2){
+  if (calm.matches || !petAt.on) return;
+  $$('#pet .wag').forEach(e => e.animate([{ rotate:'0deg' }, { rotate:'-16deg' }, { rotate:'12deg' }, { rotate:'0deg' }], { duration: 420, iterations: times, easing:'ease-in-out' }));
+  $$('#pet .flap').forEach(e => { const d = e.classList.contains('r') ? -1 : 1; e.animate([{ rotate:'0deg' }, { rotate: 48 * d + 'deg' }, { rotate:'0deg' }], { duration: 260, iterations: times + 1, easing:'ease-in-out' }) });
+  $$('#pet .bulb').forEach(e => e.animate([{ fill:'#ff7a6b' }, { fill:'#fff3a0' }, { fill:'#ff7a6b' }], { duration: 300, iterations: times + 1 }));
+}
+/* сердечки, капли и искры вылетают из питомца и гаснут */
+const puffs = {
+  heart: '<svg viewBox="0 0 14 14" stroke="none"><path fill="#ff6fa8" d="M7 12.500C2 9 1 6.500 1 4.600 1 1.500 5 .600 7 3.500 9 .600 13 1.500 13 4.600 13 6.500 12 9 7 12.500z"/></svg>',
+  drop: '<svg viewBox="0 0 14 14" stroke="none"><path fill="#7fc3ff" d="M7 1.500c2.400 3.300 3.800 5.200 3.800 7.200a3.800 3.800 0 0 1-7.600 0c0-2 1.400-3.900 3.800-7.200z"/></svg>',
+  star: '<svg viewBox="0 0 14 14" stroke="none"><path fill="#ffd45e" d="M7 .800 8.700 5l4.500.300-3.500 2.900 1.100 4.400L7 10.200l-3.800 2.400 1.100-4.400L.800 5.300 5.300 5z"/></svg>',
+  spark: '<svg viewBox="0 0 14 14" stroke="none"><path fill="#7ff3ff" d="M8.500 .500 2.500 8h3.700l-1 5.500 6.300-7.700H7.700z"/></svg>',
+  jelly: '<svg viewBox="0 0 14 14" stroke="none"><circle cx="7" cy="7" r="3.500" fill="#5fe0a4"/></svg>',
+  boo: '<svg viewBox="0 0 14 14" stroke="none"><circle cx="7" cy="7" r="5" fill="#cbbcff" opacity=".7"/></svg>' };
+function puff(kind, n = 1, { wide = 16, high = 26, down = false } = {}){
+  if (calm.matches || !petAt.on) return;
+  const k = Math.min(1.5, Math.max(.7, petAt.s)), at = P.held?.on ? P.held : { x: petAt.x + petAt.dx, y: petAt.y };
+  for (let i = 0; i < n; i++){
+    const e = document.createElement('i'); e.className = 'puff'; e.innerHTML = puffs[kind]; island.append(e);
+    const side = ((i + .5) / n - .5) * 2 * wide * k + (Math.random() - .5) * 8, x = at.x + side * .4, y = at.y - 8 * k, up = (down ? 1 : -1) * (high + Math.random() * 12) * k, s = (.55 + Math.random() * .45) * k;
+    e.animate([{ transform:`translate(${x}px,${y}px) scale(0)`, opacity:1 }, { transform:`translate(${at.x + side * .8}px,${y + up * .5}px) scale(${s}) rotate(${side}deg)`, opacity:1, offset:.35 }, { transform:`translate(${at.x + side}px,${y + up}px) scale(${s * .7}) rotate(${side * 1.6}deg)`, opacity:0 }],
+      { duration: 850 + Math.random() * 350, delay: i * 55, easing:'cubic-bezier(.2,.7,.4,1)', fill:'backwards' }).onfinish = () => e.remove();
+  }
+}
+/* коронный номер у каждого свой */
+const act = (frames, duration, more) => calm.matches ? null : (petJump.getAnimations().forEach(a => a.cancel()), petJump.animate(frames, { duration, easing:'cubic-bezier(.3,.9,.4,1)', ...more }));
+const tricks = {
+  rain(){ act([{ transform:'none' }, { transform:'translateY(-7px) scale(1.1,.94)', offset:.25 }, { transform:'translateY(-7px) scale(1.1,.94)', offset:.75 }, { transform:'none' }], 1300); puff('drop', 9, { wide:13, high:20, down:true }) },
+  purr(){ act([{ transform:'translateX(-.7px) scale(1.05,.96)' }, { transform:'translateX(.7px) scale(1.05,.96)' }], 60, { iterations:16, direction:'alternate', easing:'linear' }); puff('heart', 4) },
+  spin(){ act([{ transform:'none' }, { transform:'scale(1.12,.8)', offset:.14 }, { transform:'translateY(-11px) rotate(200deg)', offset:.5 }, { transform:'rotate(360deg) scale(1.12,.84)', offset:.8 }, { transform:'rotate(360deg)' }], 900); puff('star', 4) },
+  flap(){ act([{ transform:'none' }, { transform:'translateY(-13px) rotate(-5deg)', offset:.4 }, { transform:'translateY(-9px) rotate(5deg)', offset:.7 }, { transform:'scale(1.1,.86)', offset:.88 }, { transform:'none' }], 1150); fidget(5); puff('star', 3) },
+  splat(){ act([{ transform:'none' }, { transform:'translateY(-12px) scale(.8,1.25)', offset:.28 }, { transform:'scale(1.55,.38)', offset:.5 }, { transform:'scale(.78,1.3)', offset:.68 }, { transform:'scale(1.12,.88)', offset:.84 }, { transform:'none' }], 1050); setTimeout(() => puff('jelly', 7, { wide:26, high:12 }), 480) },
+  vanish(){ act([{ transform:'none', opacity:1 }, { transform:'translateY(-6px) scale(1.35)', opacity:0, offset:.3 }, { transform:'scale(.3)', opacity:0, offset:.62 }, { transform:'scale(1.14)', opacity:1, offset:.84 }, { transform:'none', opacity:1 }], 1500); puff('boo', 6, { wide:22 }) },
+  boot(){ act([{ transform:'none' }, { transform:'rotate(-8deg)', offset:.12 }, { transform:'rotate(8deg)', offset:.24 }, { transform:'translateY(-9px) scaleX(-1)', offset:.5 }, { transform:'translateY(-9px) scaleX(1)', offset:.75 }, { transform:'none' }], 1100); fidget(4); puff('spark', 5, { wide:20 }) },
+  turn(){ act([{ transform:'none' }, { transform:'scaleX(-1)', offset:.3 }, { transform:'scaleX(-1) rotate(10deg)', offset:.6 }, { transform:'none' }], 1000); fidget(3); puff('star', 3) } };
+function trick(){ if (!petAt.on || performance.now() - P.busy < 900) return; P.busy = performance.now(); wake(); smile(1500); tricks[PETS.pets[P.id].trick]() }
+/* дружба растёт от внимания и никогда не убывает */
+const levels = [0, 12, 40, 100, 220];
+const loveOf = id => levels.filter(n => (P.love[id] || 0) >= n).length;
+function love(n){
+  const was = loveOf(P.id); P.love[P.id] = Math.min(999, (P.love[P.id] || 0) + n); store.set('pet.love', P.love);
+  if (loveOf(P.id) > was) setTimeout(() => { hop(13, 1800); puff('star', 8, { wide:34 }) }, 300);
+  petPage();
+}
+function petPage(){
+  const p = PETS.pets[P.id], l = loveOf(P.id);
+  $('#pet-name').textContent = p.name; $('#pet-love').innerHTML = '♥'.repeat(l) + `<s>${'♥'.repeat(levels.length - l)}</s>`; $('#pet-love').title = 'Дружба';
+  $('#pet-tip').textContent = S.pet ? 'Гладьте курсором или возьмите мышью' : 'Питомец спрятан';
+  $('#pet-feed').textContent = p.food + ' Угостить'; $$('#yard .acts .pill').forEach(b => b.disabled = !S.pet);
+  $$('#kinds button').forEach(b => b.ariaPressed = b.dataset.kind === P.id); $$('#wears button').forEach(b => b.ariaPressed = b.dataset.wear === P.wear);
 }
 // моргает изредка; если к островку три минуты не подходили, засыпает и не тратит ничего
 function blink(){
@@ -687,7 +823,7 @@ function blink(){
   blinkT = setTimeout(() => {
     if (petAt.on && !calm.matches){
       $('#pet .open').animate([{ transform:'none', easing:'steps(4)' }, { transform:'scaleY(.08)', easing:'steps(4)' }, { transform:'none' }], { duration: 190, easing:'linear', iterations: Math.random() < .25 ? 2 : 1 });
-      if (!S.hover && Math.random() < .4) look(Math.random() < .5 ? -1.8 : 1.8, 0, 900);
+      if (S.hover) Math.random() < .5 && fidget(1); else if (Math.random() < .4) look(Math.random() < .5 ? -1.8 : 1.8, 0, 900);
     }
     blink();
   }, 3000 + Math.random() * 5000);
@@ -707,7 +843,77 @@ function wake(){
 function dance(v){
   if (petAt.on) petBody.style.transform = v ? `translateY(${(-3.5 * bars[0]).toFixed(1)}px) rotate(${(Math.sin(performance.now() / 330) * 11 * bars[1]).toFixed(1)}deg)` : '';
 }
-pet.addEventListener('click', () => hop(S.open ? 13 : 6, 1300));
+/* нажали: радуется; дважды: коронный номер; водят курсором: гладят; потянули в раскрытом островке: берут на руки */
+pet.addEventListener('click', e => {
+  if (P.held?.moved || performance.now() - P.busy < 500) return;
+  if (e.detail === 2){ trick(); love(1); return }
+  hop(S.open ? 13 : 6, 1300); if (S.open) puff('heart', 1);
+});
+pet.addEventListener('pointerdown', e => { if (!e.button && S.open){ const b = island.getBoundingClientRect(); P.held = { on:false, moved:false, px: e.clientX, py: e.clientY, left: b.left + b.width / 2, top: b.top, x:0, y:0, tilt:0, v:0 }; try{ pet.setPointerCapture(e.pointerId) }catch{} } });
+let strokeT;
+pet.addEventListener('pointermove', e => {
+  const h = P.held;
+  if (h && e.buttons & 1){
+    const x = e.clientX - h.left, y = e.clientY - h.top;
+    if (!h.on){
+      if (Math.hypot(e.clientX - h.px, e.clientY - h.py) < 5) return;
+      Object.assign(h, { on:true, moved:true, x: petAt.x + petAt.dx, y: petAt.y }); pet.classList.add('held'); petJump.getAnimations().forEach(a => a.cancel()); wake(); swing();
+    }
+    h.tx = Math.max(-spring.w.x / 2 + 14, Math.min(spring.w.x / 2 - 14, x)); h.ty = Math.max(14, Math.min(spring.h.x - 14, y + 10 * petAt.s)); return;
+  }
+  P.stroked += Math.abs(e.movementX) + Math.abs(e.movementY); clearTimeout(strokeT); strokeT = setTimeout(() => P.stroked = 0, 500);
+  if (P.stroked < 70 * Math.max(1, petAt.s) || performance.now() - P.busy < 700) return;
+  P.stroked = 0; P.busy = performance.now(); wake(); smile(1100); love(1); puff('heart', S.open ? 2 : 1); fidget(1);
+  act([{ transform:'none' }, { transform:'scale(1.07,.93) rotate(-3deg)' }, { transform:'scale(1.07,.93) rotate(3deg)' }, { transform:'none' }], 620, { easing:'ease-in-out' });
+});
+// на руках висит и качается, как на пружине
+function swing(last = performance.now()){
+  requestAnimationFrame(now => {
+    const h = P.held; if (!h?.on) return;
+    const dt = Math.min(.04, (now - last) / 1000), vx = (h.tx - h.x) / Math.max(dt, .001); h.x += (h.tx - h.x) * Math.min(1, dt * 26); h.y += (h.ty - h.y) * Math.min(1, dt * 26);
+    h.v += (-190 * h.tilt - 9 * h.v - Math.max(-900, Math.min(900, vx * .08)) * 6) * dt; h.tilt = Math.max(-34, Math.min(34, h.tilt + h.v * dt));
+    pet.style.transform = `translate(${h.x}px,${h.y}px) rotate(${h.tilt.toFixed(2)}deg) scale(${petAt.s * 1.06})`; swing(now);
+  });
+}
+function putDown(){
+  const h = P.held; if (!h) return; P.held = null;
+  if (h.on){ P.busy = performance.now(); pet.classList.remove('held'); void pet.offsetWidth; petPut(); setTimeout(() => { hop(9, 1200); puff('heart', 2) }, 420); love(1) }
+}
+for (const t of ['pointerup', 'pointercancel', 'lostpointercapture']) pet.addEventListener(t, putDown);
+/* угощение падает сверху, мяч скачет по лужайке, питомец за ним */
+function toy(text){ const e = document.createElement('span'); e.className = 'toy'; e.textContent = text; $('#yard').append(e); return e }
+const yardX = () => $('#yard .nest').offsetLeft + 32;
+function feed(){
+  if (P.toy || !petAt.on) return; P.toy = true; wake(); look(0, -1.8);
+  const e = toy(PETS.pets[P.id].food), x = yardX() - 10 + petAt.dx, chew = () => {
+    e.remove(); P.toy = false; look(0, 0); smile(1500); puff('heart', 4); love(3); fidget(2);
+    $('#pet .mouth').animate([{ transform:'scale(1)' }, { transform:'scale(1,.2)' }], { duration: 150, iterations: 6, direction:'alternate' });
+    act([{ transform:'none' }, { transform:'scale(1.08,.92)' }, { transform:'none' }], 220, { iterations: 4, easing:'ease-in-out' });
+  };
+  if (calm.matches) return chew();
+  setTimeout(() => $('#pet .mouth').animate([{ transform:'scale(0)' }, { transform:'scale(1.5)' }], { duration: 260, fill:'forwards' }).onfinish = a => setTimeout(() => a.target.cancel(), 200), 260);
+  e.animate([{ transform:`translate(${x}px,-96px) rotate(-40deg)` }, { transform:`translate(${x}px,-24px) rotate(10deg)`, offset:.86, easing:'ease-out' }, { transform:`translate(${x}px,-20px) scale(.3)`, opacity:.2 }], { duration: 640, easing:'cubic-bezier(.5,0,.9,.6)', fill:'forwards' }).onfinish = chew;
+}
+function ball(){
+  if (P.toy || !petAt.on) return; P.toy = true; wake(); look(2.2, 0);
+  const e = toy('🎾'), home = yardX(), to = home + 120 + Math.random() * 120, from = 330, done = () => { e.remove(); P.toy = false };
+  if (calm.matches){ done(); love(2); return }
+  // высота: три затухающих отскока; вбок мяч едет равномерно и притормаживает
+  const y = t => { const u = [[0, .34, 56], [.34, .64, 34], [.64, .86, 15], [.86, 1, 5]].find(b => t <= b[1]), k = (t - u[0]) / (u[1] - u[0]); return u[0] ? -4 * u[2] * k * (1 - k) : -u[2] * (1 - k * k) };
+  const path = [...Array(41)].map((_, n) => { const t = n / 40; return { transform:`translate(${from + (to - from) * (1 - (1 - t) ** 1.6) - 10}px,${y(t).toFixed(1)}px) rotate(${-640 * t}deg)` } });
+  e.animate(path, { duration: 1150, fill:'forwards', easing:'linear' });
+  setTimeout(() => { petAt.dx = to - home - 12; pet.style.transitionDuration = '.62s,.2s'; petPut(); hop(12); setTimeout(() => hop(8), 300) }, 640);
+  setTimeout(() => {
+    smile(1600); puff('star', 4); look(0, 0); love(2); petAt.dx = 0; petPut(); hop(10);
+    e.animate([{ transform:`translate(${to - 10}px,-10px)` }, { transform:`translate(${home + 22}px,-10px)`, offset:.9 }, { transform:`translate(${home + 34}px,0) scale(.4)`, opacity:0 }], { duration: 640, easing:'cubic-bezier(.3,1,.4,1)', fill:'forwards' }).onfinish = () => { pet.style.transitionDuration = ''; done() };
+  }, 1420);
+}
+$('#kinds').innerHTML = Object.entries(PETS.pets).map(([id, p]) => `<button data-kind="${id}" title="${p.name}" aria-label="${p.name}">${PETS.draw(id, 'none', 30)}</button>`).join('');
+$('#wears').innerHTML = Object.entries(PETS.wear).map(([id, w]) => `<button data-wear="${id}" title="${w.name}" aria-label="${w.name}">${id === 'none' ? '<svg width="14" height="14" viewBox="0 0 14 14"><path d="M3 11 11 3" stroke="#98989f" stroke-width="1.600" stroke-linecap="round"/><circle cx="7" cy="7" r="5.700" fill="none" stroke="#98989f" stroke-width="1.400"/></svg>' : w.top ? `<svg width="24" height="24" viewBox="-9 -10 18 15">${w.top}</svg>` : `<svg width="24" height="24" viewBox="8 -8 16 16">${w.eyes(3.4)}</svg>`}</button>`).join('');
+$('#kinds').onclick = e => { const b = e.target.closest('button'); if (!b) return; if (!S.pet) showPet(true); if (b.dataset.kind === P.id) return trick(); P.id = b.dataset.kind; store.set('pet.id', P.id); dressPet(); wake(); act([{ transform:'scale(.2) rotate(-20deg)', opacity:0 }, { transform:'scale(1.15)', opacity:1, offset:.6 }, { transform:'none', opacity:1 }], 520); smile(1200); fidget() };
+$('#wears').onclick = e => { const b = e.target.closest('button'); if (!b) return; P.wear = b.dataset.wear; store.set('pet.wear', P.wear); dressPet(); hop(7, 1100); if (P.wear !== 'none') $$('#pet .wear > *').forEach(w => w.animate([{ translate:'0 -16px', opacity:0 }, { translate:'0 0', opacity:1 }], { duration: 420, easing:'cubic-bezier(.3,1.5,.4,1)' })) };
+$('#pet-feed').onclick = feed; $('#pet-ball').onclick = ball; $('#pet-trick').onclick = trick;
+function showPet(on){ S.pet = on; store.set('pet', on); settings(); petPage(); render(); wake(); blink() }
 
 /* ---------- свет и взгляд за курсором ---------- */
 let mx = 0, my = 0, moveRaf = 0;
@@ -733,7 +939,7 @@ function closePopup(){ clearTimeout(popT); S.popup = null; render() }
 let leaveT;
 function hover(on){
   if (S.hover === on) return; S.hover = on; clearTimeout(leaveT); if (on && S.sys.seen) system();
-  if (!on){ document.body.classList.remove('lit'); look(0, 0) }
+  if (!on){ document.body.classList.remove('lit'); look(0, 0); putDown() }
   // «Пуск» с клавиатурой держится, пока не нажмут Esc или другое окно
   if (!on && S.open) leaveT = setTimeout(() => { if (A.held && document.hasFocus() && window.ipc) return; S.open = false; render() }, 450);
   render();
@@ -1380,7 +1586,44 @@ $('#to-dock').onclick = () => openTab('dock'); lookDock();
 function settings(){ $('#to-dock').hidden = S.bar !== 'dock'; $('#s-upd').ariaChecked = S.upd; $$('#s-bar button').forEach((b, n) => { b.ariaChecked = b.dataset.bar === S.bar; if (b.dataset.bar === S.bar) $('#s-bar').style.setProperty('--at', n) }); $('#s-track').ariaChecked = S.track; $('#s-pet').ariaChecked = S.pet; $('#s-auto').ariaChecked = S.auto; $('#s-notes').ariaChecked = S.notes; $('#s-sound').ariaChecked = S.sound }
 $('#s-auto').onclick = () => { S.auto = !S.auto; native({ t:'autostart', on: S.auto }); settings() };
 $('#s-notes').onclick = () => { S.notes = !S.notes; store.set('notes', S.notes); settings() };
-$('#s-pet').onclick = () => { S.pet = !S.pet; store.set('pet', S.pet); settings(); render(); wake(); blink() };
+$('#s-pet').onclick = () => showPet(!S.pet);
+$$('.more [data-to]').forEach(b => b.onclick = () => openTab(b.dataset.to));
+/* ---------- вид ---------- */
+const radio = (box, n) => $$(`${box} button`).forEach((b, i) => b.ariaChecked = i === n);
+const dots = (box, list, pick) => { $(box).innerHTML = list.map(([name, c]) => `<button role="radio" style="--c:${c || 'var(--good)'}" title="${name}" aria-label="${name}"></button>`).join(''); $(box).onclick = e => { const n = [...$(box).children].indexOf(e.target.closest('button')); if (n >= 0) pick(n) } };
+function lookSkin(){
+  radio('#l-bg', skin.bg); radio('#l-acc', skin.acc);
+  for (const key of ['size', 'round', 'light', 'move']){ $('#l-' + key).style.setProperty('--at', skin[key]); radio('#l-' + key, skin[key]) }
+}
+function reskin(key, n){
+  if (skin[key] === n) return; skin[key] = n; store.set('look', skin); dress(); lookSkin(); paint();
+  if (key === 'size') native({ t:'zoom', k: skins.size[n] });
+  if (key === 'move' && !calm.matches){ spring.w.v += 500; spring.h.v += 160; [k, c] = [[230, 30], [260, 23], [300, 17]][n]; move() }     // показать, как теперь движется
+}
+for (const key of ['bg', 'acc']) dots('#l-' + key, skins[key], n => reskin(key, n));
+for (const key of ['size', 'round', 'light', 'move']) $('#l-' + key).onclick = e => { const n = [...$('#l-' + key).querySelectorAll('button')].indexOf(e.target.closest('button')); if (n >= 0) reskin(key, n) };
+/* ---------- живые обои: рисует их отдельная программа, здесь только выбор ---------- */
+const wall = { id:'none', tone:0, calm:false, ...store.get('wall', {}) };
+const tones = [['Ночь', '#3f64c8'], ['Сирень', '#8455c9'], ['Хвоя', '#2f9478'], ['Закат', '#c2584f'], ['Графит', '#7a8194']];
+const walls = {
+  none: ['Обои Windows', '<path fill="#2a5bd7" d="M0 0h120v64H0z"/><path fill="#4d86ff" d="M20 64C30 20 60 10 74 30s-8 30 0 34z"/><path fill="#7fb0ff" d="M60 64c-6-24 20-40 40-22s0 20 6 22z"/>'],
+  peaks: ['Горы', '<circle cx="88" cy="17" r="7" fill="#dfe8ff"/><path fill="#26396f" d="M0 40 22 22 40 36 62 16 84 38 100 26 120 42V64H0z"/><path fill="#17244c" d="M0 52 26 36 50 52 78 34 120 56V64H0z"/><path fill="#0b1229" d="M0 60 40 50 80 60 120 50V64H0z"/>'],
+  forest: ['Лес', '<path fill="#1b2d5a" d="M0 64V36l6-12 6 12 6-16 7 16 6-10 7 12 7-18 7 18 6-10 7 10 7-16 7 16 6-12 7 12 7-14 7 14 5-8 6 10V64z"/><path fill="#0a1127" d="M0 64V50l8-14 8 14 9-18 9 18 10-12 9 14 10-20 10 20 10-12 9 12 10-16 10 16 8-8v20z"/><g fill="#ffe08a"><circle cx="24" cy="40" r="1.500"/><circle cx="52" cy="30" r="1.200"/><circle cx="70" cy="44" r="1.600"/><circle cx="96" cy="34" r="1.300"/></g>'],
+  city: ['Город', '<path fill="#1a2752" d="M0 64V34h12V24h14v14h10V18h16v20h10V28h14v12h12V20h14v16h18v28z"/><path fill="#0a1127" d="M0 64V46h18V36h16v12h14V32h18v18h16V40h14v10h24v14z"/><path fill="#ffd27a" d="M22 40h3v3h-3zM28 46h3v3h-3zM52 37h3v3h-3zM58 44h3v3h-3zM86 45h3v3h-3zM41 24h2v2h-2zM93 27h2v2h-2zM17 29h2v2h-2z"/>'],
+  stars: ['Созвездия', '<g stroke="#7f9cf0" stroke-width=".700" opacity=".7" fill="none"><path d="M18 18 38 30 62 14 84 26 104 12M38 30 48 50 84 26M48 50 76 52 104 40 84 26"/></g><g fill="#dfe8ff"><circle cx="18" cy="18" r="1.700"/><circle cx="38" cy="30" r="2.200"/><circle cx="62" cy="14" r="1.700"/><circle cx="84" cy="26" r="2.400"/><circle cx="104" cy="12" r="1.500"/><circle cx="48" cy="50" r="1.900"/><circle cx="76" cy="52" r="1.400"/><circle cx="104" cy="40" r="1.700"/></g>'],
+  waves: ['Волны', '<g fill="none" stroke-width="1.300">' + [0,1,2,3,4,5,6].map(n => `<path stroke="hsl(${222 + n * 6} 70% ${34 + n * 6}%)" d="M0 ${14 + n * 7}C20 ${4 + n * 7} 40 ${26 + n * 6} 60 ${15 + n * 7}S100 ${4 + n * 7} 120 ${16 + n * 7}"/>`).join('') + '</g>'] };
+if (!walls[wall.id]) wall.id = 'none'; if (!tones[wall.tone]) wall.tone = 0;
+$('#walls').innerHTML = Object.entries(walls).map(([id, [name, art]]) => `<button class="wall" data-wall="${id}" aria-label="${name}"><svg viewBox="0 0 120 64" preserveAspectRatio="xMidYMid slice">${art}</svg><span>${name}</span></button>`).join('');
+function lookWall(){
+  $$('#walls button').forEach(b => { b.ariaPressed = b.dataset.wall === wall.id; b.querySelector('svg').style.filter = b.dataset.wall === 'none' ? '' : ['', 'hue-rotate(42deg)', 'hue-rotate(-62deg)', 'hue-rotate(138deg)', 'saturate(.12)'][wall.tone] });
+  radio('#w-tone', wall.tone); radio('#w-calm', +!wall.calm); $('#w-calm').style.setProperty('--at', +!wall.calm);
+}
+const hang = () => native({ t:'wall', id: wall.id, tone: wall.tone, calm: wall.calm });
+function rehang(v){ Object.assign(wall, v); store.set('wall', wall); lookWall(); hang() }
+$('#walls').onclick = e => { const b = e.target.closest('button'); if (b && b.dataset.wall !== wall.id) rehang({ id: b.dataset.wall }) };
+dots('#w-tone', tones, n => rehang({ tone: n }));
+$('#w-calm').onclick = e => { const n = [...$('#w-calm').querySelectorAll('button')].indexOf(e.target.closest('button')); if (n >= 0) rehang({ calm: !n }) };
+lookSkin(); lookWall();
 // у нижней панели те же закреплённые программы, что и в «Пуске»
 function sharePins(){ if (S.bar === 'dock' && !A.pins && A.all.length){ A.pins = pinned(); store.set('pins', A.pins) } }
 function setBar(v){ S.bar = v; store.set('bar', v); sharePins(); native({ t:'taskbar', mode: v }); settings() }
@@ -1446,7 +1689,9 @@ window.fromNative = m => {
 // в обычном браузере наведение ловим сами, внутри программы за курсором следит Windows
 if (!window.ipc){ island.onpointerenter = () => hover(true); island.onpointerleave = () => hover(false) }
 
-system(); volume(); settings(); fill(); runTimer(); addFiles(store.get('files', []), false); render(); paint(); wake(); blink(); native({ t:'ready' });
+dressPet(); system(); volume(); settings(); fill(); runTimer(); addFiles(store.get('files', []), false); render(); paint(); wake(); blink(); native({ t:'ready' });
+if (skin.size) native({ t:'zoom', k: skins.size[skin.size] });
+if (wall.id !== 'none') hang();
 // проводник был страницей и хранил своё здесь: отдаём один раз
 if (localStorage['files.pins'] || localStorage['files.grid']){
   const old = {};

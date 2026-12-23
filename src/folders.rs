@@ -302,17 +302,35 @@ unsafe fn shows(all: &IShellWindows, h: HWND) -> Option<std::result::Result<(Str
 /// на них не действуют, поэтому прячем окно, узнаём, что в нём, и открываем то же у себя.
 unsafe fn swap(all: &IShellWindows, h: HWND) {
     let began = Instant::now();
-    let mut seen: Option<Instant> = None;
+    let mut told: Option<(Instant, String)> = None;
     while began.elapsed() < Duration::from_millis(2500) && IsWindow(Some(h)).as_bool() {
         match shows(all, h) {
             Some(Err(())) => break,
-            // выделение появляется чуть позже самой папки
-            Some(Ok((path, picked))) if !picked.is_empty() || path.is_empty() || seen.get_or_insert_with(Instant::now).elapsed() > Duration::from_millis(250) => {
-                let _ = PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0));
-                return show(&path, &picked);
+            Some(Ok((path, picked))) => {
+                let first = told.as_ref().is_none_or(|t| t.1 != path);
+                if first {
+                    // папку открываем сразу, не дожидаясь выделения
+                    show(&path, &picked);
+                    told = Some((Instant::now(), path));
+                }
+                let since = told.as_ref().map(|t| t.0.elapsed()).unwrap_or_default();
+                if !first && !picked.is_empty() {
+                    // выделение появляется чуть позже самой папки, а наше окно может ещё только открываться
+                    while !view::ask(2, &picked.join("\n")) && began.elapsed() < Duration::from_millis(2500) {
+                        std::thread::sleep(Duration::from_millis(20));
+                    }
+                }
+                if !picked.is_empty() || told.as_ref().is_some_and(|t| t.1.is_empty()) || since > Duration::from_millis(250) {
+                    break;
+                }
             }
-            _ => std::thread::sleep(Duration::from_millis(15)),
+            None => {}
         }
+        std::thread::sleep(Duration::from_millis(15));
+    }
+    if told.is_some() {
+        let _ = PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0));
+        return;
     }
     veil(h, false);
     let _ = ShowWindow(h, SW_SHOW);

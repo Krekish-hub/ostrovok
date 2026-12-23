@@ -13,7 +13,7 @@ svg{display:block;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:
 #dock{position:absolute;inset:0;transform:translateY(100px);transition:transform .6s var(--out)}
 #dock.up{transform:none}
 #dock:not(.up){transition-duration:.38s;transition-timing-function:cubic-bezier(.5,0,.8,.4)}
-#bar{position:absolute;left:0;bottom:8px;height:62px;border-radius:22px;background:linear-gradient(#17171bf2,#060608f2);
+#bar{position:absolute;left:0;bottom:8px;height:62px;border-radius:22px;background:var(--glass,linear-gradient(#17171bf2,#060608f2));
   box-shadow:0 0 0 .5px #000a,0 10px 30px -8px #000b,inset 0 0 0 1px #ffffff1a,inset 0 1px 0 #ffffff1f;will-change:transform,width}
 .it{position:absolute;left:0;bottom:8px;width:44px;height:62px;transform-origin:50% 100%;will-change:transform}
 .pic{position:absolute;left:0;bottom:11px;width:44px;height:44px;transform-origin:50% 100%;display:grid;place-items:center;will-change:transform}
@@ -156,6 +156,13 @@ function look(){
   const l = store.get('dock', {}), size = sizes[l.size ?? 1] ?? .8; D.hide = l.hide !== false; D.grow = grows[l.grow ?? 2] ?? GROW;
   document.documentElement.style.setProperty('--u', 1 / size); native({ t:'dock', do:'look', hide: D.hide, size });
 }
+// цвета те же, что выбраны для островка
+const tints = ['', '#18191e', '#0c1533', '#20112f', '#0a2019', '#0b0b0f'], accents = ['', '#5b9dff', '#a98bff', '#ff7eb6', '#ffa04d', '#3fcfc0'];
+function tint(){
+  const l = store.get('look', {}), t = tints[l.bg] || '', s = document.documentElement.style;
+  s.setProperty('--blue', accents[l.acc] || ''); s.setProperty('--glass', t && (l.bg === 5 ? `linear-gradient(${t}c4,${t}b0)` : `linear-gradient(color-mix(in srgb,${t} 90%,#fff),${t})`));
+}
+tint();
 // спрятанная панель выезжает к курсору у нижнего края и на пустом рабочем столе
 let downT, up = false;
 function reveal(){
@@ -553,6 +560,7 @@ addEventListener('auxclick', e => { if (e.target.closest('.box')) return; const 
 addEventListener('contextmenu', e => { e.preventDefault(); if (e.target.closest('.box')) return; const it = under(); if (it && (!it.tool || wins(it.key).length)) menu(it) });
 addEventListener('wheel', e => e.preventDefault(), { passive:false });
 addEventListener('storage', e => { if (e.key === 'dock'){ look(); D.early = true; reveal(); clearTimeout(earlyT); earlyT = setTimeout(() => { D.early = false; reveal() }, 1800) } });
+addEventListener('storage', e => { if (e.key === 'look') tint() });
 addEventListener('storage', e => { if (e.key === 'pins' && !D.drag){ D.pins = store.get('pins', []); draw() } });
 addEventListener('resize', kick);
 

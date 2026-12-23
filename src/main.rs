@@ -22,6 +22,7 @@ mod tasks;
 mod tray;
 mod update;
 mod view;
+mod wall;
 
 use serde_json::{json, Value};
 use std::borrow::Cow;
@@ -39,6 +40,7 @@ use windows::Win32::Foundation::RECT;
 use wry::{MemoryUsageLevel, WebContext, WebView, WebViewBuilder, WebViewBuilderExtWindows, WebViewExtWindows};
 
 const HTML: &str = include_str!("../ui/index.html");
+const PETS: &str = include_str!("../ui/pets.js");
 /// Окно всегда одного размера, меняется только островок внутри: так анимация не дёргается.
 const STAGE: (f64, f64) = (480.0, 300.0);
 const TOP: f64 = 8.0;
@@ -76,6 +78,13 @@ pub struct Hit {
 
 /// На сколько человек сдвинул островок от середины вдоль верхнего края.
 static SHIFT: AtomicI32 = AtomicI32::new(0);
+/// Размер островка в тысячных долях обычного.
+static ZOOM: AtomicI32 = AtomicI32::new(1000);
+
+fn zoom() -> f64 {
+    ZOOM.load(Ordering::Relaxed) as f64 / 1000.0
+}
+
 /// Экран, на который его перенесли. Пусто или экран отключён: живёт на главном.
 static SCREEN: Mutex<String> = Mutex::new(String::new());
 /// Экран, занятый игрой: левый верхний угол.
@@ -166,8 +175,8 @@ fn drag(window: &Window, grab: f64) {
 fn place(window: &Window) {
     if let Some((m, covered)) = monitor(window) {
         HIDDEN.store(covered, Ordering::Relaxed);
-        let size: PhysicalSize<u32> = LogicalSize::new(STAGE.0, STAGE.1).to_physical(m.scale);
-        let room = (m.w / 2 - (212.0 * m.scale) as i32).max(0);
+        let size: PhysicalSize<u32> = LogicalSize::new(STAGE.0 * zoom(), STAGE.1 * zoom()).to_physical(m.scale);
+        let room = (m.w / 2 - (212.0 * zoom() * m.scale) as i32).max(0);
         let shift = ((SHIFT.load(Ordering::Relaxed) as f64 * m.scale) as i32).clamp(-room, room);
         let target = PhysicalPosition::new(m.x + (m.w - size.width as i32) / 2 + shift, m.y);
         if window.outer_position().ok() != Some(target) {
@@ -463,7 +472,7 @@ impl Drop for Dock {
 
 /// `extra`: место справа под кружок рядом с островком.
 fn hit_area(window: &Window, (w, h, extra): (f64, f64, f64)) -> Hit {
-    let scale = window.scale_factor();
+    let scale = window.scale_factor() * zoom();
     let pos = window.inner_position().unwrap_or_default();
     let center = pos.x as f64 + window.inner_size().width as f64 / 2.0;
     Hit {
@@ -490,6 +499,10 @@ fn spawn(proxy: &EventLoopProxy<Msg>, name: &str, f: impl FnOnce(EventLoopProxy<
 fn main() {
     if std::env::args().any(|a| a == "--selftest") {
         sys::selftest();
+        return;
+    }
+    if std::env::args().nth(1).is_some_and(|a| a == "--wall") {
+        wall::serve();
         return;
     }
     if std::env::args().any(|a| a == "--sense") {
@@ -540,10 +553,11 @@ fn main() {
             .with_focused(false)
             // Ctrl+R, F5 и печать страницы островку не нужны
             .with_browser_accelerator_keys(false)
-            .with_custom_protocol("island".into(), |_, _| {
+            .with_custom_protocol("island".into(), |_, ask| {
+                let (kind, text) = if ask.uri().path() == "/pets.js" { ("text/javascript", PETS) } else { ("text/html", HTML) };
                 wry::http::Response::builder()
-                    .header("Content-Type", "text/html; charset=utf-8")
-                    .body(Cow::Borrowed(HTML.as_bytes()))
+                    .header("Content-Type", format!("{kind}; charset=utf-8"))
+                    .body(Cow::Borrowed(text.as_bytes()))
                     .unwrap()
             })
             .with_ipc_handler(move |req| {
@@ -588,6 +602,7 @@ fn main() {
     let mut queues = Some((wanted, commands, files, updates, starts, hides, docks));
     let mut dock: Option<Dock> = None;
     let mut manager: Option<Tasks> = None;
+    let mut wall: Option<wall::Wall> = None;
     let main_proxy = proxy.clone();
     let mut meter = false; // интерфейс показывает полоски музыки
     let mut fullscreen = false;
@@ -609,6 +624,7 @@ fn main() {
         // без островка панель задач должна быть на месте
         if let Event::LoopDestroyed = event {
             dock = None;
+            wall = None;
             taskbar::restore();
             bright::restore();
             folders::unveil();
@@ -737,7 +753,7 @@ fn main() {
                     *hit.lock().unwrap() = hit_area(&window, size);
                 }
                 "drag" => {
-                    drag(&window, v["grab"].as_f64().unwrap_or(0.0));
+                    drag(&window, v["grab"].as_f64().unwrap_or(0.0) * zoom());
                     *hit.lock().unwrap() = hit_area(&window, size);
                     if v["end"] == true {
                         to_ui(json!({"t": "place", "x": SHIFT.load(Ordering::Relaxed), "screen": *SCREEN.lock().unwrap()}));
@@ -972,6 +988,14 @@ fn main() {
                 "update" if v["do"] == "auto" => update::AUTO.store(v["on"].as_bool().unwrap_or(false), Ordering::Relaxed),
                 "update" => {
                     let _ = updater.send(if v["do"] == "install" { update::Cmd::Install } else { update::Cmd::Check });
+                }
+                "wall" => wall::Wall::hang(&mut wall, &v),
+                "zoom" => {
+                    let k = v["k"].as_f64().unwrap_or(1.0).clamp(0.8, 1.5);
+                    ZOOM.store((k * 1000.0) as i32, Ordering::Relaxed);
+                    place(&window);
+                    let _ = webview.zoom(k);
+                    *hit.lock().unwrap() = hit_area(&window, size);
                 }
                 "privacy" => sys::open("ms-settings:privacy-notifications"),
                 "quit" => {
