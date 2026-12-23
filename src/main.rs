@@ -2,6 +2,7 @@
 #![windows_subsystem = "windows"]
 
 mod audio;
+mod bar;
 mod bright;
 mod dock;
 mod field;
@@ -33,11 +34,9 @@ use std::time::{Duration, Instant};
 use tao::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
 use tao::event::{Event, StartCause, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
-use tao::event_loop::EventLoopWindowTarget;
-use tao::platform::windows::{WindowBuilderExtWindows, WindowExtWindows};
+use tao::platform::windows::WindowBuilderExtWindows;
 use tao::monitor::MonitorHandle;
 use tao::window::{Window, WindowBuilder};
-use windows::Win32::Foundation::RECT;
 use wry::{MemoryUsageLevel, WebContext, WebView, WebViewBuilder, WebViewBuilderExtWindows, WebViewExtWindows};
 
 const HTML: &str = include_str!("../ui/index.html");
@@ -45,11 +44,6 @@ const PETS: &str = include_str!("../ui/pets.js");
 /// Окно всегда одного размера, меняется только островок внутри: так анимация не дёргается.
 const STAGE: (f64, f64) = (480.0, 300.0);
 const TOP: f64 = 8.0;
-const DOCK_HTML: &str = include_str!("../ui/dock.html");
-/// Окно нижней панели: запас по высоте нужен увеличенным значкам и меню.
-const DOCK: (f64, f64) = (1500.0, 520.0);
-/// Сколько места внизу экрана панель занимает у остальных окон.
-const DOCK_ROOM: f64 = 76.0;
 
 pub enum Msg {
     ToUi(Value),
@@ -60,10 +54,6 @@ pub enum Msg {
     Game(Option<(i32, i32)>),
     Ipc(Value),
     Reposition,
-    ToDock(Value),
-    /// Курсор над нижней панелью и его место по горизонтали, в пикселях экрана.
-    DockHover(bool, i32),
-    DockReady,
 }
 
 /// Область островка в пикселях экрана, по ней решаем, чьи сейчас клики.
@@ -187,25 +177,6 @@ fn place(window: &Window) {
     }
 }
 
-/// Нижняя панель: окно, страница в нём и место, которое для неё выделено.
-struct Dock {
-    webview: WebView,
-    window: Window,
-    room: Option<(i32, i32, i32, i32)>,
-    /// Где панель внутри окна: слева, сверху, ширина.
-    rect: (f64, f64, f64),
-    thumbs: Vec<isize>,
-    rest: Rest,
-    /// Левый верхний угол экрана, на котором панель стоит.
-    spot: Option<(i32, i32)>,
-    /// Уезжает за край, чтобы появиться на другом экране: с какого времени.
-    leaving: Option<Instant>,
-    proxy: EventLoopProxy<Msg>,
-}
-
-/// Сколько панель уезжает за край перед переездом (в dock.html это .38 с).
-const LEAVE: Duration = Duration::from_millis(400);
-
 /// Страница, на которую давно не смотрят, отдаёт память: браузерный движок чистит кэш рисования и скриптов.
 #[derive(Default)]
 struct Rest {
@@ -236,173 +207,25 @@ impl Rest {
     }
 }
 
-impl Dock {
-    fn new(target: &EventLoopWindowTarget<Msg>, context: &mut WebContext, proxy: &EventLoopProxy<Msg>) -> Option<Dock> {
-        let window = WindowBuilder::new()
-            .with_title("Островок: панель")
-            .with_inner_size(LogicalSize::new(DOCK.0, DOCK.1))
-            .with_decorations(false)
-            .with_transparent(true)
-            .with_resizable(false)
-            .with_always_on_top(true)
-            .with_skip_taskbar(true)
-            .with_undecorated_shadow(false)
-            .with_focused(false)
-            .with_focusable(false)
-            .with_visible(false)
-            .build(target)
-            .ok()?;
-        let _ = window.set_ignore_cursor_events(true);
-        let ipc = proxy.clone();
-        let webview = WebViewBuilder::new_with_web_context(context)
-            .with_transparent(true)
-            .with_focused(false)
-            .with_browser_accelerator_keys(false)
-            .with_custom_protocol("island".into(), |_, _| {
-                wry::http::Response::builder()
-                    .header("Content-Type", "text/html; charset=utf-8")
-                    .body(Cow::Borrowed(DOCK_HTML.as_bytes()))
-                    .unwrap()
-            })
-            .with_ipc_handler(move |req| {
-                if let Ok(v) = serde_json::from_str(req.body()) {
-                    let _ = ipc.send_event(Msg::Ipc(v));
-                }
-            })
-            .with_url("island://localhost/dock")
-            .build(&window)
-            .ok()?;
-        let mut dock = Dock { webview, window, room: None, rect: (0.0, 0.0, 0.0), thumbs: Vec::new(), rest: Rest::default(), spot: None, leaving: None, proxy: proxy.clone() };
-        dock.place();
-        tray::WANT.store(true, Ordering::Relaxed);
-        spawn(proxy, "tray", tray::watch);
-        Some(dock)
-    }
+/// Экран для нижней панели: тот же, что у островка.
+fn spot(window: &Window) -> Option<bar::Spot> {
+    monitor(window).map(|(m, covered)| bar::Spot { x: m.x, y: m.y, w: m.w, h: m.h, scale: m.scale, covered })
+}
 
-    /// Живые миниатюры окон рисует сама Windows поверх нашего окна: (окно, место в точках страницы).
-    fn thumbs(&mut self, list: &[(isize, [f64; 4])]) {
-        use windows::Win32::Foundation::HWND;
-        use windows::Win32::Graphics::Dwm::*;
-        for t in self.thumbs.drain(..) {
-            let _ = unsafe { DwmUnregisterThumbnail(t) };
-        }
-        let s = self.window.scale_factor() * self.zoom();
-        let mut ready = Vec::new();
-        for (h, [x, y, w, tall]) in list {
-            unsafe {
-                let Ok(t) = DwmRegisterThumbnail(HWND(self.window.hwnd() as _), HWND(*h as _)) else { continue };
-                let own = DwmQueryThumbnailSourceSize(t).unwrap_or_default();
-                // окно целиком, без искажений и не крупнее настоящего
-                let k = (w * s / own.cx.max(1) as f64).min(tall * s / own.cy.max(1) as f64).min(1.0);
-                let (rw, rh) = (own.cx as f64 * k, own.cy as f64 * k);
-                let (left, top) = ((x * s + (w * s - rw) / 2.0) as i32, (y * s + (tall * s - rh) / 2.0) as i32);
-                let p = DWM_THUMBNAIL_PROPERTIES {
-                    dwFlags: DWM_TNP_RECTDESTINATION | DWM_TNP_VISIBLE | DWM_TNP_OPACITY,
-                    rcDestination: RECT { left, top, right: left + rw as i32, bottom: top + rh as i32 },
-                    fVisible: true.into(),
-                    opacity: 0,
-                    ..Default::default()
-                };
-                let _ = DwmUpdateThumbnailProperties(t, &p);
-                self.thumbs.push(t);
-                ready.push(t);
-            }
-        }
-        // проявляются плавно
-        if !ready.is_empty() {
-            std::thread::spawn(move || {
-                for step in 1..=12u32 {
-                    std::thread::sleep(Duration::from_millis(12));
-                    let p = DWM_THUMBNAIL_PROPERTIES { dwFlags: DWM_TNP_OPACITY, opacity: (255 * step / 12) as u8, ..Default::default() };
-                    // миниатюру уже убрали: ошибка здесь безвредна
-                    ready.retain(|t| unsafe { DwmUpdateThumbnailProperties(*t, &p) }.is_ok());
-                }
-            });
-        }
-    }
-
-    /// Низ экрана, на котором островок. Зовётся раз в секунду и трогает окно, только если место сбилось.
-    fn place(&mut self) {
-        let Some((m, covered)) = monitor(&self.window) else { return };
-        let spot = Some((m.x, m.y));
-        let moved = self.spot.is_some() && self.spot != spot;
-        // если панель на виду, сначала плавно уезжает на прежнем экране, потом выезжает на новом
-        if moved && dock::SHOWN.load(Ordering::Relaxed) && screens(&self.window).iter().any(|(_, a)| Some((a.x, a.y)) == self.spot) {
-            match self.leaving {
-                None => {
-                    self.leaving = Some(Instant::now());
-                    self.thumbs(&[]);
-                    self.say(&json!({"t": "away"}));
-                    let proxy = self.proxy.clone();
-                    std::thread::spawn(move || {
-                        std::thread::sleep(LEAVE + Duration::from_millis(20));
-                        let _ = proxy.send_event(Msg::Reposition);
-                    });
-                    return;
-                }
-                Some(t) if t.elapsed() < LEAVE => return,
-                _ => {}
-            }
-        }
-        let back = self.leaving.take().is_some() || moved;
-        self.spot = spot;
-        dock::HIDDEN.store(covered, Ordering::Relaxed);
-        let (scale, full) = (m.scale, m.w as u32);
-        let w = ((DOCK.0 * scale) as u32).min(full);
-        let size = PhysicalSize::new(w, (DOCK.1 * scale) as u32);
-        let bottom = m.y + m.h;
-        let target = PhysicalPosition::new(m.x + (m.w - w as i32) / 2, bottom - size.height as i32);
-        if self.window.inner_size() != size {
-            self.window.set_inner_size(size);
-        }
-        if self.window.outer_position().ok() != Some(target) {
-            self.window.set_outer_position(target);
-        }
-        *dock::EDGE.lock().unwrap() = Hit { left: m.x, right: m.x + m.w, top: bottom - 2, bottom };
-        let height = (DOCK_ROOM * scale * self.zoom()) as i32;
-        // спрятанной панели место не нужно: окна раскрываются на весь экран
-        let room = (!dock::HIDE.load(Ordering::Relaxed)).then_some((m.x, m.w, bottom, height));
-        if self.room != room {
-            if self.room.is_some() {
-                dock::release(self.window.hwnd());
-            }
-            self.room = room;
-            if room.is_some() {
-                dock::reserve(self.window.hwnd(), height, RECT { left: m.x, top: m.y, right: m.x + m.w, bottom });
-            }
-        }
-        self.area();
-        if back {
-            self.say(&json!({"t": "here"}));
-        }
-    }
-
-    fn zoom(&self) -> f64 {
-        dock::SIZE.load(Ordering::Relaxed) as f64 / 100.0
-    }
-
-    fn say(&self, v: &Value) {
-        let _ = self.webview.evaluate_script(&format!("fromNative({v})"));
-    }
-
-    /// Считаем заново при каждой сверке: выделяя место, Windows сама сдвигает окна, и наше тоже.
-    fn area(&self) {
-        let (s, at) = (self.window.scale_factor() * self.zoom(), self.window.outer_position().unwrap_or_default());
-        let (x, y, w) = self.rect;
-        let left = at.x + (x * s) as i32;
-        // до самого края экрана: в край попасть легче всего
-        let bottom = at.y + self.window.inner_size().height as i32;
-        *dock::AREA.lock().unwrap() = Hit { left, right: left + (w * s) as i32, top: at.y + (y * s) as i32, bottom };
+/// Собирать значки у часов, если ещё не собираем.
+fn collect(proxy: &EventLoopProxy<Msg>) {
+    if !tray::WANT.swap(true, Ordering::Relaxed) {
+        spawn(proxy, "tray", |_| tray::watch());
     }
 }
 
-impl Drop for Dock {
-    fn drop(&mut self) {
-        dock::ON.store(false, Ordering::Relaxed);
-        self.thumbs(&[]);
-        dock::release(self.window.hwnd());
+/// Закрывает нижнюю панель, потом своё окно для значков у часов. `true`: панель была открыта.
+fn close(dock: &mut Option<bar::Bar>) -> bool {
+    let was = dock.take().is_some();
+    if was {
         tray::stop();
     }
+    was
 }
 
 /// `extra`: место справа под кружок рядом с островком.
@@ -435,6 +258,10 @@ fn main() {
     if std::env::args().any(|a| a == "--selftest") {
         sys::selftest();
         return;
+    }
+    #[cfg(debug_assertions)]
+    if std::env::args().nth(1).is_some_and(|a| a == "--bar") {
+        return bar::serve();
     }
     if std::env::args().nth(1).is_some_and(|a| a == "--wall") {
         wall::serve();
@@ -538,7 +365,8 @@ fn main() {
     let (hider, hides) = std::sync::mpsc::channel::<taskbar::Cmd>();
     let (docker, docks) = std::sync::mpsc::channel::<dock::Cmd>();
     let mut queues = Some((wanted, commands, files, updates, starts, hides, docks));
-    let mut dock: Option<Dock> = None;
+    let mut dock: Option<bar::Bar> = None;
+    let mut keep = Value::Null; // закреплённые программы и вид для нижней панели, хранит их страница островка
     let mut wall: Option<wall::Wall> = None;
     let main_proxy = proxy.clone();
     let mut meter = false; // интерфейс показывает полоски музыки
@@ -549,9 +377,7 @@ fn main() {
     let mut started = false;
     let mut rest = Rest { since: Some(Instant::now()), low: false };
 
-    event_loop.run(move |event, target, flow| {
-        // контекст WebView живёт до конца программы и общий для островка и панели
-        let context = &mut context;
+    event_loop.run(move |event, _, flow| {
         if !matches!(event, Event::NewEvents(StartCause::Poll)) {
             *flow = ControlFlow::Wait;
         }
@@ -560,7 +386,7 @@ fn main() {
         };
         // без островка панель задач должна быть на месте
         if let Event::LoopDestroyed = event {
-            dock = None;
+            close(&mut dock);
             wall = None;
             taskbar::restore();
             bright::restore();
@@ -581,9 +407,7 @@ fn main() {
                     levels[n] = v.clone();
                     if quick {
                         v["quiet"] = json!(true); // ползунок и так перед глазами, плашка островка не нужна
-                        if let Some(d) = &dock {
-                            d.say(&v);
-                        }
+                        bar::tell(v.clone());
                     }
                 }
                 to_ui(v)
@@ -607,31 +431,10 @@ fn main() {
                 }
                 *hit.lock().unwrap() = hit_area(&window, size);
                 rest.tick(&webview);
-                if let Some(d) = &mut dock {
-                    d.rest.tick(&d.webview);
-                    let was = dock::HIDDEN.load(Ordering::Relaxed);
-                    d.place();
-                    let on = dock::HIDDEN.load(Ordering::Relaxed);
-                    if on != was {
-                        d.window.set_visible(!on);
-                    }
+                if let (Some(d), Some(at)) = (&dock, spot(&window)) {
+                    d.place(at);
+                    collect(&proxy); // при быстром переключении возврат панели Windows мог остановить и новый сбор
                 }
-            }
-            Msg::ToDock(v) => {
-                if let Some(d) = &dock {
-                    d.say(&v);
-                }
-            }
-            Msg::DockHover(on, x) => {
-                if let Some(d) = &dock {
-                    let _ = d.window.set_ignore_cursor_events(!on);
-                    let left = d.window.outer_position().unwrap_or_default().x;
-                    let x = (x - left) as f64 / d.window.scale_factor() / d.zoom();
-                    d.say(&json!({"t": "hover", "on": on, "x": x}));
-                }
-            }
-            Msg::DockReady => {
-                let _ = docker.send(dock::Cmd::Ready);
             }
             Msg::Ipc(v) => match v["t"].as_str().unwrap_or("") {
                 "ready" => {
@@ -651,12 +454,12 @@ fn main() {
                         spawn(&proxy, "sensors watch", sensors::watch);
                         spawn(&proxy, "sys watch_meter", sys::watch_meter);
                         spawn(&proxy, "start watch_hotkey", start::watch_hotkey);
-                        spawn(&proxy, "dock watch_cursor", dock::watch_cursor);
+                        spawn(&proxy, "dock watch_cursor", |_| dock::watch_cursor());
                         spawn(&proxy, "startup watch", |_| startup::watch());
                         spawn(&proxy, "folders", |_| folders::watch());
                         spawn(&proxy, "folders eye", |_| folders::eye());
                         if let Some((wanted, commands, files, updates, starts, hides, docks)) = queues.take() {
-                            spawn(&proxy, "dock", move |p| dock::watch(p, docks));
+                            spawn(&proxy, "dock", move |_| dock::watch(docks));
                             spawn(&proxy, "taskbar", move |p| taskbar::watch(p, hides));
                             spawn(&proxy, "start", move |p| start::watch(p, starts));
                             spawn(&proxy, "update", move |p| update::watch(p, updates));
@@ -685,8 +488,8 @@ fn main() {
                     *hit.lock().unwrap() = hit_area(&window, size);
                     if v["end"] == true {
                         to_ui(json!({"t": "place", "x": SHIFT.load(Ordering::Relaxed), "screen": *SCREEN.lock().unwrap()}));
-                        if let Some(d) = &mut dock {
-                            d.place(); // нижняя панель переезжает вместе с островком
+                        if let (Some(d), Some(at)) = (&dock, spot(&window)) {
+                            d.place(at); // нижняя панель переезжает вместе с островком
                         }
                     }
                 }
@@ -735,6 +538,10 @@ fn main() {
                     sys::set_autostart(v["on"].as_bool().unwrap_or(false));
                     to_ui(json!({"t": "autostart", "on": sys::autostart()}));
                 }
+                "keep" => {
+                    keep = v;
+                    bar::tell(keep.clone());
+                }
                 "taskbar" => {
                     if v["do"] == "peek" {
                         let _ = hider.send(taskbar::Cmd::Peek);
@@ -746,12 +553,17 @@ fn main() {
                     taskbar::EDGE.store(want == "none", Ordering::Relaxed);
                     if want != "dock" {
                         quick = false;
-                        if dock.take().is_some() {
+                        if close(&mut dock) {
                             let _ = docker.send(dock::Cmd::Off);
                         }
                     } else if dock.is_none() {
-                        dock = Dock::new(target, context, &main_proxy);
-                        if dock.is_none() {
+                        // экранов сейчас нет совсем: ждёт спрятанной, пока не появятся
+                        let at = spot(&window).unwrap_or(bar::Spot { x: 0, y: 0, w: 1920, h: 1080, scale: 1.0, covered: true });
+                        let ask = main_proxy.clone();
+                        dock = bar::Bar::open(at, keep.clone(), move |v| drop(ask.send_event(Msg::Ipc(v))));
+                        if dock.is_some() {
+                            collect(&proxy);
+                        } else {
                             // без своей панели человек не должен остаться совсем без панели
                             let _ = hider.send(taskbar::Cmd::Hide(false));
                             to_ui(json!({"t": "nodock"}));
@@ -768,28 +580,33 @@ fn main() {
                 "tasks" => drop(std::thread::spawn(manage::open)),
                 "dock" => {
                     let h = || v["h"].as_i64().unwrap_or(0) as isize;
-                    let _ = docker.send(match v["do"].as_str().unwrap_or("") {
+                    let what = v["do"].as_str().unwrap_or("");
+                    match what {
+                        "pins" => {
+                            keep["pins"] = v["list"].clone();
+                            to_ui(json!({"t": "pins", "list": v["list"]}));
+                            return;
+                        }
+                        // программы без ярлыка: запомнить или забыть
+                        "own" => start::adopt(v["id"].as_str().unwrap_or(""), v["on"] == true),
+                        _ => {}
+                    }
+                    // просьба шла, а панель уже закрыли: сохранить закреплённое надо, остальное ни к чему
+                    if dock.is_none() {
+                        return;
+                    }
+                    let _ = docker.send(match what {
                         "ready" => {
-                            if let Some(d) = dock.as_ref().filter(|_| !dock::HIDDEN.load(Ordering::Relaxed)) {
-                                d.window.set_visible(true);
-                            }
                             dock::ON.store(true, Ordering::Relaxed);
                             dock::Cmd::Ready
                         }
-                        "rect" => {
-                            if let Some(d) = &mut dock {
-                                let n = |k: &str| v[k].as_f64().unwrap_or(0.0);
-                                d.rect = (n("x"), n("y"), n("w"));
-                                d.area();
-                                d.rest.touch(&d.webview, d.rect.2 > 0.0);
-                            }
-                            let shown = v["w"].as_f64().unwrap_or(0.0) > 0.0;
-                            if dock::SHOWN.swap(shown, Ordering::Relaxed) || !shown {
-                                return;
-                            }
-                            dock::Cmd::Look
+                        // выехала на вид
+                        "seen" => dock::Cmd::Look,
+                        "icons" => {
+                            let ids = v["ids"].as_array().into_iter().flatten().filter_map(|i| i.as_str().map(String::from)).collect();
+                            let sides = v["sides"].as_array().into_iter().flatten().filter_map(|n| n.as_u64()).map(|n| n.clamp(16, 256) as u32).collect();
+                            dock::Cmd::Icons(ids, sides)
                         }
-                        "icons" => dock::Cmd::Icons(v["ids"].as_array().into_iter().flatten().filter_map(|i| i.as_str().map(String::from)).collect()),
                         "show" => dock::Cmd::Show(h()),
                         "min" => dock::Cmd::Min(h()),
                         "close" => dock::Cmd::Close(h()),
@@ -798,36 +615,20 @@ fn main() {
                             let _ = starter.send(start::Cmd::Launch(v["id"].as_str().unwrap_or("").to_string()));
                             return;
                         }
-                        // программы без ярлыка: запомнить или забыть, затем прислать список заново
-                        "own" => {
-                            start::adopt(v["id"].as_str().unwrap_or(""), v["on"] == true);
-                            dock::Cmd::Ready
-                        }
+                        "own" => dock::Cmd::Ready, // прислать список заново
                         "start" => return to_ui(json!({"t": "hotkey"})),
-                        // вид панели: прятать ли её и какого она размера
-                        "look" => {
-                            dock::HIDE.store(v["hide"] != false, Ordering::Relaxed);
-                            dock::SIZE.store((v["size"].as_f64().unwrap_or(0.8) * 100.0).clamp(50.0, 120.0) as i32, Ordering::Relaxed);
-                            if let Some(d) = &mut dock {
-                                let _ = d.webview.zoom(d.zoom());
-                                d.place();
-                            }
-                            return;
-                        }
                         "quick" => {
                             quick = v["on"] == true;
                             if quick {
-                                quick::send(&main_proxy, quick::Cmd::State);
-                                if let Some(d) = &dock {
-                                    levels.iter().filter(|l| !l.is_null()).for_each(|l| d.say(l));
-                                }
+                                quick::send(quick::Cmd::State);
+                                levels.iter().filter(|l| !l.is_null()).for_each(|l| bar::tell(l.clone()));
                             }
                             return;
                         }
-                        "radio" => return quick::send(&main_proxy, quick::Cmd::Radio { wifi: v["wifi"] == true, on: v["on"] == true }),
-                        "nets" => return quick::send(&main_proxy, quick::Cmd::Nets),
-                        "join" => return quick::send(&main_proxy, quick::Cmd::Join(v["name"].as_str().unwrap_or("").into())),
-                        "output" => return quick::send(&main_proxy, quick::Cmd::Output(v["id"].as_str().unwrap_or("").into())),
+                        "radio" => return quick::send(quick::Cmd::Radio { wifi: v["wifi"] == true, on: v["on"] == true }),
+                        "nets" => return quick::send(quick::Cmd::Nets),
+                        "join" => return quick::send(quick::Cmd::Join(v["name"].as_str().unwrap_or("").into())),
+                        "output" => return quick::send(quick::Cmd::Output(v["id"].as_str().unwrap_or("").into())),
                         "settings" => {
                             return sys::open(match v["page"].as_str().unwrap_or("") {
                                 "nets" => "ms-availablenetworks:",
@@ -838,13 +639,6 @@ fn main() {
                                 _ => "ms-settings:",
                             })
                         }
-                        "thumbs" => {
-                            if let Some(d) = &mut dock {
-                                let list: Vec<_> = v["list"].as_array().into_iter().flatten().filter_map(|t| Some((t[0].as_i64()? as isize, [t[1].as_f64()?, t[2].as_f64()?, t[3].as_f64()?, t[4].as_f64()?]))).collect();
-                                d.thumbs(&list);
-                            }
-                            return;
-                        }
                         "tray" => return tray::send(tray::Cmd::Open(v["on"] == true)),
                         "icon" => {
                             return tray::send(tray::Cmd::Click { id: v["id"].as_u64().unwrap_or(0) as u32, button: v["button"].as_u64().unwrap_or(0) as u8, double: v["double"] == true })
@@ -854,6 +648,7 @@ fn main() {
                             let _ = hider.send(taskbar::Cmd::Peek);
                             return;
                         }
+                        "front" => return start::front(),
                         "center" => return sys::open("ms-actioncenter:"),
                         _ => return,
                     });

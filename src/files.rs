@@ -364,6 +364,7 @@ pub fn pixels(path: &str, side: i32, thumb: bool) -> Option<(Vec<u8>, u32, u32)>
     if px.chunks_exact(4).all(|p| p[3] == 0) {
         px.chunks_exact_mut(4).for_each(|p| p[3] = 255);
     }
+    start::multiply(&mut px); // без этого у полупрозрачных краёв светлая кайма
     Some((px, w as u32, h as u32))
 }
 

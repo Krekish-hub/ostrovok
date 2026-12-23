@@ -1,0 +1,120 @@
+//! Время и даты по-русски: часы панели и месяц в календаре.
+use windows::Win32::System::SystemInformation::GetLocalTime;
+
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub struct Moment {
+    pub year: i32,
+    /// 1…12.
+    pub month: i32,
+    pub day: i32,
+    pub hour: i32,
+    pub min: i32,
+    pub sec: i32,
+    pub ms: i32,
+}
+
+const MONTHS: [&str; 12] = ["Январь", "Февраль", "Март", "Апрель", "Май", "Июнь", "Июль", "Август", "Сентябрь", "Октябрь", "Ноябрь", "Декабрь"];
+const OF: [&str; 12] = ["января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября", "ноября", "декабря"];
+const SHORT: [&str; 12] = ["янв", "февр", "мар", "апр", "мая", "июн", "июл", "авг", "сент", "окт", "нояб", "дек"];
+const WEEK: [&str; 7] = ["понедельник", "вторник", "среда", "четверг", "пятница", "суббота", "воскресенье"];
+
+/// Сколько дней от 1.1.1970.
+fn days(y: i32, m: i32, d: i32) -> i32 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let (era, m) = (y.div_euclid(400), (m + 9) % 12);
+    let of = y.rem_euclid(400);
+    era * 146097 + of * 365 + of / 4 - of / 100 + (153 * m + 2) / 5 + d - 1 - 719468
+}
+
+/// День недели, 0 это понедельник.
+fn week(day: i32) -> usize {
+    (day + 3).rem_euclid(7) as usize
+}
+
+/// Сколько дней в месяце.
+fn long(y: i32, m: i32) -> i32 {
+    let (ny, nm) = if m == 12 { (y + 1, 1) } else { (y, m + 1) };
+    days(ny, nm, 1) - days(y, m, 1)
+}
+
+/// День в сетке месяца.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Cell {
+    pub day: i32,
+    /// Соседний месяц.
+    pub off: bool,
+    /// Выходной.
+    pub free: bool,
+    pub today: bool,
+}
+
+impl Moment {
+    pub fn now() -> Moment {
+        let t = unsafe { GetLocalTime() };
+        Moment { year: t.wYear as i32, month: t.wMonth as i32, day: t.wDay as i32, hour: t.wHour as i32, min: t.wMinute as i32, sec: t.wSecond as i32, ms: t.wMilliseconds as i32 }
+    }
+    /// 2026-12-24T01:38:00
+    #[cfg(debug_assertions)]
+    pub fn of(t: &str) -> Option<Moment> {
+        let n: Vec<i32> = t.split(['-', 'T', ':']).filter_map(|p| p.parse().ok()).collect();
+        (n.len() == 6).then(|| Moment { year: n[0], month: n[1], day: n[2], hour: n[3], min: n[4], sec: n[5], ms: 0 })
+    }
+    pub fn clock(&self) -> String {
+        format!("{:02}:{:02}", self.hour, self.min)
+    }
+    pub fn full(&self) -> String {
+        format!("{:02}:{:02}:{:02}", self.hour, self.min, self.sec)
+    }
+    /// 24 дек
+    pub fn short(&self) -> String {
+        format!("{} {}", self.day, SHORT[self.month as usize - 1])
+    }
+    /// четверг, 24 декабря
+    pub fn long(&self) -> String {
+        format!("{}, {} {}", WEEK[week(days(self.year, self.month, self.day))], self.day, OF[self.month as usize - 1])
+    }
+    /// Год и месяц через `by` месяцев.
+    fn turned(&self, by: i32) -> (i32, i32) {
+        let n = self.year * 12 + self.month - 1 + by;
+        (n.div_euclid(12), n.rem_euclid(12) + 1)
+    }
+    pub fn title(&self, by: i32) -> String {
+        let (y, m) = self.turned(by);
+        format!("{} {y}", MONTHS[m as usize - 1])
+    }
+    /// Шесть недель с понедельника.
+    pub fn grid(&self, by: i32) -> [Cell; 42] {
+        let (y, m) = self.turned(by);
+        let (first, many) = (days(y, m, 1), long(y, m));
+        let (lead, today) = (week(first) as i32, days(self.year, self.month, self.day));
+        let (py, pm) = self.turned(by - 1);
+        let before = long(py, pm);
+        std::array::from_fn(|n| {
+            let n = n as i32 - lead;
+            let day = if n < 0 { before + n + 1 } else if n >= many { n - many + 1 } else { n + 1 };
+            Cell { day, off: n < 0 || n >= many, free: week(first + n) > 4, today: first + n == today }
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dates() {
+        let t = Moment { year: 2026, month: 12, day: 24, hour: 1, min: 38, ..Default::default() };
+        assert_eq!((t.clock(), t.full(), t.short(), t.long()), ("01:38".into(), "01:38:00".into(), "24 дек".into(), "четверг, 24 декабря".into()));
+        assert_eq!((t.title(0), t.title(1), t.title(-12)), ("Декабрь 2026".into(), "Январь 2027".into(), "Декабрь 2025".into()));
+        // 1 декабря 2026 это вторник: перед ним понедельник 30 ноября
+        let g = t.grid(0);
+        assert_eq!((g[0].day, g[0].off, g[1].day, g[1].off), (30, true, 1, false));
+        assert_eq!(g.iter().position(|c| c.today), Some(24));
+        assert!(g[5].free && g[6].free && !g[7].free);
+        // февраль 2028 високосный, 1 февраля вторник
+        let g = t.grid(14);
+        assert_eq!((g[1].day, g[29].day, g[29].off, g[30].day, g[30].off), (1, 29, false, 1, true));
+        // месяц, который начинается с воскресенья: ноябрь 2026
+        assert_eq!(t.grid(-1)[6], Cell { day: 1, off: false, free: true, today: false });
+    }
+}

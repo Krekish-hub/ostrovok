@@ -1,12 +1,10 @@
 //! Значки у часов. Программы отдают их окну класса `Shell_TrayWnd`, поэтому ставим своё такое окно впереди
 //! окна Проводника, запоминаем значок и передаём каждое сообщение дальше. У Windows остаётся полная копия:
 //! выключили панель или упали, и её значки на месте.
-use crate::{start, taskbar, tasks, Msg};
-use serde_json::{json, Value};
+use crate::{bar, start, taskbar, tasks};
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
-use std::sync::Mutex;
-use tao::event_loop::EventLoopProxy;
+use std::sync::{Arc, Mutex};
 use windows::core::{w, GUID, PCWSTR};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
@@ -24,6 +22,8 @@ pub enum Cmd {
 
 /// Нужно ли окно. Панель могли выключить раньше, чем оно успело появиться.
 pub static WANT: AtomicBool = AtomicBool::new(false);
+/// Чьи значки на виду: номер значка и окно программы. Пока список никому не нужен, здесь пусто.
+pub static OWNERS: Mutex<Vec<(u32, isize)>> = Mutex::new(Vec::new());
 static HOST: AtomicIsize = AtomicIsize::new(0);
 static QUEUE: Mutex<Vec<Cmd>> = Mutex::new(Vec::new());
 const WAKE: u32 = WM_APP + 1;
@@ -76,14 +76,10 @@ struct Icon {
     version: u32,
     tip: String,
     hidden: bool,
-    px: Vec<u8>,
-    side: i32,
-    /// Готовая картинка. Делаем её, только когда список открыли.
-    url: Option<String>,
+    pic: Option<bar::Pic>,
 }
 
 struct State {
-    ui: EventLoopProxy<Msg>,
     list: Vec<Icon>,
     next: u32,
     open: bool,
@@ -125,7 +121,8 @@ pub fn stop() {
 }
 
 /// Картинка из значка любого вида: рисуем на чёрном и на белом, разница и есть прозрачность.
-fn image(icon: HICON) -> Option<(Vec<u8>, i32)> {
+/// На чёрном цвет получается уже умноженным на неё.
+fn image(icon: HICON) -> Option<bar::Pic> {
     unsafe {
         let mut info = ICONINFO::default();
         GetIconInfo(icon, &mut info).ok()?;
@@ -156,11 +153,11 @@ fn image(icon: HICON) -> Option<(Vec<u8>, i32)> {
         let _ = DeleteObject(bmp.into());
         let _ = DeleteDC(dc);
         for (p, w) in px.chunks_exact_mut(4).zip(white.chunks_exact(4)) {
-            let a = 255 - (0..3).map(|i| w[i].saturating_sub(p[i])).max().unwrap_or(0) as u32;
-            (0..3).for_each(|i| p[i] = (p[i] as u32 * 255 / a.max(1)).min(255) as u8);
-            p[3] = a as u8;
+            let a = 255 - (0..3).map(|i| w[i].saturating_sub(p[i])).max().unwrap_or(0);
+            (0..3).for_each(|i| p[i] = p[i].min(a));
+            p[3] = a;
         }
-        Some((px, side))
+        Some(Arc::new((px, side as u32, side as u32)))
     }
 }
 
@@ -183,7 +180,7 @@ impl State {
                 let new = at.is_none();
                 let at = at.unwrap_or_else(|| {
                     self.next += 1;
-                    self.list.push(Icon { id: self.next, hwnd, uid: n.uid, guid, call: 0, version: 0, tip: String::new(), hidden: false, px: Vec::new(), side: 0, url: None });
+                    self.list.push(Icon { id: self.next, hwnd, uid: n.uid, guid, call: 0, version: 0, tip: String::new(), hidden: false, pic: None });
                     self.list.len() - 1
                 });
                 let i = &mut self.list[at];
@@ -195,11 +192,10 @@ impl State {
                     i.call = n.call;
                 }
                 if n.flags & 2 != 0 && n.icon != 0 {
-                    if let Some((px, side)) = image(HICON(n.icon as isize as _)) {
-                        if px != i.px {
-                            (i.px, i.side, i.url) = (px, side, None);
-                            changed = true;
-                        }
+                    let pic = image(HICON(n.icon as isize as _));
+                    if pic.is_some() && pic != i.pic {
+                        i.pic = pic;
+                        changed = true;
                     }
                 }
                 if n.flags & 4 != 0 {
@@ -243,21 +239,19 @@ impl State {
     fn say(&mut self) {
         // программа закрылась и не убрала за собой значок
         self.list.retain(|i| unsafe { IsWindow(Some(HWND(i.hwnd as _))) }.as_bool());
-        let list: Vec<Value> = self
+        *OWNERS.lock().unwrap() = self.list.iter().filter(|i| !i.hidden && i.call != 0).map(|i| (i.id, i.hwnd)).collect();
+        let list = self
             .list
             .iter_mut()
             .filter(|i| !i.hidden)
             .map(|i| {
-                if i.url.is_none() && !i.px.is_empty() {
-                    i.url = start::picture(&i.px, i.side);
-                }
                 if i.tip.is_empty() {
                     i.tip = start::window_exe(HWND(i.hwnd as _)).and_then(|e| tasks::describe(&e)).unwrap_or("Без названия".into());
                 }
-                json!({"id": i.id, "tip": i.tip, "url": i.url})
+                (i.id, i.tip.clone(), i.pic.clone())
             })
             .collect();
-        let _ = self.ui.send_event(Msg::ToDock(json!({"t": "tray", "list": list})));
+        bar::tray(list);
     }
 
     fn click(&mut self, id: u32, button: u8, double: bool) {
@@ -353,6 +347,8 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESU
                                 s.open = on;
                                 if on {
                                     s.say();
+                                } else {
+                                    OWNERS.lock().unwrap().clear();
                                 }
                             });
                         }
@@ -395,14 +391,22 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESU
 }
 
 /// Поток со своим окном. Живёт, пока включена наша панель.
-pub fn watch(ui: EventLoopProxy<Msg>) {
+pub fn watch() {
+    // панель быстро выключили и включили: прежний поток мог не успеть закончить, а окно нужно одно
+    static ONE: Mutex<()> = Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    if !WANT.load(Ordering::Relaxed) {
+        return;
+    }
+    // окно просят закрыть сразу двое: выключенная панель и `taskbar::restore`. Вторая просьба опоздала, она не нам
+    QUEUE.lock().unwrap().retain(|c| !matches!(c, Cmd::Off));
     unsafe {
         let Ok(module) = GetModuleHandleW(None) else { return };
         let class = WNDCLASSW { lpfnWndProc: Some(proc), hInstance: module.into(), lpszClassName: w!("Shell_TrayWnd"), ..Default::default() };
         RegisterClassW(&class); // при повторном включении класс уже есть
         let (wide, high) = (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
         let created = RegisterWindowMessageW(w!("TaskbarCreated"));
-        STATE.with(|s| *s.borrow_mut() = Some(State { ui, list: Vec::new(), next: 0, open: false, at: POINT::default(), explorer: 0, created }));
+        STATE.with(|s| *s.borrow_mut() = Some(State { list: Vec::new(), next: 0, open: false, at: POINT::default(), explorer: 0, created }));
         let Ok(host) = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, w!("Shell_TrayWnd"), None, WS_POPUP, 0, high - 48, wide, 48, None, None, Some(module.into()), None) else { return };
         // программы с меньшими правами тоже должны достучаться
         let _ = ChangeWindowMessageFilterEx(host, WM_COPYDATA, MSGFLT_ALLOW, None);
@@ -415,6 +419,7 @@ pub fn watch(ui: EventLoopProxy<Msg>) {
             DispatchMessageW(&m);
         }
         STATE.with(|s| *s.borrow_mut() = None);
+        OWNERS.lock().unwrap().clear();
     }
 }
 
@@ -432,9 +437,11 @@ mod tests {
     #[test]
     fn transparency() {
         let icon = unsafe { LoadIconW(None, IDI_WARNING) }.unwrap();
-        let (px, side) = image(icon).unwrap();
-        assert_eq!(px.len(), (side * side * 4) as usize);
+        let pic = image(icon).unwrap();
+        let (px, w, h) = &*pic;
+        assert_eq!(px.len(), (w * h * 4) as usize);
         assert_eq!(px[3], 0); // угол треугольника прозрачный
         assert!(px.chunks_exact(4).any(|p| p[3] == 255)); // а середина нет
+        assert!(px.chunks_exact(4).all(|p| p[..3].iter().all(|c| *c <= p[3]))); // цвет умножен на прозрачность
     }
 }

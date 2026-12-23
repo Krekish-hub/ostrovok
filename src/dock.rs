@@ -1,30 +1,31 @@
 //! Нижняя панель вместо панели задач: какие окна открыты, какой программе они принадлежат,
 //! место внизу экрана (его по нашей заявке выделяет сама Windows) и область мыши.
 use crate::sys::Pace;
-use crate::{start, tasks, Hit, Msg};
+use crate::{bar, start, tasks, tray, Hit};
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::Mutex;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
-use tao::event_loop::EventLoopProxy;
 use windows::core::HSTRING;
 use windows::Win32::Foundation::*;
 use windows::Win32::Globalization::LCIDToLocaleName;
+use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST};
 use windows::Win32::System::Com::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 pub enum Cmd {
-    /// Страница панели готова: прислать всё заново.
+    /// Панель готова: прислать всё заново.
     Ready,
     /// Панель показалась: сверить окна сразу, а не в следующий раз.
     Look,
     Off,
-    Icons(Vec<String>),
+    /// Значки этих программ и стороны, в которых они нужны, в пикселях.
+    Icons(Vec<String>, Vec<u32>),
     Show(isize),
     Min(isize),
     Close(isize),
@@ -39,21 +40,22 @@ pub static ON: AtomicBool = AtomicBool::new(false);
 pub static HIDDEN: AtomicBool = AtomicBool::new(false);
 /// Прятать панель, пока к ней не подвели курсор.
 pub static HIDE: AtomicBool = AtomicBool::new(true);
-/// Размер панели в процентах.
-pub static SIZE: AtomicI32 = AtomicI32::new(80);
 /// Панель сейчас на виду, а не спрятана за краем.
 pub static SHOWN: AtomicBool = AtomicBool::new(false);
 /// Нижний край экрана: курсор, задержавшийся здесь, выдвигает спрятанную панель.
 pub static EDGE: Mutex<Hit> = Mutex::new(Hit { left: 0, top: 0, right: 0, bottom: 0 });
 
 /// Отдельный поток: внутри ли курсор. Пока он снаружи, окно панели прозрачно для нажатий.
-pub fn watch_cursor(p: EventLoopProxy<Msg>) {
+pub fn watch_cursor() {
     let mut inside = false;
     let mut down: Option<Instant> = None;
     let mut pace = Pace::default();
     loop {
         if !ON.load(Ordering::Relaxed) || HIDDEN.load(Ordering::Relaxed) {
-            inside = false;
+            // игра могла закрыть панель прямо под курсором: иначе после неё панель считала бы, что он ещё внутри, и ловила нажатия
+            if std::mem::take(&mut inside) {
+                bar::tell(json!({"t": "hover", "on": false}));
+            }
             sleep(Duration::from_millis(600));
             continue;
         }
@@ -67,9 +69,7 @@ pub fn watch_cursor(p: EventLoopProxy<Msg>) {
             let now = within(*AREA.lock().unwrap()) || edge && (inside || down.is_some_and(|d| d.elapsed() > Duration::from_millis(120)));
             if now != inside && !pressed {
                 inside = now;
-                if p.send_event(Msg::DockHover(now, c.x)).is_err() {
-                    return;
-                }
+                bar::tell(json!({"t": "hover", "on": now, "x": c.x}));
             }
         }
         if down.is_some() {
@@ -84,6 +84,36 @@ fn front() -> HWND {
     unsafe { GetForegroundWindow() }
 }
 
+/// Что впереди: окно из списка, 0 (рабочий стол) или -1 (ничего из этого). Окно свернули, а нового активного Windows
+/// не назвала: раньше док и дальше считал его активным, и щелчок сворачивал уже свёрнутое вместо того, чтобы показать.
+fn ahead(now: isize, shell: isize, before: isize, seen: impl Fn(isize) -> bool) -> isize {
+    if seen(now) {
+        now
+    } else if now == shell {
+        0
+    } else if before > 0 && !seen(before) {
+        -1
+    } else {
+        before
+    }
+}
+
+/// Хватает ли видимой части окна, чтобы его заметить и взять мышью.
+fn enough(r: RECT, screen: RECT) -> bool {
+    let (w, h) = (r.right.min(screen.right) - r.left.max(screen.left), r.bottom.min(screen.bottom) - r.top.max(screen.top));
+    w >= (r.right - r.left).min(80) && h >= (r.bottom - r.top).min(40) && r.top + 40 > screen.top
+}
+
+/// Рабочая часть экрана, ближайшего к окну, если само окно уехало за край: экран отключили или его унесла программа.
+fn strayed(h: HWND) -> Option<(RECT, RECT)> {
+    unsafe {
+        let mut r = RECT::default();
+        let mut m = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        let found = !IsIconic(h).as_bool() && !IsZoomed(h).as_bool() && GetWindowRect(h, &mut r).is_ok() && GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mut m).as_bool();
+        (found && r.right > r.left && r.bottom > r.top && !enough(r, m.rcMonitor)).then_some((r, m.rcWork))
+    }
+}
+
 fn show(h: HWND) {
     unsafe {
         if IsIconic(h).as_bool() {
@@ -92,7 +122,12 @@ fn show(h: HWND) {
         let _ = SetForegroundWindow(h);
         sleep(Duration::from_millis(40));
         if front() != h {
-            SwitchToThisWindow(h, true); // щелчок получил процесс WebView2, а не мы, и Windows могла отказать
+            SwitchToThisWindow(h, true); // Windows могла отказать: щелчок по панели не делает нас активной программой
+        }
+        if let Some((r, to)) = strayed(h) {
+            let (w, t) = ((r.right - r.left).min(to.right - to.left), (r.bottom - r.top).min(to.bottom - to.top));
+            let (x, y) = ((to.left + to.right - w) / 2, (to.top + to.bottom - t) / 2);
+            let _ = SetWindowPos(h, None, x, y, w, t, SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
         }
     }
 }
@@ -211,47 +246,48 @@ fn owner(h: HWND, apps: &Apps) -> (String, String) {
     (exe, nice)
 }
 
-pub fn watch(p: EventLoopProxy<Msg>, commands: Receiver<Cmd>) {
+pub fn watch(commands: Receiver<Cmd>) {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
     }
-    let say = |v: Value| p.send_event(Msg::ToDock(v)).is_ok();
     let mut on = false;
+    let mut again = false; // список программ устарел
     let mut apps = Apps { items: HashMap::new(), by: HashMap::new() };
     let mut loaded = Instant::now();
     let mut known: HashMap<isize, (String, String)> = HashMap::new();
     let mut last = Value::Null;
+    let mut beside: HashMap<isize, (String, String)> = HashMap::new(); // то же для окон, чьи значки стоят у часов
     let mut before = 0isize; // последнее обычное окно впереди
     let mut alive = Alive::default();
     loop {
         // спрятанной панели достаточно знать, не опустел ли рабочий стол
         let pace = Duration::from_millis(if SHOWN.load(Ordering::Relaxed) { 300 } else { 700 });
-        let cmd = if on { commands.recv_timeout(pace) } else { commands.recv().map_err(|_| RecvTimeoutError::Disconnected) };
+        let cmd = if std::mem::take(&mut again) { Ok(Cmd::Ready) } else if on { commands.recv_timeout(pace) } else { commands.recv().map_err(|_| RecvTimeoutError::Disconnected) };
         let valid = |h: isize| start::windows().into_iter().map(|w| w.0).find(|w| w.0 as isize == h);
         match cmd {
             Ok(Cmd::Ready) => {
                 on = true;
                 last = Value::Null;
                 known.clear();
+                beside.clear();
                 alive = Alive::default();
                 apps = load();
                 loaded = Instant::now();
-                say(json!({"t": "names", "map": apps.items.iter().map(|(id, a)| (id.clone(), json!(a.0))).collect::<Map<_, _>>()}));
+                bar::tell(json!({"t": "names", "map": apps.items.iter().map(|(id, a)| (id.clone(), json!(a.0))).collect::<Map<_, _>>()}));
             }
             Ok(Cmd::Off) => {
                 on = false;
                 apps = Apps { items: HashMap::new(), by: HashMap::new() };
                 continue;
             }
-            Ok(Cmd::Icons(ids)) => {
-                let mut map = Map::new();
-                for id in ids {
+            // списка ещё нет, и ответ был бы «значка нет»: такая просьба осталась от уже закрытой панели
+            Ok(Cmd::Icons(..)) if !on => {}
+            Ok(Cmd::Icons(ids, sides)) => {
+                let one = |id: String| {
                     let item = apps.items.get(&id).map(|a| a.1.clone()).or_else(|| unsafe { SHCreateItemFromParsingName(&HSTRING::from(&id), None).ok() });
-                    if let Some(url) = item.and_then(|i| start::icon(&i, 96)) {
-                        map.insert(id, json!(url));
-                    }
-                }
-                say(json!({"t": "icons", "map": map}));
+                    (id, item.map(|i| start::pixels(&i, &sides)).unwrap_or_default())
+                };
+                bar::pics(ids.into_iter().map(one).collect());
             }
             Ok(Cmd::Show(h)) => {
                 if let Some(h) = valid(h) {
@@ -259,11 +295,14 @@ pub fn watch(p: EventLoopProxy<Msg>, commands: Receiver<Cmd>) {
                 }
             }
             Ok(Cmd::Min(h)) => {
-                if let Some(h) = valid(h) {
-                    unsafe {
-                        let _ = ShowWindowAsync(h, SW_MINIMIZE);
+                match valid(h) {
+                    // его и так не видно: человек хочет увидеть окно, а не спрятать
+                    Some(h) if unsafe { IsIconic(h) }.as_bool() || strayed(h).is_some() => show(h),
+                    Some(h) => {
+                        let _ = unsafe { ShowWindowAsync(h, SW_MINIMIZE) };
+                        sleep(Duration::from_millis(60));
                     }
-                    sleep(Duration::from_millis(60));
+                    None => {}
                 }
             }
             Ok(Cmd::Close(h)) => {
@@ -289,15 +328,11 @@ pub fn watch(p: EventLoopProxy<Msg>, commands: Receiver<Cmd>) {
         // новая программа могла быть только что установлена
         let fresh = list.iter().any(|w| !known.contains_key(&(w.0 .0 as isize)) && Some(owner(w.0, &apps).0).is_some_and(|k| !k.starts_with('#') && !apps.items.contains_key(&k)));
         if fresh && loaded.elapsed() > Duration::from_secs(300) {
-            let _ = p.send_event(Msg::DockReady);
+            again = true;
             continue;
         }
-        let now = front().0 as isize;
-        if list.iter().any(|w| w.0 .0 as isize == now) {
-            before = now;
-        } else if unsafe { GetShellWindow() }.0 as isize == now {
-            before = 0;
-        }
+        let seen = |h: isize| list.iter().any(|w| w.0 .0 as isize == h && !unsafe { IsIconic(w.0) }.as_bool());
+        before = ahead(front().0 as isize, unsafe { GetShellWindow() }.0 as isize, before, seen);
         let run: Vec<_> = list
             .iter()
             .map(|(h, title)| {
@@ -308,11 +343,23 @@ pub fn watch(p: EventLoopProxy<Msg>, commands: Receiver<Cmd>) {
         if SHOWN.load(Ordering::Relaxed) || alive.at.is_none() {
             alive.look(&apps);
         }
-        let v = json!({"t": "run", "list": run, "front": before as i64, "lang": lang(), "alive": alive.ids});
+        // программы у часов: без стрелки они живут прямо в доке
+        let icons = tray::OWNERS.lock().unwrap().clone();
+        beside.retain(|h, _| icons.iter().any(|i| i.1 == *h));
+        let icons: Vec<_> = icons
+            .into_iter()
+            .filter_map(|(id, h)| {
+                let (key, name) = beside.entry(h).or_insert_with(|| {
+                    // значки самой Windows: сеть и звук у нас есть, остальное не программы
+                    let own = start::window_exe(HWND(h as _)).is_none_or(|e| e.to_lowercase().ends_with("\\explorer.exe"));
+                    if own { Default::default() } else { owner(HWND(h as _), &apps) }
+                });
+                (!key.is_empty() && !key.starts_with('#')).then(|| json!({"id": id, "key": key, "name": name}))
+            })
+            .collect();
+        let v = json!({"t": "run", "list": run, "front": before as i64, "lang": lang(), "alive": alive.ids, "tray": icons});
         if v != last {
-            if !say(v.clone()) {
-                return;
-            }
+            bar::tell(v.clone());
             last = v;
         }
     }
@@ -334,3 +381,30 @@ pub fn release(h: isize) {
     let mut d = APPBARDATA { cbSize: size_of::<APPBARDATA>() as u32, hWnd: HWND(h as _), ..Default::default() };
     unsafe { SHAppBarMessage(ABM_REMOVE, &mut d) };
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn who_is_ahead() {
+        let seen = |h| [5, 6].contains(&h);
+        assert_eq!(ahead(5, 1, 6, seen), 5);
+        assert_eq!(ahead(1, 1, 6, seen), 0); // рабочий стол
+        assert_eq!(ahead(9, 1, 6, seen), 6); // щёлкнули по самой панели
+        assert_eq!(ahead(0, 1, 7, seen), -1); // 7 свернули или закрыли, нового активного нет
+        assert_eq!(ahead(7, 1, 7, seen), -1); // свёрнутое всё ещё числится активным
+        assert_eq!(ahead(0, 1, -1, seen), -1);
+        assert_eq!(ahead(0, 1, 0, seen), 0);
+    }
+
+    #[test]
+    fn strays() {
+        let (s, r) = (RECT { left: 0, top: 0, right: 1920, bottom: 1080 }, |left, top, right, bottom| RECT { left, top, right, bottom });
+        assert!(enough(r(100, 100, 900, 700), s) && enough(r(-8, -8, 1928, 1088), s) && enough(r(1800, 500, 2600, 900), s));
+        assert!(!enough(r(-32000, -32000, -31840, -31972), s) && !enough(r(1920, 0, 3840, 1040), s) && !enough(r(1890, 500, 2600, 900), s));
+        assert!(!enough(r(200, -300, 900, 500), s)); // не за что взять: заголовок выше экрана
+    }
+}
+
+

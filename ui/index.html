@@ -486,6 +486,7 @@ nav .nest{display:block;width:24px;height:24px;margin:0 auto}
         <div class="row set">Прятать панель<button class="sw" role="switch" id="d-hide" aria-label="Прятать панель"></button></div>
         <div class="row set">Размер<div class="row seg" id="d-size" role="radiogroup" aria-label="Размер панели"><i></i><button role="radio">Малый</button><button role="radio">Средний</button><button role="radio">Большой</button></div></div>
         <div class="row set">Увеличение<div class="row seg" id="d-grow" role="radiogroup" aria-label="Увеличение значков под курсором"><i></i><button role="radio">Нет</button><button role="radio">Немного</button><button role="radio">Сильное</button></div></div>
+        <div class="row set">Программы в фоне<div class="row seg" id="d-tray" role="radiogroup" aria-label="Где показывать программы, работающие в фоне"><i></i><button role="radio">Стрелка</button><button role="radio">В доке</button></div></div>
         <div class="dim" id="d-hint" style="font-size:12px;margin-top:6px"></div>
       </section>
 
@@ -705,7 +706,7 @@ function render(){
   const at = tabs.indexOf(S.tab);
   $$('.page').forEach((p, n) => { p.style.setProperty('--from', n < at ? '-14px' : '14px'); p.classList.toggle('on', n === at) });
   const rows = Math.min(2, Math.ceil(S.files.length / 4));
-  const pageH = { start:232, shelf: rows ? rows * 86 + 50 : 104, home: S.bright == null ? 128 : 164, music:154, timer:120, notes: S.list.length ? Math.min(3, S.list.length) * 46 + 6 : 104, settings:241, look:192, pet:195, wall:214, dock:126, rings: 32 + 51 * Math.ceil(Object.keys(vals).length / 3) }[S.tab];
+  const pageH = { start:232, shelf: rows ? rows * 86 + 50 : 104, home: S.bright == null ? 128 : 164, music:154, timer:120, notes: S.list.length ? Math.min(3, S.list.length) * 46 + 6 : 104, settings:241, look:192, pet:195, wall:214, dock:159, rings: 32 + 51 * Math.ceil(Object.keys(vals).length / 3) }[S.tab];
   const pw = S.pet ? 1 : 0;                              // место для питомца
   const sizes = {
     idle: timing ? [176 + 18 * pw,34,17] : music ? [152 + 18 * pw,34,17] : [124 + 16 * pw,34,17], track: [364,56,28], peek: timing ? [288 + 32 * pw,40,20] : [268 + 32 * pw,40,20],
@@ -1030,7 +1031,7 @@ function launch(b){
 }
 function pinApp(b){
   const id = b._a.id, ids = pinned(), on = !ids.includes(id);
-  A.pins = on ? [...ids, id] : ids.filter(p => p !== id); store.set('pins', A.pins);
+  setPins(on ? [...ids, id] : ids.filter(p => p !== id));
   if (find.value.trim()){ b.classList.toggle('pin', on); b.querySelector('.pinb').title = on ? 'Убрать из закреплённых' : 'Закрепить здесь и в нижней панели'; return }
   // видно, куда программа переехала: соседи расступаются, она летит на своё место
   const at = () => new Map([...grid.querySelectorAll('.app')].map(b => [b._a.id, b.getBoundingClientRect()])), was = at(), k = grid.getBoundingClientRect().width / grid.offsetWidth || 1;
@@ -1087,12 +1088,13 @@ addEventListener('pointermove', e => {
 });
 addEventListener('pointerup', () => {
   if (!A.grab) return; A.grab.b.classList.remove('held'); A.grab = null;
-  if (A.moved){ const here = [...grid.querySelectorAll('.app.pin')].map(b => b._a.id); A.pins = [...here, ...pinned().filter(p => !here.includes(p))]; store.set('pins', A.pins) }
+  if (A.moved){ const here = [...grid.querySelectorAll('.app.pin')].map(b => b._a.id); setPins([...here, ...pinned().filter(p => !here.includes(p))]) }
 });
 function startEvent(m){
   if (m.t === 'hotkey'){ if (A.held) closeStart(); else openTab('start') }
   if (m.t === 'wins'){ A.wins = m.list; if (A.held) drawWins() }
   if (m.t === 'nodock') setBar('win');
+  if (m.t === 'pins'){ A.pins = m.list; store.set('pins', A.pins); if (A.held && !find.value) drawApps() }     // закрепили в нижней панели
   if (m.t === 'apps'){ A.all = m.list.sort((a, b) => a.name.localeCompare(b.name)); sharePins(); if (A.held){ const n = A.sel; drawApps(); if (n > 0) pick(n) } }
   if (m.t === 'icons'){ m.list.forEach(i => A.icons[i.id] = i.url); if (A.held) grid.querySelectorAll('.app').forEach(b => { if (b.firstChild.className === 'stub' && A.icons[b._a.id]) appIcon(b, b._a.id, b._a.name) }) }
 }
@@ -1577,10 +1579,13 @@ const dockLook = { hide:true, size:1, grow:2, ...store.get('dock', {}) };
 function lookDock(){
   $('#d-hide').ariaChecked = dockLook.hide;
   for (const k of ['size', 'grow']){ $('#d-' + k).style.setProperty('--at', dockLook[k]); $$(`#d-${k} button`).forEach((b, n) => b.ariaChecked = n === dockLook[k]) }
-  $('#d-hint').textContent = dockLook.hide ? 'Подведите курсор к нижнему краю, и она выедет' : 'Под панель внизу экрана выделено место';
+  const beside = dockLook.tray === 'dock';
+  $('#d-tray').style.setProperty('--at', +beside); $$('#d-tray button').forEach((b, n) => b.ariaChecked = n === +beside);
+  $('#d-hint').textContent = beside ? 'Колечко под значком: открыта в фоне. Правая кнопка: её меню' : dockLook.hide ? 'Подведите курсор к нижнему краю, и она выедет' : 'Под панель внизу экрана выделено место';
 }
-$('#d-hide').onclick = () => { dockLook.hide = !dockLook.hide; store.set('dock', dockLook); lookDock() };
-for (const k of ['size', 'grow']) $('#d-' + k).onclick = e => { const n = [...$('#d-' + k).querySelectorAll('button')].indexOf(e.target.closest('button')); if (n >= 0 && n !== dockLook[k]){ dockLook[k] = n; store.set('dock', dockLook); lookDock() } };
+$('#d-tray').onclick = e => { const n = [...$('#d-tray').querySelectorAll('button')].indexOf(e.target.closest('button')), to = ['arrow', 'dock'][n]; if (to && to !== (dockLook.tray || 'arrow')){ dockLook.tray = to; store.set('dock', dockLook); keep(); lookDock() } };
+$('#d-hide').onclick = () => { dockLook.hide = !dockLook.hide; store.set('dock', dockLook); keep(); lookDock() };
+for (const k of ['size', 'grow']) $('#d-' + k).onclick = e => { const n = [...$('#d-' + k).querySelectorAll('button')].indexOf(e.target.closest('button')); if (n >= 0 && n !== dockLook[k]){ dockLook[k] = n; store.set('dock', dockLook); keep(); lookDock() } };
 for (const t of ['tasks', 'files']) $('#to-' + t).onclick = () => { native({ t }); S.open = false; render() };
 $('#to-dock').onclick = () => openTab('dock'); lookDock();
 function settings(){ $('#to-dock').hidden = S.bar !== 'dock'; $('#s-upd').ariaChecked = S.upd; $$('#s-bar button').forEach((b, n) => { b.ariaChecked = b.dataset.bar === S.bar; if (b.dataset.bar === S.bar) $('#s-bar').style.setProperty('--at', n) }); $('#s-track').ariaChecked = S.track; $('#s-pet').ariaChecked = S.pet; $('#s-auto').ariaChecked = S.auto; $('#s-notes').ariaChecked = S.notes; $('#s-sound').ariaChecked = S.sound }
@@ -1596,7 +1601,7 @@ function lookSkin(){
   for (const key of ['size', 'round', 'light', 'move']){ $('#l-' + key).style.setProperty('--at', skin[key]); radio('#l-' + key, skin[key]) }
 }
 function reskin(key, n){
-  if (skin[key] === n) return; skin[key] = n; store.set('look', skin); dress(); lookSkin(); paint();
+  if (skin[key] === n) return; skin[key] = n; store.set('look', skin); keep(); dress(); lookSkin(); paint();
   if (key === 'size') native({ t:'zoom', k: skins.size[n] });
   if (key === 'move' && !calm.matches){ spring.w.v += 500; spring.h.v += 160; [k, c] = [[230, 30], [260, 23], [300, 17]][n]; move() }     // показать, как теперь движется
 }
@@ -1624,11 +1629,12 @@ $('#walls').onclick = e => { const b = e.target.closest('button'); if (b && b.da
 dots('#w-tone', tones, n => rehang({ tone: n }));
 $('#w-calm').onclick = e => { const n = [...$('#w-calm').querySelectorAll('button')].indexOf(e.target.closest('button')); if (n >= 0) rehang({ calm: !n }) };
 lookSkin(); lookWall();
-// у нижней панели те же закреплённые программы, что и в «Пуске»
-function sharePins(){ if (S.bar === 'dock' && !A.pins && A.all.length){ A.pins = pinned(); store.set('pins', A.pins) } }
+// у нижней панели те же закреплённые программы, что и в «Пуске», и те же цвета. Память страницы ей не видна, поэтому рассказываем
+function keep(){ native({ t:'keep', pins: A.pins, look: skin, dock: dockLook }) }
+function setPins(list){ A.pins = list; store.set('pins', list); keep() }
+function sharePins(){ if (S.bar === 'dock' && !A.pins && A.all.length) setPins(pinned()) }
 function setBar(v){ S.bar = v; store.set('bar', v); sharePins(); native({ t:'taskbar', mode: v }); settings() }
 $('#s-bar').onclick = e => { const v = e.target.closest('button')?.dataset.bar; if (v && v !== S.bar) setBar(v) };
-addEventListener('storage', e => { if (e.key === 'pins'){ A.pins = store.get('pins', null); if (A.held && !find.value) drawApps() } });
 $('#s-sound').onclick = () => { S.sound = !S.sound; store.set('sound', S.sound); settings() };
 $('#quit').onclick = () => native({ t:'quit' });
 
@@ -1702,7 +1708,7 @@ if (S.shift || S.screen) native({ t:'move', x: S.shift, screen: S.screen });
 // первое наведение не должно ждать, пока браузер впервые нарисует раскрытые виды
 setTimeout(() => { if (scene.startsWith('idle')){ const v = [$('#v-peek'), $('#v-open')]; v.forEach(e => e.classList.add('warm')); setTimeout(() => v.forEach(e => e.classList.remove('warm')), 300) } }, 1500);
 native({ t:'update', do:'auto', on: S.upd });
-native({ t:'taskbar', mode: S.bar });   // «win» вернёт панель Windows, если прошлый запуск оборвался
+keep(); native({ t:'taskbar', mode: S.bar });   // «win» вернёт панель Windows, если прошлый запуск оборвался
 </script>
 </body>
 </html>

@@ -1,12 +1,11 @@
 //! Быстрые настройки в нижней панели: Wi-Fi, Bluetooth и куда идёт звук.
 //! Поток появляется при первом открытии. Список сетей спрашиваем только по просьбе человека:
 //! для него Windows требует доступ к местоположению.
-use crate::{audio, Msg};
+use crate::{audio, bar};
 use serde_json::{json, Value};
 use std::sync::mpsc::{channel, Sender};
 use std::sync::OnceLock;
 use std::time::Duration;
-use tao::event_loop::EventLoopProxy;
 use windows::core::{Result, GUID, PCWSTR};
 use windows::Devices::Radios::{Radio, RadioKind, RadioState};
 use windows::Networking::Connectivity::NetworkInformation;
@@ -22,14 +21,13 @@ pub enum Cmd {
     Output(String),
 }
 
-pub fn send(p: &EventLoopProxy<Msg>, c: Cmd) {
+pub fn send(c: Cmd) {
     static TO: OnceLock<Sender<Cmd>> = OnceLock::new();
     let to = TO.get_or_init(|| {
         let (to, from) = channel();
-        let p = p.clone();
         std::thread::spawn(move || {
             for c in from {
-                let v = match c {
+                bar::tell(match c {
                     Cmd::State => state(),
                     Cmd::Radio { wifi, on } => {
                         let _ = radio(wifi, on);
@@ -46,10 +44,7 @@ pub fn send(p: &EventLoopProxy<Msg>, c: Cmd) {
                         std::thread::sleep(Duration::from_millis(300)); // Windows переключается не сразу
                         state()
                     }
-                };
-                if p.send_event(Msg::ToDock(v)).is_err() {
-                    return;
-                }
+                });
             }
         });
         to

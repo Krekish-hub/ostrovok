@@ -169,6 +169,8 @@ pub struct Paint {
     words: HashMap<(String, S, i32, i32, u32), Words>,
     shapes: HashMap<&'static str, ID2D1PathGeometry1>,
     folders: HashMap<u32, ID2D1Bitmap1>,
+    /// Готовые тени: скругление, размытие и стороны в пикселях (0: сторона любая, середина растягивается).
+    casts: HashMap<[u32; 4], ID2D1Bitmap1>,
     moved: Vec<Matrix3x2>,
     /// Холст для картинок, которые рисуются отдельно от кадра.
     aside: Option<ID2D1DeviceContext>,
@@ -242,7 +244,7 @@ impl Paint {
             let mut me = Paint {
                 scale, alpha: 1.0, frame: 0, pace: 1, free: Default::default(), size, d2, dc, swap, ready, _hold: (screen, target, visual), brush, round, write, fluent,
                 family: if fluent { "Segoe UI Variable Text" } else { "Segoe UI" }.into(),
-                formats: HashMap::new(), words: HashMap::new(), shapes: HashMap::new(), folders: HashMap::new(), moved: Vec::new(), aside: None,
+                formats: HashMap::new(), words: HashMap::new(), shapes: HashMap::new(), folders: HashMap::new(), casts: HashMap::new(), moved: Vec::new(), aside: None,
             };
             me.attach()?;
             Ok(me)
@@ -348,6 +350,70 @@ impl Paint {
         }
     }
 
+    /// Чёрная тень с настоящим размытием, как box-shadow: `a` уже сдвинут и сжат, `soft` это сигма, `k` непрозрачность.
+    /// Размывается один раз, дальше берётся готовой: углы как есть, середина растягивается.
+    pub fn cast(&mut self, a: R, round: f32, soft: f32, k: f32) {
+        let px = |v: f32| (v * self.scale).round().max(0.0) as u32;
+        let (far, corner) = (px(soft * 3.0), px(round + soft * 3.0));
+        // короткая сторона целиком, без растягивания
+        let side = |v: f32| if px(v) < corner * 2 + 2 { px(v).max(1) } else { 0 };
+        let key = [px(round), px(soft), side(a.w), side(a.h)];
+        if self.casts.len() > 24 {
+            self.casts.clear();
+        }
+        if !self.casts.contains_key(&key) {
+            let Ok(b) = self.blur(key, far, corner) else { return };
+            self.casts.insert(key, b);
+        }
+        let Some(b) = self.casts.get(&key) else { return };
+        let s = self.scale;
+        let cuts = |from: f32, long: f32, own: u32| -> Vec<(f32, f32, f32, f32)> {
+            let (far, q) = (far as f32, (far + corner) as f32);
+            if own > 0 {
+                return vec![(from - far / s, from + long + far / s, 0.0, own as f32 + far * 2.0)];
+            }
+            let (lo, hi) = (from - far / s, from + long + far / s);
+            vec![(lo, lo + q / s, 0.0, q), (lo + q / s, hi - q / s, q, q + 2.0), (hi - q / s, hi, q + 2.0, q * 2.0 + 2.0)]
+        };
+        unsafe {
+            // части стыкуются по целым пикселям, без швов
+            self.dc.SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
+            for (t, d, st, sd) in cuts(a.y, a.h, key[3]) {
+                for (l, rt, sl, sr) in cuts(a.x, a.w, key[2]) {
+                    self.dc.DrawBitmap(b, Some(&D2D_RECT_F { left: l, top: t, right: rt, bottom: d }), k * self.alpha, D2D1_INTERPOLATION_MODE_LINEAR, Some(&D2D_RECT_F { left: sl, top: st, right: sr, bottom: sd }), None);
+                }
+            }
+            self.dc.SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+        }
+    }
+
+    fn blur(&self, [round, soft, w, h]: [u32; 4], far: u32, corner: u32) -> Result<ID2D1Bitmap1> {
+        let long = |v: u32| if v > 0 { v } else { corner * 2 + 2 };
+        let (w, h) = (long(w), long(h));
+        unsafe {
+            let dev = self.dc.GetDevice()?.CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)?;
+            let how = D2D1_BITMAP_PROPERTIES1 { pixelFormat: BGRA, dpiX: 96.0, dpiY: 96.0, bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET, ..Default::default() };
+            let size = D2D_SIZE_U { width: w + far * 2, height: h + far * 2 };
+            let (sharp, done) = (dev.CreateBitmap(size, None, 0, &how)?, dev.CreateBitmap(size, None, 0, &how)?);
+            let a = r(far as f32, far as f32, w as f32, h as f32);
+            dev.SetTarget(&sharp);
+            dev.BeginDraw();
+            dev.Clear(Some(&color(0, 1.0)));
+            dev.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: a.d2d(), radiusX: round as f32, radiusY: round as f32 }, &dev.CreateSolidColorBrush(&color(0xff, 1.0), None)?);
+            dev.EndDraw(None, None)?;
+            let effect = dev.CreateEffect(&CLSID_D2D1GaussianBlur)?;
+            effect.SetInput(0, &sharp, true);
+            effect.SetValue(D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION.0 as u32, D2D1_PROPERTY_TYPE_FLOAT, &(soft as f32).to_le_bytes())?;
+            dev.SetTarget(&done);
+            dev.BeginDraw();
+            dev.Clear(Some(&color(0, 1.0)));
+            dev.DrawImage(&effect.GetOutput()?, None, None, D2D1_INTERPOLATION_MODE_LINEAR, D2D1_COMPOSITE_MODE_SOURCE_OVER);
+            dev.EndDraw(None, None)?;
+            dev.SetTarget(None);
+            Ok(done)
+        }
+    }
+
     /// Переход цвета сверху вниз.
     pub fn fade(&self, a: R, from: C, to: C, tall: f32) -> Result<()> {
         unsafe {
@@ -356,6 +422,31 @@ impl Paint {
             let b = self.dc.CreateLinearGradientBrush(&D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES { startPoint: Vector2 { X: 0.0, Y: a.y }, endPoint: Vector2 { X: 0.0, Y: a.y + tall } }, None, &stops)?;
             self.dc.FillRectangle(&a.d2d(), &b);
             Ok(())
+        }
+    }
+
+    /// То же для прямоугольника с круглыми углами.
+    pub fn rise(&self, a: R, round: f32, from: C, to: C) {
+        unsafe {
+            let stops = [D2D1_GRADIENT_STOP { position: 0.0, color: color(from, self.alpha) }, D2D1_GRADIENT_STOP { position: 1.0, color: color(to, self.alpha) }];
+            let Ok(stops) = ID2D1RenderTarget::CreateGradientStopCollection(&self.dc, &stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP) else { return };
+            let Ok(b) = self.dc.CreateLinearGradientBrush(&D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES { startPoint: Vector2 { X: 0.0, Y: a.y }, endPoint: Vector2 { X: 0.0, Y: a.bottom() } }, None, &stops) else { return };
+            self.dc.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: a.d2d(), radiusX: round, radiusY: round }, &b);
+        }
+    }
+
+    /// Стирает нарисованное внутри прямоугольника с круглыми углами.
+    pub fn hole(&self, a: R, round: f32) {
+        self.replace(a, round, 0, 1.0);
+    }
+
+    /// Кладёт цвет вместо того, что было, а не поверх: с `k` меньше единицы сквозь него видно, что под окном.
+    pub fn replace(&self, a: R, round: f32, c: C, k: f32) {
+        unsafe {
+            self.brush.SetColor(&color(c, k));
+            self.dc.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_COPY);
+            self.dc.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: a.d2d(), radiusX: round, radiusY: round }, &self.brush);
+            self.dc.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
         }
     }
 
@@ -528,6 +619,23 @@ impl Paint {
         unsafe { self.dc.CreateBitmap(D2D_SIZE_U { width: w, height: h }, Some(px.as_ptr() as _), w * 4, &how) }
     }
 
+    /// Ближайшая целая точка экрана.
+    pub fn snap(&self, v: f32) -> f32 {
+        (v * self.scale).round() / self.scale
+    }
+
+    /// Картинка посередине прямоугольника, точка в точку, какого бы размера он ни был.
+    pub fn crisp(&self, b: &ID2D1Bitmap1, a: R) {
+        let m = self.moved.last().copied().unwrap_or(Matrix3x2::identity());
+        let (x, y) = a.mid();
+        let own = unsafe { b.GetPixelSize() };
+        let (w, h) = (own.width as f32 / self.scale, own.height as f32 / self.scale);
+        let (x, y) = (self.snap(x - w / 2.0 + m.M31) - m.M31, self.snap(y - h / 2.0 + m.M32) - m.M32);
+        // с увеличением точек всё равно не сохранить
+        let plain = m.M11 == 1.0 && m.M22 == 1.0;
+        unsafe { self.dc.DrawBitmap(b, Some(&r(x, y, w, h).d2d()), self.alpha, if plain { D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR } else { D2D1_INTERPOLATION_MODE_LINEAR }, None, None) };
+    }
+
     pub fn image(&self, b: &ID2D1Bitmap1, a: R, round: f32, opacity: f32) {
         let k = opacity * self.alpha;
         if k <= 0.0 {
@@ -648,7 +756,10 @@ impl Paint {
     }
 
     pub fn layout(&self, l: &IDWriteTextLayout, x: f32, y: f32, c: C) {
-        unsafe { self.dc.DrawTextLayout(Vector2 { X: x, Y: y }, l, self.ink(c), D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT) };
+        // увеличенный текст растёт плавно, а не ступеньками по целым точкам
+        let zoomed = self.moved.last().is_some_and(|m| m.M11 != 1.0 || m.M22 != 1.0);
+        let how = if zoomed { D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT | D2D1_DRAW_TEXT_OPTIONS_NO_SNAP } else { D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT };
+        unsafe { self.dc.DrawTextLayout(Vector2 { X: x, Y: y }, l, self.ink(c), how) };
     }
 
     /// Ширина и высота надписи.

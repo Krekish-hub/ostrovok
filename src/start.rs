@@ -1,5 +1,5 @@
 //! «Пуск» в островке: программы из списка Windows, открытые окна, питание и вызов по Alt + Пробел.
-use crate::{sys, tasks, Msg};
+use crate::{bar, bar::Pic, sys, tasks, Msg};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
@@ -47,7 +47,35 @@ fn take(name: Result<PWSTR>) -> Option<String> {
 }
 
 /// Значок как картинка BMP с прозрачностью: её понимает интерфейс, а отдельный кодировщик не нужен.
-pub fn icon(item: &IShellItem, side: i32) -> Option<String> {
+fn icon(item: &IShellItem, side: i32) -> Option<String> {
+    picture(&points(item, side)?, side)
+}
+
+/// Значок для окон, которые рисуем сами, сразу в нескольких размерах: цвет уже умножен на прозрачность.
+/// Берём самый крупный и ужимаем сами: так он чётче, чем уменьшенный Windows.
+pub fn pixels(item: &IShellItem, sides: &[u32]) -> Vec<Pic> {
+    let big = points(item, 256).filter(|px| !framed(px, 256)).map(|px| (px, 256));
+    let Some((mut px, side)) = big.or_else(|| points(item, 48).map(|px| (px, 48))) else { return Vec::new() };
+    multiply(&mut px);
+    sides.iter().map(|to| bar::shrink(&px, side, *to)).collect()
+}
+
+/// У программы нет крупного значка: Windows кладёт маленький (до 48 точек) посередине пустой рамки.
+fn framed(px: &[u8], side: usize) -> bool {
+    let edge = 12; // сама рамка
+    let (mut l, mut t, mut r, mut b) = (side, side, 0, 0);
+    for y in edge..side - edge {
+        for x in edge..side - edge {
+            if px[(y * side + x) * 4 + 3] > 8 {
+                (l, t, r, b) = (l.min(x), t.min(y), r.max(x), b.max(y));
+            }
+        }
+    }
+    l <= r && r - l < 64 && b - t < 64
+}
+
+/// Точки BGRA с обычным цветом: значки Windows отдаёт именно так, не умножая цвет на прозрачность.
+fn points(item: &IShellItem, side: i32) -> Option<Vec<u8>> {
     unsafe {
         let bmp = item.cast::<IShellItemImageFactory>().ok()?.GetImage(SIZE { cx: side, cy: side }, SIIGBF_ICONONLY).ok()?;
         let mut info = BITMAPINFO::default();
@@ -57,24 +85,18 @@ pub fn icon(item: &IShellItem, side: i32) -> Option<String> {
         let lines = GetDIBits(dc, bmp, 0, side as u32, Some(px.as_mut_ptr() as _), &mut info, DIB_RGB_COLORS);
         ReleaseDC(None, dc);
         let _ = DeleteObject(bmp.into());
-        if lines != side {
-            return None;
+        if px.chunks_exact(4).all(|p| p[3] == 0) {
+            px.chunks_exact_mut(4).for_each(|p| p[3] = 255); // старые значки без прозрачности
         }
-        straight(&mut px);
-        picture(&px, side)
+        (lines == side).then_some(px)
     }
 }
 
-/// Windows отдаёт цвет, уже умноженный на прозрачность, а браузеру нужен обычный.
-fn straight(px: &mut [u8]) {
-    let blank = px.chunks_exact(4).all(|p| p[3] == 0); // старые значки без прозрачности
+/// Умножает цвет на прозрачность: такой нужен Direct2D.
+pub fn multiply(px: &mut [u8]) {
     for p in px.chunks_exact_mut(4) {
         let a = p[3] as u32;
-        if blank {
-            p[3] = 255;
-        } else if a > 0 {
-            (0..3).for_each(|i| p[i] = (p[i] as u32 * 255 / a).min(255) as u8);
-        }
+        (0..3).for_each(|i| p[i] = ((p[i] as u32 * a + 127) / 255) as u8);
     }
 }
 
@@ -92,7 +114,7 @@ fn bmp(px: &[u8], w: i32, h: i32) -> Vec<u8> {
 }
 
 /// Точки BGRA как картинка для интерфейса.
-pub fn picture(px: &[u8], side: i32) -> Option<String> {
+fn picture(px: &[u8], side: i32) -> Option<String> {
     let text = CryptographicBuffer::EncodeToBase64String(&CryptographicBuffer::CreateFromByteArray(&bmp(px, side, side)).ok()?).ok()?;
     Some(format!("data:image/bmp;base64,{text}"))
 }
@@ -512,3 +534,24 @@ pub fn probe() -> String {
     format!("{} apps, {pictures} icons, {} windows", all.len(), windows().len())
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn icons_of_any_side() {
+        let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        let item = by_path(&(std::env::var("SystemRoot").unwrap() + "\\explorer.exe")).unwrap();
+        // нижняя панель просит столько точек, сколько покажет, а не только 48 или 96
+        let sides = [35, 61, 96, 143, 256];
+        for (side, pic) in sides.into_iter().zip(pixels(&item, &sides)) {
+            let (px, w, h) = &*pic;
+            assert_eq!((*w, *h, px.len() as u32), (side, side, side * side * 4));
+            assert!(px.chunks_exact(4).any(|p| p[3] == 255));
+            assert!(px.chunks_exact(4).all(|p| p[..3].iter().all(|c| *c <= p[3]))); // цвет умножен на прозрачность
+        }
+        let square = |from: usize, to: usize| (0..256 * 256).flat_map(|i| [255, 255, 255, if (from..to).contains(&(i % 256)) && (from..to).contains(&(i / 256)) || i < 256 { 255 } else { 0 }]).collect::<Vec<u8>>();
+        assert!(framed(&square(104, 152), 256) && !framed(&square(20, 236), 256) && !framed(&square(0, 0), 256));
+    }
+}
