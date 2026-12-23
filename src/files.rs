@@ -48,7 +48,7 @@ impl Drop for Working {
 }
 
 /// Мы сами что-то изменили: перечитать папку сразу.
-static POKE: AtomicBool = AtomicBool::new(false);
+pub static POKE: AtomicBool = AtomicBool::new(false);
 static WINDOW: AtomicIsize = AtomicIsize::new(0);
 
 const DIR: u32 = 1;

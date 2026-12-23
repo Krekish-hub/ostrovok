@@ -492,6 +492,14 @@ fn carry(h: HWND, paths: Vec<String>) {
         let _ = ReleaseCapture();
         let _ = SHDoDragDrop(Some(h), &data, None, DROPEFFECT_COPY | DROPEFFECT_LINK | DROPEFFECT_MOVE);
     }
+    // унесённый файл должен пропасть сразу. Переносит его чужая программа, иногда уже после броска,
+    // а Проводник о переносе честно не говорит (отвечает «ничего»), поэтому перечитываем всегда
+    std::thread::spawn(|| {
+        for ms in [0, 350, 700] {
+            std::thread::sleep(Duration::from_millis(ms));
+            files::POKE.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    });
     modal(h, false);
     OWN.lock().unwrap().clear();
     with(|v| {

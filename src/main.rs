@@ -747,7 +747,13 @@ fn main() {
                 }
                 "volume" => sys::set_volume(v["v"].as_f64().unwrap_or(0.0) as f32 / 100.0),
                 "bright" => {
-                    let _ = brightness.send(v["v"].as_u64().unwrap_or(50).min(100) as u32);
+                    let k = v["v"].as_u64().unwrap_or(50).min(100);
+                    let _ = brightness.send(k as u32);
+                    // монитор о нашей же команде не сообщает: без этого ползунок возвращался на прежнее место
+                    levels[1] = json!({"t": "bright", "v": k, "quiet": true});
+                    if v["dock"] == true {
+                        to_ui(levels[1].clone());
+                    }
                 }
                 "media" => {
                     let _ = player.send(match v["do"].as_str().unwrap_or("") {

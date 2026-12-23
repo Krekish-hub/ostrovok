@@ -456,10 +456,10 @@ for (const kind of ['vol', 'bright']){
   const drag = e => {
     const r = bar.getBoundingClientRect(), v = Math.round(Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)) * 100);
     Q[kind].v = v; if (kind === 'vol') Q.vol.mute = false; level(kind);
-    if (Date.now() - sent > 40){ sent = Date.now(); native({ t: kind === 'vol' ? 'volume' : 'bright', v }) }
+    if (Date.now() - sent > 40){ sent = Date.now(); native({ t: kind === 'vol' ? 'volume' : 'bright', v, dock:true }) }
   };
   // Q.busy держится и после отпускания: ответ Windows запаздывает. А мышь слушаем, только пока кнопка нажата
-  const drop = () => { if (!held) return; held = false; const v = Q[kind].v; native({ t: kind === 'vol' ? 'volume' : 'bright', v }); clearTimeout(Q.calm); Q.calm = setTimeout(() => Q.busy = null, 400) };
+  const drop = () => { if (!held) return; held = false; const v = Q[kind].v; native({ t: kind === 'vol' ? 'volume' : 'bright', v, dock:true }); clearTimeout(Q.calm); Q.calm = setTimeout(() => Q.busy = null, 400) };
   bar.onpointerdown = e => { if (e.button) return; bar.setPointerCapture(e.pointerId); clearTimeout(Q.calm); held = true; Q.busy = kind; drag(e) };
   bar.onpointermove = e => { if (held) e.buttons & 1 ? drag(e) : drop() };
   bar.onpointerup = bar.onpointercancel = bar.onlostpointercapture = drop;

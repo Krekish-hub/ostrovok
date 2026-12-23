@@ -323,8 +323,9 @@ static ON: AtomicBool = AtomicBool::new(false);
 static REAL: Mutex<Option<Instant>> = Mutex::new(None);
 const CAUGHT: u32 = WM_APP + 1;
 
-/// Окна Проводника, которые мы уже видели. Прячем только новое: к прежнему человек просто вернулся.
-static KNOWN: Mutex<Vec<isize>> = Mutex::new(Vec::new());
+/// Окна Проводника, которые мы уже видели, и когда. Прячем только новое: к прежнему человек просто вернулся.
+/// Windows держит ещё одно окно скрытым про запас: пока его не показали, оно не считается.
+static KNOWN: Mutex<Vec<(isize, Instant)>> = Mutex::new(Vec::new());
 
 unsafe extern "system" fn appeared(_: HWINEVENTHOOK, _: u32, h: HWND, object: i32, _: i32, _: u32, _: u32) {
     if object == OBJID_WINDOW.0 {
@@ -340,11 +341,12 @@ unsafe fn spotted(h: HWND) {
         return;
     }
     let mut known = KNOWN.lock().unwrap();
-    known.retain(|w| IsWindow(Some(HWND(*w as _))).as_bool());
-    if known.contains(&(h.0 as isize)) {
+    // скрытое помним недолго: это мы сами его только что спрятали, а закрытое Windows может показать снова
+    known.retain(|(w, at)| IsWindowVisible(HWND(*w as _)).as_bool() || at.elapsed() < Duration::from_secs(4) && IsWindow(Some(HWND(*w as _))).as_bool());
+    if known.iter().any(|k| k.0 == h.0 as isize) {
         return;
     }
-    known.push(h.0 as isize);
+    known.push((h.0 as isize, Instant::now()));
     let asked = REAL.lock().unwrap().is_some_and(|t| t.elapsed() < Duration::from_secs(8));
     // рядом уже есть окно Проводника: человек работает в нём, не мешаем
     if ON.load(Ordering::Relaxed) && !asked && !others(h) {
@@ -363,7 +365,9 @@ pub fn eye() {
             }
             let mut old = HWND::default();
             while let Ok(next) = FindWindowExW(None, Some(old), w!("CabinetWClass"), None) {
-                KNOWN.lock().unwrap().push(next.0 as isize);
+                if IsWindowVisible(next).as_bool() {
+                    KNOWN.lock().unwrap().push((next.0 as isize, Instant::now()));
+                }
                 old = next;
             }
             // окно выходит вперёд: событие редкое, и приходит оно из любого процесса Проводника, а их бывает несколько
