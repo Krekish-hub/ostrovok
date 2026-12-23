@@ -366,7 +366,7 @@ fn instead() {
         // в нашем диспетчере нажали «Диспетчер Windows»: нужен именно он
         if let Ok(real) = OpenEventW(SYNCHRONIZATION_SYNCHRONIZE, false, REAL) {
             if WaitForSingleObject(real, 0) == WAIT_OBJECT_0 {
-                return original(&[]);
+                return original(&keys());
             }
         }
         // зависшее окно не отвечает: тогда дальше, к островку и к настоящему
@@ -384,14 +384,19 @@ fn instead() {
             (WaitForSingleObject(answer, 3000) == WAIT_OBJECT_0).then_some(())
         };
         if ask().is_none() {
-            // дальше первого слова идут ключи, с которыми его вызвали
-            original(&std::env::args().skip(3).collect::<Vec<_>>());
+            original(&keys());
         }
     }
 }
 
+/// Ключи, с которыми вызвали диспетчер Windows: первым после `--taskmgr` стоит путь к нему самому.
+fn keys() -> Vec<String> {
+    std::env::args().skip(3).collect()
+}
+
 /// Настоящий диспетчер. Замена не действует на процесс, который запустили под отладкой, поэтому
-/// запускаем его так и сразу отпускаем. Папку спрашиваем у системы: переменную среды мог подменить кто угодно.
+/// запускаем его так и сразу отпускаем. Увидев, что прав администратора нет, он запускает себя заново уже с ними,
+/// и помощник вызывается второй раз. Папку спрашиваем у системы: переменную среды мог подменить кто угодно.
 fn original(keys: &[String]) {
     let mut dir = [0u16; 260];
     let n = unsafe { GetSystemDirectoryW(Some(&mut dir)) } as usize;
@@ -415,11 +420,11 @@ pub fn real() {
     let _ = std::process::Command::new(exe).arg("--real").spawn();
 }
 
-/// `--real`: если стоит замена, помощник увидит отметку и пропустит настоящий. Отметка живёт вместе с этим
-/// процессом, поэтому не пригодилась или мы пропали: следующий вызов снова наш.
+/// `--real`: если стоит замена, помощник увидит отметку и пропустит настоящий, причём дважды (см. `original`),
+/// поэтому сама она не гаснет. Живёт она вместе с этим процессом: через 5 секунд вызов снова наш.
 fn pass() {
     unsafe {
-        let mark = CreateEventW(None, false, false, REAL).ok().filter(|_| replaced());
+        let mark = CreateEventW(None, true, false, REAL).ok().filter(|_| replaced());
         if let Some(m) = mark {
             let _ = SetEvent(m);
         }
