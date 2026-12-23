@@ -403,10 +403,16 @@ nav .nest{display:block;width:24px;height:24px;margin:0 auto}
         <div class="row set">Показывать уведомления<button class="sw" role="switch" id="s-notes" aria-label="Показывать уведомления"></button></div>
         <div class="row set">Показывать новый трек<button class="sw" role="switch" id="s-track" aria-label="Показывать новый трек"></button></div>
         <div class="row set">Питомец Облачко<button class="sw" role="switch" id="s-pet" aria-label="Питомец Облачко"></button></div>
-        <div class="row set">Панель внизу<div class="row seg" id="s-bar" role="radiogroup" aria-label="Панель внизу"><i></i><button role="radio" data-bar="win">Windows</button><button role="radio" data-bar="none">Нет</button><button role="radio" data-bar="dock">Док</button></div></div>
+        <div class="row set"><span class="row" style="gap:7px">Панель внизу<button class="pill" id="to-dock" hidden style="height:20px;padding:0 9px;font-size:11px">Вид</button></span><div class="row seg" id="s-bar" role="radiogroup" aria-label="Панель внизу"><i></i><button role="radio" data-bar="win">Windows</button><button role="radio" data-bar="none">Нет</button><button role="radio" data-bar="dock">Док</button></div></div>
         <div class="row set">Звук таймера<button class="sw" role="switch" id="s-sound" aria-label="Звук таймера"></button></div>
         <div class="row set">Обновляться без вопросов<button class="sw" role="switch" id="s-upd" aria-label="Обновляться без вопросов"></button></div>
         <div class="row" style="gap:8px;margin-top:7px"><button class="pill" id="to-rings" style="flex:1;padding:0">Кружки</button><button class="pill" id="s-update" style="flex:1.5;padding:0">Обновления</button><button class="pill" id="quit" style="flex:1;padding:0" aria-label="Закрыть островок">Закрыть</button></div>
+      </section>
+
+      <section class="page" id="p-dock">
+        <div class="row set">Прятать панель<button class="sw" role="switch" id="d-hide" aria-label="Прятать панель"></button></div>
+        <div class="row set">Размер<div class="row seg" id="d-size" role="radiogroup" aria-label="Размер панели"><i></i><button role="radio">Малый</button><button role="radio">Средний</button><button role="radio">Большой</button></div></div>
+        <div class="dim" id="d-hint" style="font-size:12px;margin-top:6px"></div>
       </section>
 
       <section class="page" id="p-rings"><div class="dim" id="r-hint"></div><div id="picks"></div></section>
@@ -602,7 +608,7 @@ function fly(from, id){
 }
 function land(){ const a = flight; flight = null; document.body.classList.remove('flying'); a?.cancel() }
 
-const tabs = ['start','home','music','timer','shelf','notes','settings','rings'];
+const tabs = ['start','home','music','timer','shelf','notes','settings','dock','rings'];
 function render(){
   if (S.tab === 'music' && !S.media) S.tab = 'home';
   const timing = !!S.timer, music = S.live && !timing;
@@ -614,11 +620,11 @@ function render(){
   $$('[data-notimer]').forEach(e => e.hidden = timing || music && 'nomusic' in e.dataset);
   $$('[data-music]').forEach(e => e.hidden = !music);
   $('nav [data-tab=music]').hidden = !S.media;
-  $$('nav [data-tab]').forEach(b => b.classList.toggle('on', b.dataset.tab === (S.tab === 'rings' ? 'settings' : S.tab)));
+  $$('nav [data-tab]').forEach(b => b.classList.toggle('on', b.dataset.tab === (S.tab === 'rings' || S.tab === 'dock' ? 'settings' : S.tab)));
   const at = tabs.indexOf(S.tab);
   $$('.page').forEach((p, n) => { p.style.setProperty('--from', n < at ? '-14px' : '14px'); p.classList.toggle('on', n === at) });
   const rows = Math.min(2, Math.ceil(S.files.length / 4));
-  const pageH = { start:232, shelf: rows ? rows * 86 + 50 : 104, home: S.bright == null ? 128 : 164, music:154, timer:120, notes: S.list.length ? Math.min(3, S.list.length) * 46 + 6 : 104, settings:232, rings: 32 + 51 * Math.ceil(Object.keys(vals).length / 3) }[S.tab];
+  const pageH = { start:232, shelf: rows ? rows * 86 + 50 : 104, home: S.bright == null ? 128 : 164, music:154, timer:120, notes: S.list.length ? Math.min(3, S.list.length) * 46 + 6 : 104, settings:232, dock:92, rings: 32 + 51 * Math.ceil(Object.keys(vals).length / 3) }[S.tab];
   const pw = S.pet ? 1 : 0;                              // место для питомца
   const sizes = {
     idle: timing ? [176 + 18 * pw,34,17] : music ? [152 + 18 * pw,34,17] : [124 + 16 * pw,34,17], track: [364,56,28], peek: timing ? [288 + 32 * pw,40,20] : [268 + 32 * pw,40,20],
@@ -1332,7 +1338,15 @@ $('#s-update').onclick = () => { if (newer) return getUpdate(); updButton('Пр�
 /* ---------- настройки ---------- */
 $('#s-upd').onclick = () => { S.upd = !S.upd; store.set('upd', S.upd); native({ t:'update', do:'auto', on: S.upd }); settings(); if (!S.upd) offer() };
 $('#s-track').onclick = () => { S.track = !S.track; store.set('track', S.track); settings() };
-function settings(){ $('#s-upd').ariaChecked = S.upd; $$('#s-bar button').forEach((b, n) => { b.ariaChecked = b.dataset.bar === S.bar; if (b.dataset.bar === S.bar) $('#s-bar').style.setProperty('--at', n) }); $('#s-track').ariaChecked = S.track; $('#s-pet').ariaChecked = S.pet; $('#s-auto').ariaChecked = S.auto; $('#s-notes').ariaChecked = S.notes; $('#s-sound').ariaChecked = S.sound }
+const dockLook = { hide:true, size:1, ...store.get('dock', {}) };
+function lookDock(){
+  $('#d-hide').ariaChecked = dockLook.hide; $('#d-size').style.setProperty('--at', dockLook.size); $$('#d-size button').forEach((b, n) => b.ariaChecked = n === dockLook.size);
+  $('#d-hint').textContent = dockLook.hide ? 'Подведите курсор к нижнему краю, и она выедет' : 'Под панель внизу экрана выделено место';
+}
+$('#d-hide').onclick = () => { dockLook.hide = !dockLook.hide; store.set('dock', dockLook); lookDock() };
+$('#d-size').onclick = e => { const n = [...$('#d-size').querySelectorAll('button')].indexOf(e.target.closest('button')); if (n >= 0 && n !== dockLook.size){ dockLook.size = n; store.set('dock', dockLook); lookDock() } };
+$('#to-dock').onclick = () => openTab('dock'); lookDock();
+function settings(){ $('#to-dock').hidden = S.bar !== 'dock'; $('#s-upd').ariaChecked = S.upd; $$('#s-bar button').forEach((b, n) => { b.ariaChecked = b.dataset.bar === S.bar; if (b.dataset.bar === S.bar) $('#s-bar').style.setProperty('--at', n) }); $('#s-track').ariaChecked = S.track; $('#s-pet').ariaChecked = S.pet; $('#s-auto').ariaChecked = S.auto; $('#s-notes').ariaChecked = S.notes; $('#s-sound').ariaChecked = S.sound }
 $('#s-auto').onclick = () => { S.auto = !S.auto; native({ t:'autostart', on: S.auto }); settings() };
 $('#s-notes').onclick = () => { S.notes = !S.notes; store.set('notes', S.notes); settings() };
 $('#s-pet').onclick = () => { S.pet = !S.pet; store.set('pet', S.pet); settings(); render(); wake(); blink() };

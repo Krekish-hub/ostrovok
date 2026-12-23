@@ -159,8 +159,11 @@ fn battery() -> (Option<u8>, bool) {
 
 /// Активное окно закрывает весь свой монитор. Прозрачные оверлеи поверх экрана активными не бывают.
 fn foreground_covers_monitor() -> bool {
+    covers_monitor(unsafe { GetForegroundWindow() })
+}
+
+fn covers_monitor(w: HWND) -> bool {
     unsafe {
-        let w = GetForegroundWindow();
         if w.is_invalid() || w == GetShellWindow() {
             return false;
         }
@@ -182,13 +185,15 @@ pub fn fullscreen() -> bool {
     }
 }
 
-/// Активное окно на экране с этим левым верхним углом. Если его не узнать, считаем, что да.
-fn front_at(x: i32, y: i32) -> bool {
+/// Левый верхний угол экрана, где окно. Если его не узнать, то главного: у него угол всегда 0, 0.
+fn corner(w: HWND) -> (i32, i32) {
+    let mut m = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
     unsafe {
-        let w = GetForegroundWindow();
-        let mut m = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
-        w.is_invalid() || !GetMonitorInfoW(MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST), &mut m).as_bool() || (m.rcMonitor.left, m.rcMonitor.top) == (x, y)
+        if w.is_invalid() || !GetMonitorInfoW(MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST), &mut m).as_bool() {
+            return (0, 0);
+        }
     }
+    (m.rcMonitor.left, m.rcMonitor.top)
 }
 
 fn screen() -> (i32, i32) {
@@ -197,7 +202,8 @@ fn screen() -> (i32, i32) {
 
 pub fn watch_system(p: Proxy) {
     let mut before = cpu_times();
-    let mut hidden = (false, false);
+    let mut game: Option<isize> = None;
+    let mut busy = None;
     let mut sent = Value::Null;
     loop {
         sleep(Duration::from_millis(1000));
@@ -211,12 +217,20 @@ pub fn watch_system(p: Proxy) {
             ui(&p, v.clone());
             sent = v;
         }
-        // игра на одном экране не прячет островок на другом; у главного экрана угол всегда 0, 0
-        let full = fullscreen();
-        let now = (full && front_at(crate::AT.0.load(Ordering::Relaxed), crate::AT.1.load(Ordering::Relaxed)), full && front_at(0, 0));
-        if now != hidden {
-            hidden = now;
-            let _ = p.send_event(Msg::Fullscreen { here: now.0, main: now.1 });
+        // Игра занимает свой экран, пока открыта на нём целиком, даже если человек щёлкнул на соседнем.
+        // Когда экран один, всё проще: ушёл из игры, значит островок снова нужен.
+        game = if fullscreen() {
+            Some(unsafe { GetForegroundWindow() }.0 as isize)
+        } else {
+            game.filter(|g| unsafe {
+                let w = HWND(*g as _);
+                GetSystemMetrics(SM_CMONITORS) > 1 && IsWindowVisible(w).as_bool() && !IsIconic(w).as_bool() && covers_monitor(w)
+            })
+        };
+        let now = game.map(|g| corner(HWND(g as _)));
+        if now != busy {
+            busy = now;
+            let _ = p.send_event(Msg::Game(now));
         }
         // разрешение, масштаб и главный экран меняются в несколько шагов, поэтому сверяем место каждый раз
         let _ = p.send_event(Msg::Reposition);

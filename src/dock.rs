@@ -1,9 +1,9 @@
 //! Нижняя панель вместо панели задач: какие окна открыты, какой программе они принадлежат,
 //! место внизу экрана (его по нашей заявке выделяет сама Windows) и область мыши.
-use crate::{start, sys, Hit, Msg};
+use crate::{start, Hit, Msg};
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::Mutex;
 use std::thread::sleep;
@@ -27,28 +27,38 @@ pub enum Cmd {
     Close(isize),
     /// Следующая раскладка в активном окне.
     Lang,
-    /// Быстрые настройки Windows: сеть, звук, Bluetooth.
-    Quick,
 }
 
 /// Где панель ловит мышь, в пикселях экрана.
 pub static AREA: Mutex<Hit> = Mutex::new(Hit { left: 0, top: 0, right: 0, bottom: 0 });
 pub static ON: AtomicBool = AtomicBool::new(false);
+/// Панель под игрой, и свободного экрана для неё нет.
+pub static HIDDEN: AtomicBool = AtomicBool::new(false);
+/// Прятать панель, пока к ней не подвели курсор.
+pub static HIDE: AtomicBool = AtomicBool::new(true);
+/// Размер панели в процентах.
+pub static SIZE: AtomicI32 = AtomicI32::new(80);
+/// Нижний край экрана: курсор, задержавшийся здесь, выдвигает спрятанную панель.
+pub static EDGE: Mutex<Hit> = Mutex::new(Hit { left: 0, top: 0, right: 0, bottom: 0 });
 
 /// Отдельный поток: внутри ли курсор. Пока он снаружи, окно панели прозрачно для нажатий.
 pub fn watch_cursor(p: EventLoopProxy<Msg>) {
     let mut inside = false;
+    let mut down: Option<Instant> = None;
     loop {
-        if !ON.load(Ordering::Relaxed) {
+        if !ON.load(Ordering::Relaxed) || HIDDEN.load(Ordering::Relaxed) {
             inside = false;
             sleep(Duration::from_millis(300));
             continue;
         }
         let mut c = POINT::default();
         if unsafe { GetCursorPos(&mut c) }.is_ok() {
-            let a = *AREA.lock().unwrap();
-            let now = c.x >= a.left && c.x < a.right && c.y >= a.top && c.y < a.bottom;
+            let within = |a: Hit| c.x >= a.left && c.x < a.right && c.y >= a.top && c.y < a.bottom;
             let pressed = unsafe { GetAsyncKeyState(VK_LBUTTON.0 as i32) } < 0;
+            let edge = HIDE.load(Ordering::Relaxed) && within(*EDGE.lock().unwrap());
+            down = if edge && !pressed { down.or(Some(Instant::now())) } else { None };
+            // мимолётное касание края панель не выдвигает
+            let now = within(*AREA.lock().unwrap()) || edge && (inside || down.is_some_and(|d| d.elapsed() > Duration::from_millis(120)));
             if now != inside && !pressed {
                 inside = now;
                 if p.send_event(Msg::DockHover(now, c.x)).is_err() {
@@ -207,11 +217,11 @@ pub fn watch(p: EventLoopProxy<Msg>, commands: Receiver<Cmd>) {
                 with_win(VK_SPACE);
                 sleep(Duration::from_millis(120));
             }
-            Ok(Cmd::Quick) => with_win(VK_A),
+
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return,
         }
-        if !on || sys::fullscreen() {
+        if !on || HIDDEN.load(Ordering::Relaxed) {
             continue;
         }
         let list = start::windows();

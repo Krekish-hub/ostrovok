@@ -6,6 +6,7 @@ mod bright;
 mod dock;
 mod media;
 mod mouse;
+mod quick;
 mod sensors;
 mod shelf;
 mod start;
@@ -23,6 +24,7 @@ use tao::event::{Event, StartCause, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
 use tao::event_loop::EventLoopWindowTarget;
 use tao::platform::windows::{WindowBuilderExtWindows, WindowExtWindows};
+use tao::monitor::MonitorHandle;
 use tao::window::{Window, WindowBuilder};
 use windows::Win32::Foundation::RECT;
 use wry::{WebContext, WebView, WebViewBuilder, WebViewBuilderExtWindows};
@@ -33,7 +35,7 @@ const STAGE: (f64, f64) = (480.0, 300.0);
 const TOP: f64 = 8.0;
 const DOCK_HTML: &str = include_str!("../ui/dock.html");
 /// Окно нижней панели: запас по высоте нужен увеличенным значкам и меню.
-const DOCK: (f64, f64) = (1500.0, 330.0);
+const DOCK: (f64, f64) = (1500.0, 520.0);
 /// Сколько места внизу экрана панель занимает у остальных окон.
 const DOCK_ROOM: f64 = 76.0;
 
@@ -42,8 +44,8 @@ pub enum Msg {
     Hover(bool),
     /// К островку что-то несут с нажатой кнопкой. `hint`: точно перетаскивание, пора раскрыться.
     Near { catch: bool, hint: bool },
-    /// Игра или видео на весь экран: там, где островок, и на главном экране, где панель.
-    Fullscreen { here: bool, main: bool },
+    /// Игра или видео на весь экран: левый верхний угол этого экрана.
+    Game(Option<(i32, i32)>),
     Ipc(Value),
     Reposition,
     ToDock(Value),
@@ -65,8 +67,10 @@ pub struct Hit {
 static SHIFT: AtomicI32 = AtomicI32::new(0);
 /// Экран, на который его перенесли. Пусто или экран отключён: живёт на главном.
 static SCREEN: Mutex<String> = Mutex::new(String::new());
-/// Левый верхний угол экрана, на котором островок сейчас.
-pub static AT: (AtomicI32, AtomicI32) = (AtomicI32::new(0), AtomicI32::new(0));
+/// Экран, занятый игрой: левый верхний угол.
+static GAME: Mutex<Option<(i32, i32)>> = Mutex::new(None);
+/// Островок спрятан под игрой: свободного экрана нет.
+pub static HIDDEN: AtomicBool = AtomicBool::new(false);
 /// Островок раскрыт: если вкладка окажется ниже прошлой, курсор ещё считается внутри.
 pub static OPEN: AtomicBool = AtomicBool::new(false);
 
@@ -95,6 +99,32 @@ fn settle(screens: &[Area], (cx, cy): (i32, i32), grab: f64) -> Option<(usize, i
     Some((n, if shift.abs() < 24.0 { 0 } else { shift.round() as i32 }))
 }
 
+fn area(m: &MonitorHandle) -> Area {
+    Area { x: m.position().x, y: m.position().y, w: m.size().width as i32, h: m.size().height as i32, scale: m.scale_factor() }
+}
+
+/// Какой экран взять: свой, а если на нём игра, то ближайший свободный. `true`: свободных нет.
+fn free(screens: &[Area], own: usize, game: Option<(i32, i32)>) -> (usize, bool) {
+    let busy = |a: &Area| game == Some((a.x, a.y));
+    let Some(home) = screens.get(own) else { return (own, false) };
+    if !busy(home) {
+        return (own, false);
+    }
+    let near = |a: &Area| (a.x + a.w / 2 - home.x - home.w / 2).abs() + (a.y + a.h / 2 - home.y - home.h / 2).abs();
+    screens.iter().enumerate().filter(|(_, a)| !busy(a)).min_by_key(|(_, a)| near(a)).map_or((own, true), |(n, _)| (n, false))
+}
+
+/// Экран для окна: `name`, если такой подключён, иначе главный. Экран с игрой уступаем ей.
+fn monitor(window: &Window, name: &str) -> Option<(MonitorHandle, bool)> {
+    let mut all: Vec<_> = window.available_monitors().collect();
+    let main = window.primary_monitor().and_then(|m| m.name());
+    let find = |n: Option<&str>| all.iter().position(|m| n.is_some() && m.name().as_deref() == n);
+    let own = find(Some(name).filter(|n| !n.is_empty())).or_else(|| find(main.as_deref())).unwrap_or(0);
+    let areas: Vec<_> = all.iter().map(area).collect();
+    let (n, covered) = free(&areas, own, *GAME.lock().unwrap());
+    (n < all.len()).then(|| (all.swap_remove(n), covered))
+}
+
 /// Островок тянут мышью: ставит его под курсор, хоть на другой экран.
 fn drag(window: &Window, grab: f64) {
     let mut c = Default::default();
@@ -102,7 +132,7 @@ fn drag(window: &Window, grab: f64) {
         return;
     }
     let all: Vec<_> = window.available_monitors().collect();
-    let areas: Vec<_> = all.iter().map(|m| Area { x: m.position().x, y: m.position().y, w: m.size().width as i32, h: m.size().height as i32, scale: m.scale_factor() }).collect();
+    let areas: Vec<_> = all.iter().map(area).collect();
     if let Some((n, shift)) = settle(&areas, (c.x, c.y), grab) {
         *SCREEN.lock().unwrap() = all[n].name().unwrap_or_default();
         SHIFT.store(shift, Ordering::Relaxed);
@@ -113,9 +143,8 @@ fn drag(window: &Window, grab: f64) {
 /// Ставит окно на его место вверху экрана. Если оно уже там, ничего не трогает.
 fn place(window: &Window) {
     let name = SCREEN.lock().unwrap().clone();
-    if let Some(m) = window.available_monitors().find(|m| !name.is_empty() && m.name().as_ref() == Some(&name)).or_else(|| window.primary_monitor()) {
-        AT.0.store(m.position().x, Ordering::Relaxed);
-        AT.1.store(m.position().y, Ordering::Relaxed);
+    if let Some((m, covered)) = monitor(window, &name) {
+        HIDDEN.store(covered, Ordering::Relaxed);
         let size: PhysicalSize<u32> = LogicalSize::new(STAGE.0, STAGE.1).to_physical(m.scale_factor());
         let room = (m.size().width as i32 / 2 - (212.0 * m.scale_factor()) as i32).max(0);
         let shift = ((SHIFT.load(Ordering::Relaxed) as f64 * m.scale_factor()) as i32).clamp(-room, room);
@@ -134,7 +163,7 @@ fn place(window: &Window) {
 struct Dock {
     webview: WebView,
     window: Window,
-    room: Option<(i32, i32, i32)>,
+    room: Option<(i32, i32, i32, i32)>,
     /// Где панель внутри окна: слева, сверху, ширина.
     rect: (f64, f64, f64),
 }
@@ -182,7 +211,8 @@ impl Dock {
 
     /// Низ главного экрана по центру. Зовётся раз в секунду и трогает окно, только если место сбилось.
     fn place(&mut self) {
-        let Some(m) = self.window.primary_monitor() else { return };
+        let Some((m, covered)) = monitor(&self.window, "") else { return };
+        dock::HIDDEN.store(covered, Ordering::Relaxed);
         let (scale, at, full) = (m.scale_factor(), m.position(), m.size());
         let w = ((DOCK.0 * scale) as u32).min(full.width);
         let size = PhysicalSize::new(w, (DOCK.1 * scale) as u32);
@@ -194,21 +224,33 @@ impl Dock {
         if self.window.outer_position().ok() != Some(target) {
             self.window.set_outer_position(target);
         }
-        let height = (DOCK_ROOM * scale) as i32;
-        let room = Some((full.width as i32, bottom, height));
+        *dock::EDGE.lock().unwrap() = Hit { left: at.x, right: at.x + full.width as i32, top: bottom - 2, bottom };
+        let height = (DOCK_ROOM * scale * self.zoom()) as i32;
+        // спрятанной панели место не нужно: окна раскрываются на весь экран
+        let room = (!dock::HIDE.load(Ordering::Relaxed)).then_some((at.x, full.width as i32, bottom, height));
         if self.room != room {
             if self.room.is_some() {
                 dock::release(self.window.hwnd());
             }
             self.room = room;
-            dock::reserve(self.window.hwnd(), height, RECT { left: at.x, top: at.y, right: at.x + full.width as i32, bottom });
+            if room.is_some() {
+                dock::reserve(self.window.hwnd(), height, RECT { left: at.x, top: at.y, right: at.x + full.width as i32, bottom });
+            }
         }
         self.area();
     }
 
+    fn zoom(&self) -> f64 {
+        dock::SIZE.load(Ordering::Relaxed) as f64 / 100.0
+    }
+
+    fn say(&self, v: &Value) {
+        let _ = self.webview.evaluate_script(&format!("fromNative({v})"));
+    }
+
     /// Считаем заново при каждой сверке: выделяя место, Windows сама сдвигает окна, и наше тоже.
     fn area(&self) {
-        let (s, at) = (self.window.scale_factor(), self.window.outer_position().unwrap_or_default());
+        let (s, at) = (self.window.scale_factor() * self.zoom(), self.window.outer_position().unwrap_or_default());
         let (x, y, w) = self.rect;
         let left = at.x + (x * s) as i32;
         // до самого края экрана: в край попасть легче всего
@@ -318,7 +360,9 @@ fn main() {
     let main_proxy = proxy.clone();
     let mut meter = false; // интерфейс показывает полоски музыки
     let mut fullscreen = false;
-    let mut covered = false;
+    // громкость и яркость для быстрых настроек панели: их открывают и тогда, когда ничего не менялось
+    let mut levels = [Value::Null, Value::Null];
+    let mut quick = false;
     let mut started = false;
 
     event_loop.run(move |event, target, flow| {
@@ -345,39 +389,56 @@ fn main() {
         match msg {
             // островок спрятан под игрой: предупреждение о заряде никто не увидит, через минуту придёт новое
             Msg::ToUi(v) if fullscreen && v["t"] == "mouse" => {}
-            Msg::ToUi(v) => to_ui(v),
+            Msg::ToUi(mut v) => {
+                if let Some(n) = ["vol", "bright"].iter().position(|t| v["t"] == *t) {
+                    levels[n] = v.clone();
+                    if quick {
+                        v["quiet"] = json!(true); // ползунок и так перед глазами, плашка островка не нужна
+                        if let Some(d) = &dock {
+                            d.say(&v);
+                        }
+                    }
+                }
+                to_ui(v)
+            }
             Msg::Hover(on) => {
                 let _ = window.set_ignore_cursor_events(!on);
                 to_ui(json!({"t": "hover", "on": on}));
             }
             Msg::Near { catch, hint } => to_ui(json!({"t": "near", "on": hint, "catch": catch})),
-            Msg::Fullscreen { here: on, main } => {
-                fullscreen = on;
-                covered = main;
-                window.set_visible(!on);
-                if let Some(d) = &dock {
-                    d.window.set_visible(!main);
-                }
-                sys::METER.store(meter && !on, Ordering::Relaxed);
+            Msg::Game(at) => {
+                *GAME.lock().unwrap() = at;
+                let _ = main_proxy.send_event(Msg::Reposition);
             }
             Msg::Reposition => {
                 place(&window);
+                let on = HIDDEN.load(Ordering::Relaxed);
+                if on != fullscreen {
+                    fullscreen = on;
+                    window.set_visible(!on);
+                    sys::METER.store(meter && !on, Ordering::Relaxed);
+                }
                 *hit.lock().unwrap() = hit_area(&window, size);
                 if let Some(d) = &mut dock {
+                    let was = dock::HIDDEN.load(Ordering::Relaxed);
                     d.place();
+                    let on = dock::HIDDEN.load(Ordering::Relaxed);
+                    if on != was {
+                        d.window.set_visible(!on);
+                    }
                 }
             }
             Msg::ToDock(v) => {
                 if let Some(d) = &dock {
-                    let _ = d.webview.evaluate_script(&format!("fromNative({v})"));
+                    d.say(&v);
                 }
             }
             Msg::DockHover(on, x) => {
                 if let Some(d) = &dock {
                     let _ = d.window.set_ignore_cursor_events(!on);
                     let left = d.window.outer_position().unwrap_or_default().x;
-                    let x = (x - left) as f64 / d.window.scale_factor();
-                    let _ = d.webview.evaluate_script(&format!("fromNative({})", json!({"t": "hover", "on": on, "x": x})));
+                    let x = (x - left) as f64 / d.window.scale_factor() / d.zoom();
+                    d.say(&json!({"t": "hover", "on": on, "x": x}));
                 }
             }
             Msg::DockReady => {
@@ -482,6 +543,7 @@ fn main() {
                     let _ = hider.send(taskbar::Cmd::Hide(want != "win"));
                     taskbar::EDGE.store(want == "none", Ordering::Relaxed);
                     if want != "dock" {
+                        quick = false;
                         if dock.take().is_some() {
                             let _ = docker.send(dock::Cmd::Off);
                         }
@@ -498,7 +560,7 @@ fn main() {
                     let h = || v["h"].as_i64().unwrap_or(0) as isize;
                     let _ = docker.send(match v["do"].as_str().unwrap_or("") {
                         "ready" => {
-                            if let Some(d) = dock.as_ref().filter(|_| !covered) {
+                            if let Some(d) = dock.as_ref().filter(|_| !dock::HIDDEN.load(Ordering::Relaxed)) {
                                 d.window.set_visible(true);
                             }
                             dock::ON.store(true, Ordering::Relaxed);
@@ -522,7 +584,40 @@ fn main() {
                             return;
                         }
                         "start" => return to_ui(json!({"t": "hotkey"})),
-                        "quick" => dock::Cmd::Quick,
+                        // вид панели: прятать ли её и какого она размера
+                        "look" => {
+                            dock::HIDE.store(v["hide"] != false, Ordering::Relaxed);
+                            dock::SIZE.store((v["size"].as_f64().unwrap_or(0.8) * 100.0).clamp(50.0, 120.0) as i32, Ordering::Relaxed);
+                            if let Some(d) = &mut dock {
+                                let _ = d.webview.zoom(d.zoom());
+                                d.place();
+                            }
+                            return;
+                        }
+                        "quick" => {
+                            quick = v["on"] == true;
+                            if quick {
+                                quick::send(&main_proxy, quick::Cmd::State);
+                                if let Some(d) = &dock {
+                                    levels.iter().filter(|l| !l.is_null()).for_each(|l| d.say(l));
+                                }
+                            }
+                            return;
+                        }
+                        "radio" => return quick::send(&main_proxy, quick::Cmd::Radio { wifi: v["wifi"] == true, on: v["on"] == true }),
+                        "nets" => return quick::send(&main_proxy, quick::Cmd::Nets),
+                        "join" => return quick::send(&main_proxy, quick::Cmd::Join(v["name"].as_str().unwrap_or("").into())),
+                        "output" => return quick::send(&main_proxy, quick::Cmd::Output(v["id"].as_str().unwrap_or("").into())),
+                        "settings" => {
+                            return sys::open(match v["page"].as_str().unwrap_or("") {
+                                "nets" => "ms-availablenetworks:",
+                                "place" => "ms-settings:privacy-location",
+                                "bt" => "ms-settings:bluetooth",
+                                "sound" => "ms-settings:sound",
+                                "net" => "ms-settings:network",
+                                _ => "ms-settings:",
+                            })
+                        }
                         "tray" => {
                             let _ = hider.send(taskbar::Cmd::Peek);
                             return;
@@ -585,5 +680,11 @@ mod tests {
         assert_eq!(settle(&all, (-640, 5), 0.0), Some((2, 0)));
         assert_eq!(settle(&all, (3000, 20), 0.0).unwrap().0, 1); // над вторым экраном пусто, он ближе
         assert_eq!(settle(&[], (0, 0), 0.0), None);
+
+        assert_eq!(free(&all, 0, None), (0, false));
+        assert_eq!(free(&all, 0, Some((1920, 200))), (0, false)); // игра на чужом экране не мешает
+        assert_eq!(free(&all, 0, Some((0, 0))), (2, false)); // уходим на ближайший
+        assert_eq!(free(&all, 1, Some((1920, 200))), (0, false));
+        assert_eq!(free(&all[..1], 0, Some((0, 0))), (0, true)); // деться некуда, прячемся
     }
 }

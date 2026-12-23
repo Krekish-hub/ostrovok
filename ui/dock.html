@@ -12,6 +12,7 @@ button{font:inherit;color:inherit;background:none;border:0;outline:0}
 svg{display:block;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
 #dock{position:absolute;inset:0;transform:translateY(100px);transition:transform .6s var(--out)}
 #dock.up{transform:none}
+#dock:not(.up){transition-duration:.38s;transition-timing-function:cubic-bezier(.5,0,.8,.4)}
 #bar{position:absolute;left:0;bottom:8px;height:62px;border-radius:22px;background:linear-gradient(#17171bf2,#060608f2);
   box-shadow:0 0 0 .5px #000a,0 10px 30px -8px #000b,inset 0 0 0 1px #ffffff1a,inset 0 1px 0 #ffffff1f;will-change:transform,width}
 .it{position:absolute;left:0;bottom:8px;width:44px;height:62px;transform-origin:50% 100%}
@@ -26,24 +27,85 @@ svg{display:block;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:
 .run .dot{transform:none}
 .front .dot{width:14px;margin-left:-7px;background:var(--blue)}
 .sep::before{content:"";position:absolute;left:21.500px;bottom:15px;width:1px;height:32px;background:#ffffff26}
-#tip{position:absolute;left:0;bottom:0;padding:5px 11px;border-radius:11px;background:#0b0b0ef5;box-shadow:0 4px 16px -4px #000a,inset 0 0 0 1px #ffffff1a;white-space:nowrap;max-width:300px;overflow:hidden;text-overflow:ellipsis;font-size:12.500px;opacity:0;pointer-events:none;transition:opacity .14s}
+#tip{position:absolute;left:0;bottom:0;padding:.4em .9em;border-radius:.9em;background:#0b0b0ef5;box-shadow:0 4px 16px -4px #000a,inset 0 0 0 1px #ffffff1a;white-space:nowrap;max-width:24em;overflow:hidden;text-overflow:ellipsis;font-size:calc(12.500px*var(--u,1));opacity:0;pointer-events:none;transition:opacity .14s}
 #tip.on{opacity:1}
-#menu{position:absolute;left:0;bottom:84px;width:230px;padding:6px;border-radius:16px;background:#0f0f12fa;box-shadow:0 12px 34px -8px #000c,inset 0 0 0 1px #ffffff1c;opacity:0;visibility:hidden;transform:translateY(8px) scale(.94);transform-origin:50% 100%;transition:opacity .14s,transform .3s var(--out),visibility 0s .2s}
+/* --u: панель бывает мельче, а текст в меню и настройках остаётся обычного размера */
+#menu{position:absolute;left:0;bottom:84px;font-size:calc(13px*var(--u,1));width:17.700em;padding:.46em;border-radius:1.230em;background:#0f0f12fa;box-shadow:0 12px 34px -8px #000c,inset 0 0 0 1px #ffffff1c;opacity:0;visibility:hidden;transform:translateY(8px) scale(.94);transform-origin:50% 100%;transition:opacity .14s,transform .3s var(--out),visibility 0s .2s}
 #menu.on{opacity:1;visibility:visible;transform:none;transition:opacity .14s,transform .35s var(--out)}
-#menu button{display:block;width:100%;height:30px;padding:0 10px;border-radius:10px;text-align:left;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#menu button{display:block;width:100%;height:2.300em;padding:0 .770em;border-radius:.770em;text-align:left;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #menu button:hover{background:var(--fill)}
 #menu button.bad:hover{background:var(--warn)}
 #menu hr{border:0;height:1px;background:#ffffff1a;margin:5px 8px}
+#quick{position:absolute;left:0;bottom:84px;font-size:calc(13px*var(--u,1));width:24.600em;padding:.920em;border-radius:1.700em;background:#0f0f12fa;box-shadow:0 1em 2.800em -.8em #000c,inset 0 0 0 1px #ffffff1c;opacity:0;visibility:hidden;transform:translateY(12px) scale(.94);transform-origin:50% 100%;transition:opacity .16s,transform .3s var(--out),visibility 0s .2s}
+#quick.on{opacity:1;visibility:visible;transform:none;transition:opacity .16s,transform .45s var(--out)}
+#quick svg{width:1.500em;height:1.500em;flex:none}
+#quick .tiles{display:flex;gap:.620em;margin-bottom:.770em}
+#quick .tile{flex:1;min-width:0;height:3.700em;border-radius:1.150em;background:var(--fill);display:flex;align-items:center;transition:background .25s,transform .35s var(--out)}
+#quick .tile.on{background:#3b82f6}
+#quick .tile .sw{flex:1;min-width:0;height:100%;display:flex;align-items:center;gap:.700em;padding:0 .3em 0 .850em;text-align:left}
+#quick .tile:active{transform:scale(.97)}
+#quick .tile b,#quick .tile small{display:block;font-size:1em;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#quick .tile small{font-size:.850em;font-weight:500;opacity:.65}
+#quick .tile .sw>span{min-width:0}
+#quick .more{flex:none;width:2.300em;height:100%;display:grid;place-items:center;opacity:.7}
+#quick .more svg{width:1.150em;height:1.150em;transition:transform .35s var(--out)}
+#quick .more.on svg{transform:rotate(180deg)}
+#quick .more:hover{opacity:1}
+#quick .line{display:flex;align-items:center;gap:.700em;height:2.900em}
+#quick .line .num{width:1.900em;text-align:right;font-variant-numeric:tabular-nums}
+#quick .line .more{height:2em;width:1.500em}
+#quick .bar{flex:1;height:2em;display:flex;align-items:center;touch-action:none}
+#quick .bar i{flex:1;height:.500em;border-radius:.250em;background:var(--fill);overflow:hidden;transition:height .25s var(--out)}
+#quick .bar:hover i{height:.770em;border-radius:.400em}
+#quick .bar em{display:block;height:100%;background:var(--ink);transform-origin:0 50%;border-radius:inherit}
+#quick .list{display:grid;grid-template-rows:0fr;opacity:0;transition:grid-template-rows .4s var(--out),opacity .2s}
+#quick .list.on{grid-template-rows:1fr;opacity:1}
+#quick .list>div{overflow:hidden;min-height:0}
+#quick .list>div>div{max-height:11.500em;overflow-y:auto;padding:.150em 0 .500em;scrollbar-width:none}
+#quick .list button{display:flex;align-items:center;gap:.620em;width:100%;height:2.300em;padding:0 .770em;border-radius:.770em;text-align:left}
+#quick .list button:hover{background:var(--fill)}
+#quick .list button span{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#quick .list button.on{color:var(--blue)}
+#quick .list svg{width:1.230em;height:1.230em}
+#quick .list p{padding:.300em .770em;color:var(--dim)}
+#quick .foot{display:flex;justify-content:flex-end;margin-top:.300em}
+#quick .foot button{height:2em;padding:0 .850em;border-radius:1em;color:var(--dim);transition:color .2s,background .2s}
+#quick .foot button:hover{color:var(--ink);background:var(--fill)}
 </style>
 </head>
 <body>
-<div id="dock"><div id="bar"></div><div id="items"></div><div id="tip"></div><div id="menu"></div></div>
+<div id="dock"><div id="bar"></div><div id="items"></div><div id="tip"></div><div id="menu"></div>
+<div id="quick">
+  <div class="tiles">
+    <div class="tile" id="q-wifi"><button class="sw"><svg viewBox="0 0 24 24"><path d="M3.500 9.500a12.500 12.500 0 0 1 17 0M6.500 13a8 8 0 0 1 11 0M9.500 16.300a3.700 3.700 0 0 1 5 0"/><circle cx="12" cy="19" r=".6"/></svg><span><b>Wi-Fi</b><small></small></span></button><button class="more" data-list="nets" aria-label="Сети"><svg viewBox="0 0 24 24"><path d="M6 14.500 12 8.500l6 6"/></svg></button></div>
+    <div class="tile" id="q-bt"><button class="sw"><svg viewBox="0 0 24 24"><path d="M7 7.500 17 16.500 12 21V3l5 4.500-10 9"/></svg><span><b>Bluetooth</b><small></small></span></button></div>
+  </div>
+  <div class="list" id="nets"><div><div></div></div></div>
+  <div class="line"><button id="q-mute" aria-label="Выключить звук"></button><div class="bar" data-lvl="vol"><i><em></em></i></div><span class="num"></span><button class="more" data-list="outs" aria-label="Куда идёт звук"><svg viewBox="0 0 24 24"><path d="M6 14.500 12 8.500l6 6"/></svg></button></div>
+  <div class="list" id="outs"><div><div></div></div></div>
+  <div class="line" id="q-sun"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 3v1.500M12 19.500V21M3 12h1.500M19.500 12H21M5.600 5.600l1.100 1.100M17.300 17.300l1.100 1.100M5.600 18.400l1.100-1.100M17.300 6.700l1.100-1.100"/></svg><div class="bar" data-lvl="bright"><i><em></em></i></div><span class="num"></span><span class="more"></span></div>
+  <div class="foot"><button id="q-all">Все параметры</button></div>
+</div></div>
 <script>
 const $ = s => document.querySelector(s);
 const native = m => window.ipc && window.ipc.postMessage(JSON.stringify(m));
 const store = { get(k, d){ try{ return JSON.parse(localStorage[k]) ?? d }catch{ return d } }, set(k, v){ try{ localStorage[k] = JSON.stringify(v) }catch{} } };
 const calm = matchMedia('(prefers-reduced-motion:reduce)');
-const D = { names:{}, icons:{}, asked:new Set(), run:[], front:0, lang:'', pins: store.get('pins', []), mouse:null, over:false, menu:null, drag:null };
+const D = { names:{}, icons:{}, asked:new Set(), run:[], front:0, lang:'', pins: store.get('pins', []), mouse:null, over:false, menu:null, drag:null, quick:false, hide:true, early:true };
+/* ---------- вид: размер и нужно ли прятаться. Меняют его в настройках островка ---------- */
+const sizes = [.66, .8, 1];
+function look(){
+  const l = store.get('dock', {}), size = sizes[l.size ?? 1] ?? .8; D.hide = l.hide !== false;
+  document.documentElement.style.setProperty('--u', 1 / size); native({ t:'dock', do:'look', hide: D.hide, size });
+}
+// спрятанная панель выезжает к курсору у нижнего края и на пустом рабочем столе
+let downT, up = false;
+function reveal(){
+  const need = !D.hide || D.over || D.menu || D.quick || D.drag || D.early || !D.front;
+  clearTimeout(downT);
+  const set = on => { if (up === on) return; up = on; $('#dock').classList.toggle('up', on); kick() };
+  if (need) set(D.ready); else downT = setTimeout(() => set(false), 420);
+}
 const ICON = 44, SLOT = 54, GROW = .62, REACH = 135;
 
 /* ---------- из чего состоит панель ---------- */
@@ -121,7 +183,7 @@ function layout(){
 function frame(now){
   const dt = Math.min(.05, (now - last) / 1000); last = now; let busy = false;
   const near = (v, to, speed) => { const n = to + (v - to) * Math.exp(-dt * speed); if (Math.abs(n - to) < .001) return to; busy = true; return n };
-  wake = near(wake, D.over && !D.menu ? 1 : 0, 14); if (!wake && !D.over) D.mouse = null;
+  wake = near(wake, D.over && !D.menu && !D.quick && up ? 1 : 0, 14); if (!wake && !D.over) D.mouse = null;
   for (const [k, it] of items){
     it.a = near(it.a, it.gone ? 0 : 1, 11); it.off = near(it.off, 0, 14);
     if (it.gone && it.a < .01){ it.el.remove(); items.delete(k) }
@@ -145,9 +207,9 @@ function frame(now){
 function kick(){ if (!raf){ last = performance.now(); raf = requestAnimationFrame(frame) } }
 // где панель ловит мышь; остальное окно прозрачно и для нажатий
 function area(b){
-  const m = D.menu && $('#menu').getBoundingClientRect();
+  const pop = D.menu ? $('#menu') : D.quick ? $('#quick') : null, m = pop && { left: pop.offsetLeft, right: pop.offsetLeft + pop.offsetWidth };
   const l = Math.round(m ? Math.min(b.left - 9, m.left) : b.left - 9), r = Math.round(m ? Math.max(b.left + b.width + 9, m.right) : b.left + b.width + 9);
-  const v = [l, m ? Math.round(innerHeight - 84 - $('#menu').offsetHeight) : innerHeight - (wake > .3 ? 92 : 70), r - l];
+  const v = up ? [l, m ? Math.round(innerHeight - 84 - pop.offsetHeight) : innerHeight - (wake > .3 ? 92 : 70), r - l] : [0, innerHeight, 0];
   if (v.join() !== rect){ rect = v.join(); native({ t:'dock', do:'rect', x: v[0], y: v[1], w: v[2] }) }
 }
 function under(){
@@ -155,7 +217,7 @@ function under(){
   return [...items.values()].find(it => !it.gone && !it.sep && Math.abs(D.mouse - it.x) <= SLOT * it.s / 2) || null;
 }
 function tip(){
-  const it = D.menu || D.drag?.moved ? null : under(), el = $('#tip'); el.classList.toggle('on', !!it);
+  const it = D.menu || D.quick || D.drag?.moved ? null : under(), el = $('#tip'); el.classList.toggle('on', !!it);
   if (!it) return;
   if (el.textContent !== it.name){ el.textContent = it.name; el._w = el.offsetWidth }
   const x = Math.max(4, Math.min(innerWidth - el._w - 4, it.x - el._w / 2));
@@ -164,6 +226,7 @@ function tip(){
 
 /* ---------- мышь ---------- */
 function press(it){
+  if (it.tool === 'quick') return quick(!D.quick, it);
   if (it.tool){ native({ t:'dock', do: it.tool }); if (!calm.matches && it.tool === 'start'){ it.hop = performance.now(); it.n = 0; kick() } return }
   const w = wins(it.key);
   if (!w.length){ native({ t:'dock', do:'launch', id: it.key }); it.wait = true; it.n = 0; if (!calm.matches) it.hop = performance.now(); setTimeout(() => it.wait = false, 5000); kick(); return }
@@ -185,12 +248,73 @@ function menu(it){
       add(on ? 'Открепить' : 'Закрепить', () => { D.pins = on ? D.pins.filter(p => p !== it.key) : [...D.pins, it.key]; store.set('pins', D.pins); draw() });
     }
     if (w.length) add(w.length > 1 ? 'Закрыть все окна' : 'Закрыть', () => w.forEach(x => native({ t:'dock', do:'close', h: x.h })), 'bad');
-    el.style.left = Math.max(6, Math.min(innerWidth - 236, it.x - 115)) + 'px';
+    el.style.left = Math.max(6, Math.min(innerWidth - el.offsetWidth - 6, it.x - el.offsetWidth / 2)) + 'px';
   }
+  reveal(); kick();
+}
+
+/* ---------- быстрые настройки ---------- */
+const Q = { vol:{ v:0 }, bright:{ v:null }, busy:null, poll:0, st:null };
+const speaker = v => `<svg viewBox="0 0 24 24"><path d="M4 9.500v5h3.500L12 18.500v-13L7.500 9.500z"/>${v ? '<path d="M15.500 9a4.200 4.200 0 0 1 0 6"/>' + (v > 45 ? '<path d="M18 6.500a7.800 7.800 0 0 1 0 11"/>' : '') : '<path d="M16 9.500l5 5M21 9.500l-5 5"/>'}</svg>`;
+const kinds = { phones:'<path d="M4.500 15v-3a7.500 7.500 0 0 1 15 0v3"/><rect x="3.500" y="14" width="4" height="6" rx="1.600"/><rect x="16.500" y="14" width="4" height="6" rx="1.600"/>', screen:'<rect x="3.500" y="5" width="17" height="11" rx="2"/><path d="M9 20h6"/>', speaker:'<rect x="6.500" y="3.500" width="11" height="17" rx="2.500"/><circle cx="12" cy="14" r="3"/><circle cx="12" cy="7.500" r=".7"/>' };
+function quick(on, it){
+  if (D.quick === on) return; D.quick = on; const el = $('#quick'); el.classList.toggle('on', on);
+  native({ t:'dock', do:'quick', on }); clearInterval(Q.poll);
+  if (on){
+    menu(null); el.style.left = Math.max(6, Math.min(innerWidth - el.offsetWidth - 6, (it?.x ?? innerWidth / 2) - el.offsetWidth / 2)) + 'px';
+    Q.poll = setInterval(() => native({ t:'dock', do:'quick', on:true }), 3000);
+  } else document.querySelectorAll('#quick .list.on, #quick .more.on').forEach(e => e.classList.remove('on'));
+  reveal(); kick();
+}
+function level(kind){
+  const bar = $(`[data-lvl=${kind}]`), v = Q[kind].v ?? 0;
+  bar.querySelector('em').style.transform = `scaleX(${v / 100})`; bar.nextElementSibling.textContent = v;
+  if (kind === 'vol') $('#q-mute').innerHTML = speaker(Q.vol.mute ? 0 : v); else $('#q-sun').style.display = Q.bright.v == null ? 'none' : '';
+}
+for (const kind of ['vol', 'bright']){
+  const bar = $(`[data-lvl=${kind}]`); let sent = 0;
+  const drag = (e, end) => {
+    const r = bar.getBoundingClientRect(), v = Math.round(Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)) * 100);
+    Q[kind].v = v; if (kind === 'vol') Q.vol.mute = false; level(kind);
+    if (end || Date.now() - sent > 40){ sent = Date.now(); native({ t: kind === 'vol' ? 'volume' : 'bright', v }) }
+  };
+  bar.onpointerdown = e => { bar.setPointerCapture(e.pointerId); Q.busy = kind; drag(e) };
+  bar.onpointermove = e => { if (Q.busy === kind) drag(e) };
+  bar.onpointerup = bar.onpointercancel = e => { if (Q.busy !== kind) return; drag(e, true); setTimeout(() => Q.busy = null, 400) };
+}
+$('#q-mute').onclick = () => { Q.vol.mute = !Q.vol.mute; level('vol'); native({ t:'mute', on: Q.vol.mute }) };
+$('#q-all').onclick = () => { native({ t:'dock', do:'settings' }); quick(false) };
+function row(icon, text, on, act){
+  const b = document.createElement('button'), s = document.createElement('span'); b.innerHTML = `<svg viewBox="0 0 24 24">${icon}</svg>`; s.textContent = text; b.append(s); b.className = on ? 'on' : ''; b.onclick = act; return b;
+}
+function fold(id, on){
+  $('#' + id).classList.toggle('on', on); $(`[data-list=${id}]`).classList.toggle('on', on); setTimeout(kick, 420);
+  if (id === 'nets' && on){ $('#nets>div>div').innerHTML = '<p>Ищу сети…</p>'; native({ t:'dock', do:'nets' }) }
+}
+document.querySelectorAll('[data-list]').forEach(b => b.onclick = () => { const id = b.dataset.list, on = !b.classList.contains('on'); fold(id === 'nets' ? 'outs' : 'nets', false); fold(id, on) });
+function tile(id, on, text){ const t = $(id); t.style.display = on == null ? 'none' : ''; t.classList.toggle('on', !!on); t.querySelector('small').textContent = text }
+for (const [id, wifi] of [['#q-wifi', true], ['#q-bt', false]]) $(id + ' .sw').onclick = () => {
+  const on = !$(id).classList.contains('on'); $(id).classList.toggle('on', on); $(id + ' small').textContent = on ? 'Включаю…' : 'Выключаю…';
+  if (!on && wifi) fold('nets', false); native({ t:'dock', do:'radio', wifi, on });
+};
+function state(m){
+  Q.st = m; tile('#q-wifi', m.wifi, !m.wifi ? 'Выключен' : m.wlan ? m.net : 'Не подключён'); tile('#q-bt', m.bt, m.bt ? 'Включён' : 'Выключен');
+  $('#q-wifi .more').style.display = m.wifi ? '' : 'none';
+  $('#outs>div>div').replaceChildren(...m.outs.map(o => row(kinds[o.kind] || kinds.speaker, o.name, o.on, () => native({ t:'dock', do:'output', id: o.id }))));
   kick();
 }
+function nets(m){
+  const box = $('#nets>div>div'), bars = s => `<path d="M9.500 16.300a3.700 3.700 0 0 1 5 0"/><path opacity="${s > 35 ? 1 : .25}" d="M6.500 13a8 8 0 0 1 11 0"/><path opacity="${s > 65 ? 1 : .25}" d="M3.500 9.500a12.500 12.500 0 0 1 17 0"/><circle cx="12" cy="19" r=".6"/>`;
+  const out = page => () => { native({ t:'dock', do:'settings', page }); quick(false) };
+  if (m.denied){ box.innerHTML = '<p>Windows показывает сети только с доступом к местоположению</p>'; box.append(row('<path d="M12 21s6.500-5.700 6.500-11a6.500 6.500 0 0 0-13 0c0 5.300 6.500 11 6.500 11z"/><circle cx="12" cy="10" r="2.300"/>', 'Разрешить в Windows', false, out('place')), row(bars(100), 'Открыть список Windows', false, out('nets'))) }
+  else if (!m.list.length) box.innerHTML = '<p>Сетей рядом нет</p>';
+  // пароль новой сети спрашивает сама Windows
+  else box.replaceChildren(...m.list.map(n => row(bars(n.signal), n.name, n.on, n.on ? null : n.profile ? e => { e.currentTarget.lastChild.textContent = n.name + ': подключаюсь…'; native({ t:'dock', do:'join', name: n.profile }) } : out('nets'))));
+  kick();
+}
+new ResizeObserver(kick).observe($('#quick'));
 addEventListener('pointermove', e => {
-  D.mouse = e.clientX; if (!window.ipc) D.over = innerHeight - e.clientY < 92 || !!D.menu;
+  D.mouse = e.clientX; if (!window.ipc) { const o = innerHeight - e.clientY < 92 || !!D.menu || D.quick; if (o !== D.over) window.fromNative({ t:'hover', on:o }) }
   const g = D.drag;
   if (g && (g.moved || Math.abs(e.clientX - g.x) > 7)){
     g.moved = true; const to = under();
@@ -202,8 +326,9 @@ addEventListener('pointermove', e => {
   kick();
 });
 addEventListener('pointerdown', e => {
-  if (e.target.closest('#menu')) return;
+  if (e.target.closest('#menu,#quick')) return;
   if (D.menu){ menu(null); return }
+  if (D.quick){ quick(false); return }
   const it = under(); if (it && !e.button) D.drag = { it, x: e.clientX };
 });
 addEventListener('pointerup', e => {
@@ -214,22 +339,28 @@ addEventListener('pointerup', e => {
 addEventListener('auxclick', e => { const it = under(); if (e.button === 1 && it && !it.tool && D.names[it.key]) native({ t:'dock', do:'launch', id: it.key }) });
 addEventListener('contextmenu', e => { e.preventDefault(); const it = under(); if (it && !it.tool) menu(it) });
 addEventListener('wheel', e => e.preventDefault(), { passive:false });
+addEventListener('storage', e => { if (e.key === 'dock'){ look(); D.early = true; reveal(); clearTimeout(earlyT); earlyT = setTimeout(() => { D.early = false; reveal() }, 1800) } });
 addEventListener('storage', e => { if (e.key === 'pins' && !D.drag){ D.pins = store.get('pins', []); draw() } });
 addEventListener('resize', kick);
 
 /* ---------- события от Windows ---------- */
-let leaveT;
+let leaveT, earlyT;
 window.fromNative = m => {
   if (m.t === 'hover'){
     clearTimeout(leaveT); D.over = m.on; if (m.x != null) D.mouse = m.x;
-    if (!m.on){ D.drag = null; if (D.menu) leaveT = setTimeout(() => menu(null), 350) }
-    kick();
+    if (!m.on){ D.drag = null; if (D.menu || D.quick) leaveT = setTimeout(() => { menu(null); quick(false) }, D.quick ? 700 : 350) }
+    reveal(); kick();
   }
+  if (m.t === 'vol' && Q.busy !== 'vol'){ Q.vol = { v: m.v, mute: m.mute }; level('vol') }
+  if (m.t === 'bright' && Q.busy !== 'bright'){ Q.bright = { v: m.v }; level('bright') }
+  if (m.t === 'quick') state(m);
+  if (m.t === 'nets') nets(m);
+  if (m.t === 'join') setTimeout(() => { if (D.quick) native({ t:'dock', do:'nets' }) }, 2500);
   if (m.t === 'names'){ D.names = m.map; draw() }
   if (m.t === 'icons'){ Object.assign(D.icons, m.map); draw() }
-  if (m.t === 'run'){ D.run = m.list; D.front = m.front; D.lang = m.lang; draw(); $('#dock').classList.add('up') }
+  if (m.t === 'run'){ D.run = m.list; D.front = m.front; D.lang = m.lang; draw(); if (!D.ready){ D.ready = true; earlyT = setTimeout(() => { D.early = false; reveal() }, 2600) } reveal() }
 };
-draw(); native({ t:'dock', do:'ready' });
+look(); level('bright'); draw(); native({ t:'dock', do:'ready' });
 </script>
 </body>
 </html>

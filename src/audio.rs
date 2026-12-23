@@ -4,7 +4,7 @@ use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::time::Duration;
 use tao::event_loop::EventLoopProxy;
-use windows::core::{w, Result, BSTR, GUID, PCWSTR, PWSTR};
+use windows::core::{w, Result, BSTR, GUID, HRESULT, PCWSTR, PWSTR};
 use windows::Win32::Devices::DeviceAndDriverInstallation::*;
 use windows::Win32::Devices::FunctionDiscovery::{PKEY_DeviceInterface_FriendlyName, PKEY_Device_ContainerId, PKEY_Device_FriendlyName};
 use windows::Win32::Devices::Properties::{DEVPKEY_Device_ContainerId, DEVPROPTYPE};
@@ -168,6 +168,42 @@ pub fn watch(p: EventLoopProxy<Msg>) {
         known = Some(now);
         std::thread::sleep(Duration::from_millis(800));
     }
+}
+
+/// Устройства вывода для быстрых настроек.
+pub fn outputs() -> Vec<Value> {
+    let Ok(all) = enumerator() else { return Vec::new() };
+    let main = unsafe { all.GetDefaultAudioEndpoint(eRender, eConsole) }.and_then(|d| id(&d)).ok();
+    active(&all).unwrap_or_default().iter().filter_map(|d| Some((id(d).ok()?, describe(d).ok()?))).map(|(i, a)| json!({"on": Some(&i) == main.as_ref(), "id": i, "name": a.name, "kind": a.kind})).collect()
+}
+
+/// Смена устройства по умолчанию. В заголовках Windows этого нет, но так делают EarTrumpet и SoundSwitch.
+#[windows_core::interface("f8679f50-850a-41cf-9c72-430f290290c8")]
+unsafe trait IPolicyConfig: windows_core::IUnknown {
+    unsafe fn get_mix_format(&self) -> HRESULT;
+    unsafe fn get_device_format(&self) -> HRESULT;
+    unsafe fn reset_device_format(&self) -> HRESULT;
+    unsafe fn set_device_format(&self) -> HRESULT;
+    unsafe fn get_processing_period(&self) -> HRESULT;
+    unsafe fn set_processing_period(&self) -> HRESULT;
+    unsafe fn get_share_mode(&self) -> HRESULT;
+    unsafe fn set_share_mode(&self) -> HRESULT;
+    unsafe fn get_property_value(&self) -> HRESULT;
+    unsafe fn set_property_value(&self) -> HRESULT;
+    unsafe fn set_default_endpoint(&self, id: PCWSTR, role: ERole) -> HRESULT;
+}
+
+pub fn choose(id: &str) -> Result<()> {
+    const POLICY: GUID = GUID::from_u128(0x870af99c_171d_4f9e_af0d_e63df40c2bc9);
+    let name: Vec<u16> = id.encode_utf16().chain([0]).collect();
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let c: IPolicyConfig = CoCreateInstance(&POLICY, None, CLSCTX_ALL)?;
+        for role in [eConsole, eMultimedia, eCommunications] {
+            c.set_default_endpoint(PCWSTR(name.as_ptr()), role).ok()?;
+        }
+    }
+    Ok(())
 }
 
 /// Для самопроверки: все устройства вывода и громкость каждого.

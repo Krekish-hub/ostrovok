@@ -92,7 +92,7 @@ pub fn watch(p: EventLoopProxy<Msg>) {
     let mut sent = Value::Null;
     loop {
         // первый раз читаем сразу: интерфейсу нужно знать, что вообще есть; в игре на весь экран не читаем
-        if sent.is_null() || WANTED.load(Ordering::Relaxed) && !crate::sys::fullscreen() {
+        if sent.is_null() || WANTED.load(Ordering::Relaxed) && !crate::HIDDEN.load(Ordering::Relaxed) {
             let v = read(card.as_ref());
             if v != sent {
                 if p.send_event(Msg::ToUi(v.clone())).is_err() {
