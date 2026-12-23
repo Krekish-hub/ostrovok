@@ -171,6 +171,7 @@ const wide = it => it.tool === 'clock' ? 80 : SLOT, half = it => it.tool === 'cl
 const svg = p => `<svg width="22" height="22" viewBox="0 0 24 24">${p}</svg>`;
 const tools = {
   start:{ name:'Пуск', html: svg('<rect x="4" y="4" width="6.500" height="6.500" rx="2"/><rect x="13.500" y="4" width="6.500" height="6.500" rx="2"/><rect x="4" y="13.500" width="6.500" height="6.500" rx="2"/><rect x="13.500" y="13.500" width="6.500" height="6.500" rx="2"/>') },
+  files:{ name:'Проводник', html: svg('<path d="M3.500 7.500A2 2 0 0 1 5.500 5.500h4l2 2.500h7a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/>') },
   lang:{ name:'Сменить раскладку', html:'' },
   quick:{ name:'Сеть, звук и Bluetooth', html: svg('<path d="M3.500 9.500a12.500 12.500 0 0 1 17 0M6.500 13a8 8 0 0 1 11 0M9.500 16.300a3.700 3.700 0 0 1 5 0"/><circle cx="12" cy="19" r=".6"/>') },
   tasks:{ name:'Диспетчер задач', html: svg('<path d="M3.500 12.500h4l2.500-7 4 13 2.500-6h4"/>') },
@@ -184,7 +185,7 @@ function wanted(){
   const pins = D.pins.filter(id => D.names[id] || D.drag?.it.key === id), run = [...new Set(D.run.map(w => w.key))].filter(k => !pins.includes(k));
   // новые программы встают в конец и потом места не меняют
   run.sort((a, b) => (items.get(a)?.born ?? Infinity) - (items.get(b)?.born ?? Infinity));
-  return ['#start', '|1', ...pins, ...(run.length ? ['|2', ...run] : []), '|3', '#tasks', '#tray', '#lang', '#quick', '#clock'];
+  return ['#start', '#files', '|1', ...pins, ...(run.length ? ['|2', ...run] : []), '|3', '#tasks', '#tray', '#lang', '#quick', '#clock'];
 }
 let born = 0;
 function make(key){
@@ -309,7 +310,7 @@ function tip(){
 function press(it){
   if (it.tool === 'quick') return quick(!D.quick, it);
   if (it.tool === 'tray' || it.tool === 'clock'){ const id = it.tool === 'tray' ? 'tray' : 'cal'; return box(D.box === id ? null : id, it) }
-  if (it.tool === 'tasks') return native({ t:'tasks' });
+  if (it.tool === 'tasks' || it.tool === 'files') return native({ t: it.tool });
   if (it.tool){ native({ t:'dock', do: it.tool }); if (!calm.matches && it.tool === 'start'){ it.hop = performance.now(); it.n = 0; kick() } return }
   const w = wins(it.key);
   if (!w.length){ native({ t:'dock', do:'launch', id: it.key }); it.wait = true; it.n = 0; if (!calm.matches) it.hop = performance.now(); setTimeout(() => it.wait = false, 5000); kick(); return }

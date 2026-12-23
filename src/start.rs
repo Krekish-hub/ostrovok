@@ -60,31 +60,40 @@ pub fn icon(item: &IShellItem, side: i32) -> Option<String> {
         if lines != side {
             return None;
         }
-        let blank = px.chunks_exact(4).all(|p| p[3] == 0); // старые значки без прозрачности
-        for p in px.chunks_exact_mut(4) {
-            let a = p[3] as u32;
-            if blank {
-                p[3] = 255;
-            } else if a > 0 {
-                (0..3).for_each(|i| p[i] = (p[i] as u32 * 255 / a).min(255) as u8);
-            }
-        }
+        straight(&mut px);
         picture(&px, side)
     }
 }
 
+/// Windows отдаёт цвет, уже умноженный на прозрачность, а браузеру нужен обычный.
+pub fn straight(px: &mut [u8]) {
+    let blank = px.chunks_exact(4).all(|p| p[3] == 0); // старые значки без прозрачности
+    for p in px.chunks_exact_mut(4) {
+        let a = p[3] as u32;
+        if blank {
+            p[3] = 255;
+        } else if a > 0 {
+            (0..3).for_each(|i| p[i] = (p[i] as u32 * 255 / a).min(255) as u8);
+        }
+    }
+}
+
+/// Точки BGRA как файл BMP.
+pub fn bmp(px: &[u8], w: i32, h: i32) -> Vec<u8> {
+    // заголовок V4: только в нём есть маска прозрачности
+    let mut all = Vec::with_capacity(122 + px.len());
+    all.extend(b"BM");
+    let mut put = |n: u32| all.extend(n.to_le_bytes());
+    [122 + px.len() as u32, 0, 122].into_iter().for_each(&mut put);
+    [108, w as u32, (-h) as u32, 1 | 32 << 16, 3, px.len() as u32, 0, 0, 0, 0, 0xFF0000, 0xFF00, 0xFF, 0xFF000000, 0x73524742].into_iter().for_each(&mut put);
+    (0..12).for_each(|_| put(0));
+    all.extend(px);
+    all
+}
+
 /// Точки BGRA как картинка для интерфейса.
 pub fn picture(px: &[u8], side: i32) -> Option<String> {
-    // заголовок V4: только в нём есть маска прозрачности
-    let mut file = Vec::with_capacity(122 + px.len());
-    let mut put = |n: u32| file.extend(n.to_le_bytes());
-    [108, side as u32, (-side) as u32, 1 | 32 << 16, 3, px.len() as u32, 0, 0, 0, 0, 0xFF0000, 0xFF00, 0xFF, 0xFF000000, 0x73524742].into_iter().for_each(&mut put);
-    (0..12).for_each(|_| put(0));
-    let mut all = b"BM".to_vec();
-    [122 + px.len() as u32, 0, 122].into_iter().for_each(|n| all.extend(n.to_le_bytes()));
-    all.extend(file);
-    all.extend(px);
-    let text = CryptographicBuffer::EncodeToBase64String(&CryptographicBuffer::CreateFromByteArray(&all).ok()?).ok()?;
+    let text = CryptographicBuffer::EncodeToBase64String(&CryptographicBuffer::CreateFromByteArray(&bmp(px, side, side)).ok()?).ok()?;
     Some(format!("data:image/bmp;base64,{text}"))
 }
 
@@ -102,13 +111,29 @@ fn property(item: &IShellItem, key: &PROPERTYKEY) -> Option<String> {
     unsafe { take(item.cast::<IShellItem2>().ok()?.GetString(key)) }.filter(|s| !s.is_empty())
 }
 
-fn target(item: &IShellItem) -> Option<String> {
-    const TARGET: PROPERTYKEY = PROPERTYKEY { fmtid: GUID::from_u128(0xB9B4B3FC_2B51_4A42_B5D8_324146AFCF25), pid: 2 };
+const TARGET: PROPERTYKEY = PROPERTYKEY { fmtid: GUID::from_u128(0xB9B4B3FC_2B51_4A42_B5D8_324146AFCF25), pid: 2 };
+
+pub fn target(item: &IShellItem) -> Option<String> {
     property(item, &TARGET).map(|t| t.to_lowercase()).filter(|t| t.ends_with(".exe"))
 }
 
-fn by_path(path: &str) -> Option<IShellItem> {
+/// Куда ведёт ярлык.
+pub fn link(path: &str) -> Option<String> {
+    property(&by_path(path)?, &TARGET)
+}
+
+/// Путь к файлу на диске.
+pub fn place(item: &IShellItem) -> Option<String> {
+    take(unsafe { item.GetDisplayName(SIGDN_FILESYSPATH) })
+}
+
+pub fn by_path(path: &str) -> Option<IShellItem> {
     unsafe { SHCreateItemFromParsingName(&HSTRING::from(path), None) }.ok()
+}
+
+/// Известная папка Windows: рабочий стол, автозагрузка, загрузки.
+pub fn folder(id: &GUID) -> Option<PathBuf> {
+    unsafe { take(SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None)) }.map(PathBuf::from)
 }
 
 /// Все программы: список «Пуска» Windows и то, что её поиск находит, а в этом списке нет:
@@ -178,7 +203,6 @@ fn junk(name: &str, exe: &str) -> bool {
 
 /// Ярлыки рабочего стола (своего и общего) и папок «Пуска». Ссылки берём только на игры, а не на сайты.
 fn shortcuts() -> Vec<PathBuf> {
-    let folder = |id| unsafe { take(SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None)) }.map(PathBuf::from);
     let mut out = Vec::new();
     let mut open: Vec<(PathBuf, u32)> = [(&FOLDERID_Desktop, 0), (&FOLDERID_PublicDesktop, 0), (&FOLDERID_Programs, 3), (&FOLDERID_CommonPrograms, 3)].into_iter().filter_map(|(id, deep)| Some((folder(id)?, deep))).collect();
     while let Some((dir, deep)) = (!open.is_empty()).then(|| open.remove(0)) {

@@ -1,5 +1,5 @@
 //! Всё, что берём из Windows: курсор, батарея, нагрузка, громкость, уведомления, автозапуск.
-use crate::{audio, shelf, Hit, Msg};
+use crate::{audio, shelf, startup, Hit, Msg};
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -36,7 +36,9 @@ fn ui(p: &Proxy, v: Value) {
 pub fn single_instance() -> bool {
     unsafe {
         // дескриптор намеренно не закрываем: он живёт, пока жива программа
-        let mutex = CreateMutexW(None, false, w!("Local\\OstrovokIsland"));
+        // отладочную копию можно запустить рядом с настоящей: OSTROVOK_SIDE=1 и своя папка в LOCALAPPDATA
+        let side = if cfg!(debug_assertions) { std::env::var("OSTROVOK_SIDE").unwrap_or_default() } else { String::new() };
+        let mutex = CreateMutexW(None, false, &HSTRING::from(format!("Local\\OstrovokIsland{side}")));
         mutex.is_ok() && GetLastError() != ERROR_ALREADY_EXISTS
     }
 }
@@ -44,6 +46,55 @@ pub fn single_instance() -> bool {
 pub fn data_dir() -> PathBuf {
     let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
     base.join("Ostrovok")
+}
+
+/// Кто держит файл открытым.
+fn holders(file: &std::path::Path) -> Vec<u32> {
+    use windows::Win32::System::RestartManager::*;
+    unsafe {
+        let mut session = 0;
+        let mut key = [0u16; CCH_RM_SESSION_KEY as usize + 1];
+        if RmStartSession(&mut session, None, windows::core::PWSTR(key.as_mut_ptr())).is_err() {
+            return Vec::new();
+        }
+        let name = HSTRING::from(file.as_os_str());
+        let mut list = vec![RM_PROCESS_INFO::default(); 8];
+        let (mut need, mut n, mut why) = (0, list.len() as u32, 0);
+        let ok = RmRegisterResources(session, Some(&[PCWSTR(name.as_ptr())]), None, None).is_ok() && RmGetList(session, &mut need, &mut n, Some(list.as_mut_ptr()), &mut why).is_ok();
+        let _ = RmEndSession(session);
+        list.truncate(if ok { n as usize } else { 0 });
+        list.iter().map(|p| p.Process.dwProcessId).collect()
+    }
+}
+
+/// Движок, оставшийся без своего островка (сбой, снятая задача), держит папку с данными, и новый островок
+/// не открывается минутами. Даём ему закрыться самому, потом закрываем. Зовётся, когда мы уже единственный островок.
+pub fn free_engine() {
+    let lock = data_dir().join("EBWebView").join("lockfile");
+    let began = Instant::now();
+    // свободный файл открывается для записи или его нет: обычный запуск дальше этой строки не идёт
+    while std::fs::OpenOptions::new().write(true).open(&lock).is_err_and(|e| e.raw_os_error() == Some(ERROR_SHARING_VIOLATION.0 as i32)) {
+        if began.elapsed() < Duration::from_secs(2) {
+            sleep(Duration::from_millis(50));
+            continue;
+        }
+        let all = crate::tasks::processes();
+        for pid in holders(&lock) {
+            let Some(p) = all.iter().find(|p| p.pid == pid && p.name.eq_ignore_ascii_case("msedgewebview2.exe")) else { continue };
+            // хозяин жив, и это он его запустил: не наше дело
+            if all.iter().any(|h| h.pid == p.parent && h.created <= p.created) {
+                continue;
+            }
+            unsafe {
+                if let Ok(h) = OpenProcess(PROCESS_TERMINATE | PROCESS_SYNCHRONIZE, false, pid) {
+                    let _ = TerminateProcess(h, 1);
+                    WaitForSingleObject(h, 3000);
+                    let _ = CloseHandle(h);
+                }
+            }
+        }
+        return;
+    }
 }
 
 pub fn alert(text: &str) {
@@ -503,7 +554,7 @@ const RUN: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
 const NAME: PCWSTR = w!("Ostrovok");
 
 pub fn autostart() -> bool {
-    unsafe { RegGetValueW(HKEY_CURRENT_USER, RUN, NAME, RRF_RT_REG_SZ, None, None, None) }.is_ok()
+    unsafe { RegGetValueW(HKEY_CURRENT_USER, RUN, NAME, RRF_RT_REG_SZ, None, None, None) }.is_ok() && startup::allowed()
 }
 
 pub fn set_autostart(on: bool) {
@@ -513,6 +564,7 @@ pub fn set_autostart(on: bool) {
         } else if let Ok(exe) = std::env::current_exe() {
             let v: Vec<u16> = format!("\"{}\"\0", exe.display()).encode_utf16().collect();
             let _ = RegSetKeyValueW(HKEY_CURRENT_USER, RUN, NAME, REG_SZ.0, Some(v.as_ptr().cast()), (v.len() * 2) as u32);
+            startup::allow();
         }
     }
 }

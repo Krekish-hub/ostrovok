@@ -1,6 +1,6 @@
 //! Диспетчер задач: что запущено, сколько берёт, и завершение по просьбе человека.
 //! Поток живёт, только пока открыто окно диспетчера, и отдыхает, пока оно свёрнуто.
-use crate::{sensors, start, Msg};
+use crate::{sensors, start, startup, Msg};
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
@@ -16,7 +16,7 @@ use windows::Win32::System::Registry::*;
 use windows::Win32::System::SystemInformation::*;
 use windows::Win32::System::Threading::*;
 use windows::Win32::System::IO::DeviceIoControl;
-use windows::Win32::UI::Shell::{SHCreateItemFromParsingName, ShellExecuteW, IShellItem};
+use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 pub enum Cmd {
@@ -26,7 +26,34 @@ pub enum Cmd {
     /// Номер процесса и время его запуска: номер мог достаться уже другой программе.
     End(Vec<(u32, i64)>),
     Reveal(String),
+    /// Список автозагрузки.
+    Boot,
+    /// Включить или выключить запись автозагрузки.
+    Mark(String, bool),
+    /// Открывать наш диспетчер вместо диспетчера Windows.
+    Replace(bool),
+    /// Завершить то же самое, но с правами администратора.
+    Force(Vec<(u32, i64)>),
     Close,
+}
+
+/// Дело, которое может ждать человека (разрешение администратора): список процессов на это время не замирает.
+fn aside(p: &EventLoopProxy<Msg>, f: impl FnOnce(&dyn Fn(Value)) + Send + 'static) {
+    let p = p.clone();
+    std::thread::spawn(move || {
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        }
+        f(&|v| {
+            let _ = p.send_event(Msg::ToTasks(v));
+        });
+    });
+}
+
+/// Показывает файл в его папке.
+fn reveal(path: &str) {
+    let args = HSTRING::from(format!("/select,\"{path}\""));
+    unsafe { ShellExecuteW(None, w!("open"), w!("explorer.exe"), &args, None, SW_SHOWNORMAL) };
 }
 
 /// Начало SYSTEM_PROCESS_INFORMATION: в открытых заголовках часть полей названа Reserved.
@@ -109,7 +136,7 @@ pub fn parents(pid: u32) -> Vec<String> {
 
 pub struct Proc {
     pub pid: u32,
-    parent: u32,
+    pub parent: u32,
     pub created: i64,
     time: i64,
     memory: i64,
@@ -191,7 +218,7 @@ const VITAL: [&str; 17] = [
     "lsaiso.exe", "fontdrvhost.exe", "dwm.exe", "svchost.exe", "sihost.exe", "explorer.exe",
 ];
 
-fn end(list: &[(u32, i64)]) -> (u32, u32) {
+pub fn end(list: &[(u32, i64)]) -> (u32, u32) {
     let (mut done, mut denied) = (0, 0);
     let now: HashMap<u32, (i64, String)> = processes().into_iter().map(|p| (p.pid, (p.created, p.name.to_lowercase()))).collect();
     for (pid, created) in list {
@@ -286,6 +313,10 @@ fn cpu_name() -> String {
     String::from_utf16_lossy(&buf[..n as usize / 2]).trim_end_matches('\0').split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+fn icons(keys: &[String]) -> Map<String, Value> {
+    keys.iter().map(|k| (k.clone(), json!(start::by_path(k).and_then(|i| start::icon(&i, 48))))).collect()
+}
+
 /// Что известно о программе, пока открыто окно.
 struct About {
     key: String,
@@ -318,23 +349,21 @@ pub fn watch(p: EventLoopProxy<Msg>, commands: Receiver<Cmd>, window: isize) {
     let mut last: HashMap<(u32, i64), (i64, i64)> = HashMap::new();
     let (mut before, mut at) = (totals(drive), Instant::now());
     let mut ready = false;
+    let mut boot: Vec<String> = Vec::new();
+    startup::OWNER.store(window, std::sync::atomic::Ordering::Relaxed);
     let mut next = Instant::now();
     loop {
         let wait = next.saturating_duration_since(Instant::now());
         match commands.recv_timeout(wait) {
             Ok(Cmd::Ready) => {
                 ready = true;
-                say(json!({"t": "about", "cpu": cpu_name(), "cores": cores}));
+                say(json!({"t": "about", "cpu": cpu_name(), "cores": cores, "ours": startup::replaced()}));
                 // первый замер нужен как точка отсчёта, второй через треть секунды уже с нагрузкой
                 next = Instant::now() + Duration::from_millis(350);
             }
             Ok(Cmd::Icons(keys)) => {
-                let mut map = Map::new();
-                for k in keys.into_iter().filter(|k| names.contains_key(k)) {
-                    let icon = unsafe { SHCreateItemFromParsingName::<_, _, IShellItem>(&HSTRING::from(&k), None) }.ok().and_then(|i| start::icon(&i, 48));
-                    map.insert(k, json!(icon));
-                }
-                say(json!({"t": "icons", "map": map}));
+                let keys: Vec<_> = keys.into_iter().filter(|k| names.contains_key(k)).collect();
+                say(json!({"t": "icons", "map": icons(&keys)}));
                 continue;
             }
             Ok(Cmd::End(list)) => {
@@ -344,10 +373,33 @@ pub fn watch(p: EventLoopProxy<Msg>, commands: Receiver<Cmd>, window: isize) {
                 continue;
             }
             Ok(Cmd::Reveal(key)) => {
-                if names.contains_key(&key) {
-                    let args = HSTRING::from(format!("/select,\"{key}\""));
-                    unsafe { ShellExecuteW(None, w!("open"), w!("explorer.exe"), &args, None, SW_SHOWNORMAL) };
+                if names.contains_key(&key) || boot.contains(&key) {
+                    reveal(&key);
                 }
+                continue;
+            }
+            Ok(Cmd::Boot) => {
+                let list = startup::list();
+                boot = list.iter().map(|i| i.exe.clone()).collect();
+                say(startup::view(&list));
+                let keys = boot.clone();
+                aside(&p, move |say| say(json!({"t": "icons", "map": icons(&keys)})));
+                continue;
+            }
+            Ok(Cmd::Mark(id, on)) => {
+                aside(&p, move |say| say(json!({"t": "mark", "id": id, "on": on, "ok": startup::set(&id, on)})));
+                continue;
+            }
+            Ok(Cmd::Replace(on)) => {
+                aside(&p, move |say| {
+                    startup::replace(on);
+                    say(json!({"t": "ours", "want": on, "on": startup::replaced()}));
+                });
+                continue;
+            }
+            Ok(Cmd::Force(list)) => {
+                aside(&p, move |say| say(json!({"t": "force", "ok": startup::end(&list)})));
+                next = Instant::now() + Duration::from_millis(1000);
                 continue;
             }
             Ok(Cmd::Close) | Err(RecvTimeoutError::Disconnected) => {

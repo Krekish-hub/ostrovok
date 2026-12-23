@@ -111,9 +111,18 @@ begin
     RegDeleteValue(HKCU, RunKey, 'Ostrovok');
 end;
 
+// Если вместо диспетчера Windows открывался наш, возвращает прежний. Windows спросит разрешение.
+procedure RestoreTaskManager;
+var Value: String; Code: Integer;
+begin
+  if RegQueryStringValue(HKLM64, 'Software\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\taskmgr.exe', 'Debugger', Value) and (Pos('ostrovok-tm.exe', Lowercase(Value)) > 0) then
+    ShellExec('runas', ExpandConstant('{app}\ostrovok.exe'), '--replace off', '', SW_HIDE, ewWaitUntilTerminated, Code);
+end;
+
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var Value: String;
 begin
+  if CurUninstallStep = usUninstall then RestoreTaskManager;
   if CurUninstallStep <> usPostUninstall then Exit;
   if RegQueryStringValue(HKCU, RunKey, 'Ostrovok', Value) and (Pos(Lowercase(ExpandConstant('{app}\')), Lowercase(Value)) > 0) then
     RegDeleteValue(HKCU, RunKey, 'Ostrovok');

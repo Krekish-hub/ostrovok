@@ -67,9 +67,9 @@ pub fn watch(p: EventLoopProxy<Msg>, commands: Receiver<Cmd>) {
 }
 
 /// Пути перетаскиваемых файлов. Пусто, если тянут не файлы: текст, вкладку, письмо.
-fn carried(data: Ref<IDataObject>) -> Vec<String> {
+pub fn carried(data: Option<&IDataObject>) -> Vec<String> {
     let mut out = Vec::new();
-    let Some(data) = data.as_ref() else { return out };
+    let Some(data) = data else { return out };
     unsafe {
         // обычный список файлов понимают все программы
         let list = FORMATETC { cfFormat: CF_HDROP.0, ptd: std::ptr::null_mut(), dwAspect: DVASPECT_CONTENT.0, lindex: -1, tymed: TYMED_HGLOBAL.0 as u32 };
@@ -117,7 +117,7 @@ impl Target_Impl {
 #[allow(non_snake_case)]
 impl IDropTarget_Impl for Target_Impl {
     fn DragEnter(&self, data: Ref<IDataObject>, _: MODIFIERKEYS_FLAGS, _: &POINTL, effect: *mut DROPEFFECT) -> Result<()> {
-        let files = !DRAGGING.load(Ordering::Relaxed) && !carried(data).is_empty();
+        let files = !DRAGGING.load(Ordering::Relaxed) && !carried(data.as_ref()).is_empty();
         self.files.store(files, Ordering::Relaxed);
         self.answer(effect);
         if files {
@@ -138,7 +138,7 @@ impl IDropTarget_Impl for Target_Impl {
     fn Drop(&self, data: Ref<IDataObject>, _: MODIFIERKEYS_FLAGS, _: &POINTL, effect: *mut DROPEFFECT) -> Result<()> {
         self.answer(effect);
         if self.files.swap(false, Ordering::Relaxed) {
-            self.tell(json!({"t": "drop", "paths": carried(data)}));
+            self.tell(json!({"t": "drop", "paths": carried(data.as_ref())}));
         }
         Ok(())
     }
@@ -188,7 +188,7 @@ pub fn catch(area: Option<Hit>) {
     }
 }
 
-fn data_object(paths: &[String]) -> Result<IDataObject> {
+pub fn data_object(paths: &[String]) -> Result<IDataObject> {
     unsafe {
         let ids: Vec<*const ITEMIDLIST> =
             paths.iter().map(|p| ILCreateFromPathW(&HSTRING::from(p.as_str())) as *const _).filter(|p: &*const ITEMIDLIST| !p.is_null()).collect();

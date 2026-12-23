@@ -4,12 +4,14 @@
 mod audio;
 mod bright;
 mod dock;
+mod files;
 mod media;
 mod mouse;
 mod quick;
 mod sensors;
 mod shelf;
 mod start;
+mod startup;
 mod sys;
 mod taskbar;
 mod tasks;
@@ -53,6 +55,7 @@ pub enum Msg {
     Reposition,
     ToDock(Value),
     ToTasks(Value),
+    ToFiles(Value),
     /// Курсор над нижней панелью и его место по горизонтали, в пикселях экрана.
     DockHover(bool, i32),
     DockReady,
@@ -390,27 +393,7 @@ struct Tasks {
 
 impl Tasks {
     fn new(target: &EventLoopWindowTarget<Msg>, context: &mut WebContext, proxy: &EventLoopProxy<Msg>) -> Option<Tasks> {
-        let size = LogicalSize::new(940.0, 660.0);
-        let window = WindowBuilder::new()
-            .with_title("Диспетчер")
-            .with_inner_size(size)
-            .with_min_inner_size(LogicalSize::new(680.0, 420.0))
-            .with_visible(false)
-            .build(target)
-            .ok()?;
-        // на том экране, где сейчас нет игры
-        if let Some((m, _)) = monitor(&window) {
-            let own = window.outer_size();
-            window.set_outer_position(PhysicalPosition::new(m.x + (m.w - own.width as i32) / 2, m.y + (m.h - own.height as i32) / 2));
-        }
-        // заголовок того же цвета, что и окно
-        unsafe {
-            use windows::Win32::Graphics::Dwm::*;
-            let h = windows::Win32::Foundation::HWND(window.hwnd() as _);
-            let (dark, back) = (1i32, 0x120F0Fu32);
-            let _ = DwmSetWindowAttribute(h, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark as *const _ as _, 4);
-            let _ = DwmSetWindowAttribute(h, DWMWA_CAPTION_COLOR, &back as *const _ as _, 4);
-        }
+        let window = frame(target, "Диспетчер", (940.0, 660.0), (680.0, 420.0))?;
         let ipc = proxy.clone();
         let webview = WebViewBuilder::new_with_web_context(context)
             .with_background_color((15, 15, 18, 255))
@@ -433,6 +416,67 @@ impl Tasks {
         let h = window.hwnd();
         spawn(proxy, "tasks", move |p| tasks::watch(p, commands, h));
         Some(Tasks { webview, window, to })
+    }
+}
+
+/// Обычное окно со своей страницей: на экране без игры, заголовок одного цвета с содержимым.
+fn frame(target: &EventLoopWindowTarget<Msg>, title: &str, size: (f64, f64), min: (f64, f64)) -> Option<Window> {
+    let window = WindowBuilder::new()
+        .with_title(title)
+        .with_inner_size(LogicalSize::new(size.0, size.1))
+        .with_min_inner_size(LogicalSize::new(min.0, min.1))
+        .with_visible(false)
+        .build(target)
+        .ok()?;
+    if let Some((m, _)) = monitor(&window) {
+        let own = window.outer_size();
+        window.set_outer_position(PhysicalPosition::new(m.x + (m.w - own.width as i32) / 2, m.y + (m.h - own.height as i32) / 2));
+    }
+    unsafe {
+        use windows::Win32::Graphics::Dwm::*;
+        let h = windows::Win32::Foundation::HWND(window.hwnd() as _);
+        let (dark, back) = (1i32, 0x120F0Fu32);
+        let _ = DwmSetWindowAttribute(h, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark as *const _ as _, 4);
+        let _ = DwmSetWindowAttribute(h, DWMWA_CAPTION_COLOR, &back as *const _ as _, 4);
+    }
+    Some(window)
+}
+
+/// Окно проводника. Живёт, только пока открыто.
+struct Files {
+    webview: WebView,
+    window: Window,
+    /// С какой папки начать: страница спросит, когда будет готова.
+    path: String,
+}
+
+impl Files {
+    fn new(target: &EventLoopWindowTarget<Msg>, context: &mut WebContext, proxy: &EventLoopProxy<Msg>, path: String) -> Option<Files> {
+        let window = frame(target, "Проводник", (1060.0, 700.0), (640.0, 420.0))?;
+        let ipc = proxy.clone();
+        let webview = WebViewBuilder::new_with_web_context(context)
+            .with_background_color((15, 15, 18, 255))
+            .with_browser_accelerator_keys(false)
+            .with_asynchronous_custom_protocol("island".into(), |_, req, answer| files::serve(req.uri(), answer))
+            .with_ipc_handler(move |req| {
+                if let Ok(v) = serde_json::from_str(req.body()) {
+                    let _ = ipc.send_event(Msg::Ipc(v));
+                }
+            })
+            .with_url("island://localhost/files")
+            .build(&window)
+            .ok()?;
+        Some(Files { webview, window, path })
+    }
+
+    fn say(&self, v: &Value) {
+        let _ = self.webview.evaluate_script(&format!("fromNative({v})"));
+    }
+}
+
+impl Drop for Files {
+    fn drop(&mut self) {
+        files::closed();
     }
 }
 
@@ -465,6 +509,12 @@ fn hit_area(window: &Window, (w, h, extra): (f64, f64, f64)) -> Hit {
     }
 }
 
+/// ERROR_BUSY и ERROR_INVALID_STATE: папку с данными держит другой экземпляр движка.
+fn busy(e: &wry::Error) -> bool {
+    let text = format!("{e:?}").to_uppercase();
+    text.contains("0X800700AA") || text.contains("0X8007139F")
+}
+
 /// Имя потока видно в любом измерителе: сразу понятно, кто из них тратит процессор.
 fn spawn(proxy: &EventLoopProxy<Msg>, name: &str, f: impl FnOnce(EventLoopProxy<Msg>) + Send + 'static) {
     let proxy = proxy.clone();
@@ -480,9 +530,14 @@ fn main() {
         sensors::serve();
         return;
     }
+    if let Some(code) = startup::job() {
+        std::process::exit(code);
+    }
     if !sys::single_instance() {
         return;
     }
+
+    sys::free_engine();
 
     let event_loop = EventLoopBuilder::<Msg>::with_user_event().build();
     let proxy = event_loop.create_proxy();
@@ -509,27 +564,46 @@ fn main() {
     let mut context = WebContext::new(Some(sys::data_dir()));
     let ipc = proxy.clone();
 
-    let webview = WebViewBuilder::new_with_web_context(&mut context)
-        .with_transparent(true)
-        .with_focused(false)
-        // Ctrl+R, F5 и печать страницы островку не нужны
-        .with_browser_accelerator_keys(false)
-        .with_custom_protocol("island".into(), |_, _| {
-            wry::http::Response::builder()
-                .header("Content-Type", "text/html; charset=utf-8")
-                .body(Cow::Borrowed(HTML.as_bytes()))
-                .unwrap()
-        })
-
-        .with_ipc_handler(move |req| {
-            if let Ok(v) = serde_json::from_str(req.body()) {
-                let _ = ipc.send_event(Msg::Ipc(v));
+    // движок прежнего островка закрывается чуть позже его самого, и папка с данными ещё занята:
+    // так бывает сразу после обновления или сбоя
+    let began = Instant::now();
+    let webview = loop {
+        let ipc = ipc.clone();
+        let made = WebViewBuilder::new_with_web_context(&mut context)
+            .with_transparent(true)
+            .with_focused(false)
+            // Ctrl+R, F5 и печать страницы островку не нужны
+            .with_browser_accelerator_keys(false)
+            .with_custom_protocol("island".into(), |_, _| {
+                wry::http::Response::builder()
+                    .header("Content-Type", "text/html; charset=utf-8")
+                    .body(Cow::Borrowed(HTML.as_bytes()))
+                    .unwrap()
+            })
+            .with_ipc_handler(move |req| {
+                if let Ok(v) = serde_json::from_str(req.body()) {
+                    let _ = ipc.send_event(Msg::Ipc(v));
+                }
+            })
+            .with_url("island://localhost/")
+            .build(&window);
+        match made {
+            Err(e) if busy(&e) && began.elapsed() < Duration::from_secs(60) => {
+                #[cfg(debug_assertions)]
+                eprintln!("busy after {} ms: {e:?}", began.elapsed().as_millis());
+                // общие настройки движка запомнили прошлую попытку: начинаем с чистых
+                context = WebContext::new(Some(sys::data_dir()));
+                std::thread::sleep(Duration::from_millis(300));
             }
-        })
-        .with_url("island://localhost/")
-        .build(&window);
+            r => break r,
+        }
+    };
     let webview = match webview {
         Ok(w) => w,
+        Err(e) if busy(&e) => {
+            sys::alert("Прежний островок ещё закрывается. Запустите новый через минуту, а если не поможет, перезагрузите компьютер.");
+            return;
+        }
         Err(e) => {
             sys::alert(&format!(
                 "Не удалось запустить WebView2.\n\nУстановите «Microsoft Edge WebView2 Runtime» с сайта Microsoft и запустите островок снова.\n\n{e}"
@@ -548,6 +622,7 @@ fn main() {
     let mut queues = Some((wanted, commands, files, updates, starts, hides, docks));
     let mut dock: Option<Dock> = None;
     let mut manager: Option<Tasks> = None;
+    let mut explorer: Option<Files> = None;
     let main_proxy = proxy.clone();
     let mut meter = false; // интерфейс показывает полоски музыки
     let mut fullscreen = false;
@@ -577,6 +652,10 @@ fn main() {
         if let Event::WindowEvent { event: WindowEvent::CloseRequested, window_id, .. } = &event {
             if manager.as_ref().is_some_and(|m| m.window.id() == *window_id) {
                 manager = None;
+                return;
+            }
+            if explorer.as_ref().is_some_and(|m| m.window.id() == *window_id) {
+                explorer = None;
                 return;
             }
             *flow = ControlFlow::Exit;
@@ -637,6 +716,11 @@ fn main() {
                     let _ = m.webview.evaluate_script(&format!("fromNative({v})"));
                 }
             }
+            Msg::ToFiles(v) => {
+                if let Some(f) = &explorer {
+                    f.say(&v);
+                }
+            }
             Msg::DockHover(on, x) => {
                 if let Some(d) = &dock {
                     let _ = d.window.set_ignore_cursor_events(!on);
@@ -667,6 +751,7 @@ fn main() {
                         spawn(&proxy, "sys watch_meter", sys::watch_meter);
                         spawn(&proxy, "start watch_hotkey", start::watch_hotkey);
                         spawn(&proxy, "dock watch_cursor", dock::watch_cursor);
+                        spawn(&proxy, "startup watch", startup::watch);
                         if let Some((wanted, commands, files, updates, starts, hides, docks)) = queues.take() {
                             spawn(&proxy, "dock", move |p| dock::watch(p, docks));
                             spawn(&proxy, "taskbar", move |p| taskbar::watch(p, hides));
@@ -764,6 +849,37 @@ fn main() {
                         }
                     }
                 }
+                "files" => {
+                    let path = v["path"].as_str().unwrap_or("").to_string();
+                    let Some(f) = &explorer else {
+                        if v["do"].is_null() {
+                            explorer = Files::new(target, context, &main_proxy, path);
+                        }
+                        return;
+                    };
+                    match v["do"].as_str() {
+                        None => {
+                            f.window.set_minimized(false);
+                            f.window.set_focus();
+                            if !path.is_empty() {
+                                f.say(&json!({"t": "go", "path": path}));
+                            }
+                        }
+                        Some("ready") => {
+                            f.window.set_visible(true);
+                            f.window.set_focus();
+                            let _ = f.webview.focus();
+                            f.say(&json!({"t": "start", "path": f.path}));
+                        }
+                        Some("title") => f.window.set_title(v["text"].as_str().unwrap_or("Проводник")),
+                        // наружу: дальше файлы ведёт сама Windows
+                        Some("drag") => {
+                            let ok = shelf::drag(&shelf::paths(&v));
+                            f.say(&json!({"t": "dragged", "ok": ok}));
+                        }
+                        _ => files::handle(&main_proxy, f.window.hwnd(), &v),
+                    }
+                }
                 "tasks" => {
                     let Some(what) = v["do"].as_str() else {
                         // открыть, а если уже открыт, показать
@@ -772,6 +888,7 @@ fn main() {
                         } else if let Some(m) = &manager {
                             m.window.set_minimized(false);
                             m.window.set_focus();
+                            startup::shown();
                         }
                         return;
                     };
@@ -782,10 +899,18 @@ fn main() {
                             m.window.set_visible(true);
                             m.window.set_focus();
                             let _ = m.webview.focus();
+                            startup::shown();
                             tasks::Cmd::Ready
                         }
+                        "boot" => tasks::Cmd::Boot,
+                        "mark" => tasks::Cmd::Mark(text("id"), v["on"] == true),
+                        "replace" => tasks::Cmd::Replace(v["on"] == true),
+                        "original" => return startup::real(),
                         "icons" => tasks::Cmd::Icons(v["keys"].as_array().into_iter().flatten().filter_map(|i| i.as_str().map(String::from)).collect()),
-                        "end" => tasks::Cmd::End(v["list"].as_array().into_iter().flatten().filter_map(|p| Some((p[0].as_u64()? as u32, p[1].as_str()?.parse().ok()?))).collect()),
+                        "end" | "force" => {
+                            let list = v["list"].as_array().into_iter().flatten().filter_map(|p| Some((p[0].as_u64()? as u32, p[1].as_str()?.parse().ok()?))).collect();
+                            if what == "end" { tasks::Cmd::End(list) } else { tasks::Cmd::Force(list) }
+                        }
                         "reveal" => tasks::Cmd::Reveal(text("key")),
                         _ => return,
                     });
