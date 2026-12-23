@@ -1,0 +1,123 @@
+; Установщик островка: ISCC /DAppVersion=1.2.3 installer\ostrovok.iss
+; Ставится для одного пользователя, без прав администратора. Обновление запускает его же с ключом /UPDATE.
+#ifndef AppVersion
+  #error Нужна версия: /DAppVersion=1.2.3
+#endif
+
+[Setup]
+AppId={{7E0B5C52-6E0C-4C1B-9C1B-0A5D3F1E8B47}
+AppName=Островок
+AppVersion={#AppVersion}
+AppVerName=Островок {#AppVersion}
+AppPublisher=Krekish-hub
+AppPublisherURL=https://github.com/Krekish-hub/ostrovok
+VersionInfoVersion={#AppVersion}
+DefaultDirName={autopf}\Ostrovok
+PrivilegesRequired=lowest
+DisableProgramGroupPage=yes
+DisableDirPage=yes
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
+MinVersion=10.0.17763
+CloseApplications=no
+WizardStyle=modern
+SetupIconFile=..\assets\ostrovok.ico
+UninstallDisplayIcon={app}\ostrovok.exe
+UninstallDisplayName=Островок
+Compression=lzma2/max
+SolidCompression=yes
+OutputDir=..\target\installer
+OutputBaseFilename=ostrovok-setup-{#AppVersion}
+
+[Languages]
+Name: "ru"; MessagesFile: "compiler:Languages\Russian.isl"
+
+[Tasks]
+Name: "autostart"; Description: "Запускать островок вместе с Windows"
+Name: "desktop"; Description: "Значок на рабочем столе"; Flags: unchecked
+
+[Files]
+Source: "..\target\release\ostrovok.exe"; DestDir: "{app}"; Flags: ignoreversion
+
+[Icons]
+Name: "{autoprograms}\Островок"; Filename: "{app}\ostrovok.exe"
+Name: "{autodesktop}\Островок"; Filename: "{app}\ostrovok.exe"; Tasks: desktop
+
+[Run]
+Filename: "{app}\ostrovok.exe"; Description: "Открыть островок"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\ostrovok.exe"; Flags: nowait; Check: IsUpdate
+
+[UninstallDelete]
+Type: filesandordirs; Name: "{localappdata}\Ostrovok\update"
+
+[Code]
+const
+  RunKey = 'Software\Microsoft\Windows\CurrentVersion\Run';
+  WM_CLOSE = 16;
+
+function IsUpdate: Boolean;
+var I: Integer;
+begin
+  Result := False;
+  for I := 1 to ParamCount do
+    if CompareText(ParamStr(I), '/UPDATE') = 0 then Result := True;
+end;
+
+// Просит открытый островок закрыться и ждёт до 10 секунд.
+function IslandClosed: Boolean;
+var I: Integer; H: HWND;
+begin
+  for I := 1 to 50 do
+  begin
+    if not CheckForMutexes('Local\OstrovokIsland') then
+    begin
+      Result := True;
+      Exit;
+    end;
+    H := FindWindowByWindowName('Островок');
+    if (H <> 0) and (I mod 10 = 1) then PostMessage(H, WM_CLOSE, 0, 0);
+    Sleep(200);
+  end;
+  Result := False;
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  Result := '';
+  if not IslandClosed then
+    Result := 'Островок сейчас открыт. Закройте его: настройки островка, кнопка «Закрыть». Потом запустите установку снова.';
+end;
+
+function InitializeUninstall: Boolean;
+begin
+  Result := IslandClosed;
+  if not Result and not UninstallSilent then
+    MsgBox('Островок сейчас открыт. Закройте его и повторите удаление.', mbInformation, MB_OK);
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+var Exe: String;
+begin
+  if CurStep <> ssPostInstall then Exit;
+  Exe := '"' + ExpandConstant('{app}\ostrovok.exe') + '"';
+  if IsUpdate then
+  begin
+    // автозапуск мог быть выключен в самом островке: выбор сохраняем, поправляем только путь
+    if RegValueExists(HKCU, RunKey, 'Ostrovok') then RegWriteStringValue(HKCU, RunKey, 'Ostrovok', Exe);
+  end
+  else if WizardIsTaskSelected('autostart') then
+    RegWriteStringValue(HKCU, RunKey, 'Ostrovok', Exe)
+  else
+    RegDeleteValue(HKCU, RunKey, 'Ostrovok');
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var Value: String;
+begin
+  if CurUninstallStep <> usPostUninstall then Exit;
+  if RegQueryStringValue(HKCU, RunKey, 'Ostrovok', Value) and (Pos(Lowercase(ExpandConstant('{app}\')), Lowercase(Value)) > 0) then
+    RegDeleteValue(HKCU, RunKey, 'Ostrovok');
+  if not UninstallSilent and DirExists(ExpandConstant('{localappdata}\Ostrovok')) then
+    if MsgBox('Удалить и настройки островка (выбранные кружки, список полки)? Сами файлы с полки останутся на месте.', mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES then
+      DelTree(ExpandConstant('{localappdata}\Ostrovok'), True, True, True);
+end;

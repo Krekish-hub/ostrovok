@@ -1,0 +1,429 @@
+//! Всё, что берём из Windows: курсор, батарея, нагрузка, громкость, уведомления, автозапуск.
+use crate::{shelf, Hit, Msg};
+use serde_json::{json, Value};
+use std::collections::HashSet;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::sleep;
+use std::time::{Duration, Instant};
+use tao::event_loop::EventLoopProxy;
+use windows::core::{w, Interface, Result, HSTRING, PCWSTR};
+use windows::Foundation::Size;
+use windows::Storage::Streams::{DataReader, IRandomAccessStreamWithContentType};
+use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST};
+use windows::Win32::Media::Audio::Endpoints::{IAudioEndpointVolume, IAudioMeterInformation};
+use windows::Win32::Media::Audio::*;
+use windows::Win32::System::Com::*;
+use windows::Win32::System::Power::*;
+use windows::Win32::System::Registry::*;
+use windows::Win32::System::SystemInformation::*;
+use windows::Win32::System::Threading::*;
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
+use windows::Win32::UI::Shell::*;
+use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::UI::Notifications::Management::*;
+use windows::UI::Notifications::*;
+
+type Proxy = EventLoopProxy<Msg>;
+
+fn ui(p: &Proxy, v: Value) {
+    let _ = p.send_event(Msg::ToUi(v));
+}
+
+pub fn single_instance() -> bool {
+    unsafe {
+        // дескриптор намеренно не закрываем: он живёт, пока жива программа
+        let mutex = CreateMutexW(None, false, w!("Local\\OstrovokIsland"));
+        mutex.is_ok() && GetLastError() != ERROR_ALREADY_EXISTS
+    }
+}
+
+pub fn data_dir() -> PathBuf {
+    let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+    base.join("Ostrovok")
+}
+
+pub fn alert(text: &str) {
+    unsafe { MessageBoxW(None, &HSTRING::from(text), w!("Островок"), MB_OK | MB_ICONWARNING) };
+}
+
+pub fn open(uri: &str) {
+    unsafe { ShellExecuteW(None, w!("open"), &HSTRING::from(uri), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL) };
+}
+
+// ---------- курсор ----------
+
+/// Прямо сейчас что-то перетаскивают: Windows показывает картинку под курсором в окне `SysDragImage`.
+fn something_dragged() -> bool {
+    unsafe {
+        let mut h = HWND::default();
+        while let Ok(next) = FindWindowExW(None, Some(h), w!("SysDragImage"), PCWSTR::null()) {
+            if IsWindowVisible(next).as_bool() {
+                return true;
+            }
+            h = next;
+        }
+    }
+    false
+}
+
+/// Окно пропускает клики насквозь, пока курсор не окажется над самим островком.
+pub fn watch_cursor(p: Proxy, area: Arc<Mutex<Hit>>) {
+    let mut inside = false;
+    // 0: ничего, 1: курсор с нажатой кнопкой над островком, 2: к островку несут файл
+    let mut near = 0;
+    let mut spread = Hit::default();
+    loop {
+        let mut c = POINT::default();
+        if !shelf::DRAGGING.load(Ordering::Relaxed) && unsafe { GetCursorPos(&mut c) }.is_ok() {
+            let a = *area.lock().unwrap();
+            let now = c.x >= a.left && c.x < a.right && c.y >= a.top && c.y < a.bottom;
+            // нажатую кнопку не прерываем: тянут громкость или перетаскивают чужое окно
+            let pressed = unsafe { GetAsyncKeyState(VK_LBUTTON.0 as i32) } < 0;
+            // файл несут к островку: раскрываемся заранее, чтобы в него было легко попасть
+            let close = c.x >= a.left - 90 && c.x < a.right + 90 && c.y >= a.top && c.y < a.bottom + 60;
+            let carried = match pressed && !inside {
+                true if close && (near == 2 || something_dragged()) => 2,
+                // картинки может и не быть. Окном, которое двигает мышь, мы не мешаем: оно держит её само
+                true if now => 1,
+                _ => 0,
+            };
+            if carried != near {
+                if near > 0 && !pressed {
+                    // кнопку отпустили: даём Windows отдать файл окну, пока оно не прозрачное
+                    sleep(Duration::from_millis(250));
+                }
+                near = carried;
+                shelf::catch((near > 0).then_some(a));
+                spread = a;
+                if p.send_event(Msg::Near { catch: near > 0, hint: near == 2 }).is_err() {
+                    return;
+                }
+            }
+            // островок под файлом растёт, ловушка растёт вместе с ним
+            if near > 0 && spread != a {
+                shelf::catch(Some(a));
+                spread = a;
+            }
+            if now != inside && !pressed {
+                inside = now;
+                if p.send_event(Msg::Hover(now)).is_err() {
+                    return;
+                }
+            }
+        }
+        sleep(Duration::from_millis(25));
+    }
+}
+
+// ---------- система ----------
+
+fn cpu_times() -> (u64, u64) {
+    let (mut idle, mut kernel, mut user) = Default::default();
+    unsafe {
+        let _ = GetSystemTimes(Some(&mut idle), Some(&mut kernel), Some(&mut user));
+    }
+    let n = |f: FILETIME| ((f.dwHighDateTime as u64) << 32) | f.dwLowDateTime as u64;
+    (n(idle), n(kernel) + n(user)) // время ядра уже включает простой
+}
+
+fn ram() -> u32 {
+    let mut m = MEMORYSTATUSEX { dwLength: size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
+    unsafe {
+        let _ = GlobalMemoryStatusEx(&mut m);
+    }
+    m.dwMemoryLoad
+}
+
+/// (процент, если батарея есть; подключено ли питание)
+fn battery() -> (Option<u8>, bool) {
+    let mut s = SYSTEM_POWER_STATUS::default();
+    if unsafe { GetSystemPowerStatus(&mut s) }.is_err() {
+        return (None, false);
+    }
+    let present = s.BatteryFlag & 128 == 0 && s.BatteryLifePercent <= 100;
+    (present.then_some(s.BatteryLifePercent), s.ACLineStatus == 1)
+}
+
+/// Активное окно закрывает весь свой монитор. Прозрачные оверлеи поверх экрана активными не бывают.
+fn foreground_covers_monitor() -> bool {
+    unsafe {
+        let w = GetForegroundWindow();
+        if w.is_invalid() || w == GetShellWindow() {
+            return false;
+        }
+        let mut r = RECT::default();
+        let mut m = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        let ok = GetWindowRect(w, &mut r).is_ok()
+            && GetMonitorInfoW(MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST), &mut m).as_bool();
+        let s = m.rcMonitor;
+        ok && r.left <= s.left && r.top <= s.top && r.right >= s.right && r.bottom >= s.bottom
+    }
+}
+
+pub fn fullscreen() -> bool {
+    match unsafe { SHQueryUserNotificationState() } {
+        Ok(QUNS_RUNNING_D3D_FULL_SCREEN | QUNS_PRESENTATION_MODE) => true,
+        // «занято» Windows сообщает и из-за прозрачных оверлеев, поэтому проверяем активное окно
+        Ok(QUNS_BUSY) => foreground_covers_monitor(),
+        _ => false,
+    }
+}
+
+fn screen() -> (i32, i32) {
+    unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) }
+}
+
+pub fn watch_system(p: Proxy) {
+    let mut before = cpu_times();
+    let mut hidden = false;
+    let mut sent = Value::Null;
+    loop {
+        sleep(Duration::from_millis(1000));
+        let now = cpu_times();
+        let total = now.1.saturating_sub(before.1).max(1);
+        let idle = now.0.saturating_sub(before.0).min(total);
+        before = now;
+        let (batt, ac) = battery();
+        let v = json!({"t": "sys", "cpu": 100 - idle * 100 / total, "ram": ram(), "batt": batt, "ac": ac});
+        if v != sent {
+            ui(&p, v.clone());
+            sent = v;
+        }
+        let full = fullscreen();
+        if full != hidden {
+            hidden = full;
+            let _ = p.send_event(Msg::Fullscreen(full));
+        }
+        // разрешение, масштаб и главный экран меняются в несколько шагов, поэтому сверяем место каждый раз
+        let _ = p.send_event(Msg::Reposition);
+    }
+}
+
+// ---------- громкость ----------
+
+fn endpoint<T: Interface>() -> Result<T> {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED); // на потоке окна COM уже включён, это не ошибка
+        let all: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+        all.GetDefaultAudioEndpoint(eRender, eConsole)?.Activate(CLSCTX_ALL, None)
+    }
+}
+
+fn read_volume(e: &IAudioEndpointVolume) -> Result<(i32, bool)> {
+    unsafe { Ok(((e.GetMasterVolumeLevelScalar()? * 100.0).round() as i32, e.GetMute()?.as_bool())) }
+}
+
+pub fn set_volume(v: f32) {
+    if let Ok(e) = endpoint::<IAudioEndpointVolume>() {
+        unsafe {
+            let _ = e.SetMasterVolumeLevelScalar(v.clamp(0.0, 1.0), std::ptr::null());
+            let _ = e.SetMute(false, std::ptr::null());
+        }
+    }
+}
+
+pub fn set_mute(on: bool) {
+    if let Ok(e) = endpoint::<IAudioEndpointVolume>() {
+        unsafe {
+            let _ = e.SetMute(on, std::ptr::null());
+        }
+    }
+}
+
+pub fn watch_volume(p: Proxy) {
+    let mut last = None;
+    let mut device: Option<IAudioEndpointVolume> = endpoint().ok();
+    let mut checked = Instant::now();
+    let mut quiet = true;
+    loop {
+        // раз в 2 секунды заново спрашиваем устройство: могли подключить наушники
+        if checked.elapsed() > Duration::from_secs(2) {
+            device = endpoint().ok();
+            checked = Instant::now();
+            quiet = true;
+        }
+        if let Some(now) = device.as_ref().and_then(|e| read_volume(e).ok()) {
+            if last != Some(now) {
+                ui(&p, json!({"t": "vol", "v": now.0, "mute": now.1, "quiet": last.is_none() || quiet}));
+                last = Some(now);
+            }
+            quiet = false;
+        }
+        sleep(Duration::from_millis(80));
+    }
+}
+
+/// Нужен ли сейчас уровень звука: полоски музыки видны на экране.
+pub static METER: AtomicBool = AtomicBool::new(false);
+
+/// Уровень звука для полосок музыки, 30 раз в секунду и только пока их видно.
+pub fn watch_meter(p: Proxy) {
+    let mut device: Option<IAudioMeterInformation> = None;
+    let mut checked = Instant::now();
+    let mut last = -1;
+    loop {
+        if !METER.load(Ordering::Relaxed) {
+            device = None;
+            sleep(Duration::from_millis(200));
+            continue;
+        }
+        if device.is_none() || checked.elapsed() > Duration::from_secs(2) {
+            device = endpoint().ok();
+            checked = Instant::now();
+        }
+        let peak = device.as_ref().and_then(|d| unsafe { d.GetPeakValue() }.ok()).unwrap_or(0.0);
+        let now = (peak * 1000.0) as i32;
+        if now != last || now > 0 {
+            last = now;
+            ui(&p, json!({"t": "lvl", "v": now}));
+        }
+        sleep(Duration::from_millis(33));
+    }
+}
+
+// ---------- уведомления ----------
+
+fn base64(bytes: &[u8]) -> String {
+    const A: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len() * 4 / 3 + 4);
+    for c in bytes.chunks(3) {
+        let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
+        for i in 0..4 {
+            out.push(if i <= c.len() { A[(n >> (18 - 6 * i)) as usize & 63] as char } else { '=' });
+        }
+    }
+    out
+}
+
+fn logo(n: &UserNotification) -> Result<String> {
+    data_url(&n.AppInfo()?.DisplayInfo()?.GetLogo(Size { Width: 64.0, Height: 64.0 })?.OpenReadAsync()?.join()?)
+}
+
+/// Картинка из Windows в виде, который понимает CSS.
+pub fn data_url(stream: &IRandomAccessStreamWithContentType) -> Result<String> {
+    let size = stream.Size()?;
+    if size == 0 || size > 3_000_000 {
+        return Err(E_FAIL.into());
+    }
+    let size = size as u32;
+    let kind = stream.ContentType().map(|s| s.to_string()).unwrap_or_default();
+    let kind = if kind.starts_with("image/") { kind } else { "image/png".into() };
+    let reader = DataReader::CreateDataReader(stream)?;
+    let got = reader.LoadAsync(size)?.join()?;
+    let mut buf = vec![0u8; got as usize];
+    reader.ReadBytes(&mut buf)?;
+    Ok(format!("data:{kind};base64,{}", base64(&buf)))
+}
+
+fn describe(n: &UserNotification) -> Result<Value> {
+    let app = n.AppInfo().and_then(|a| a.DisplayInfo()).and_then(|d| d.DisplayName());
+    let app = app.map(|s| s.to_string()).unwrap_or_default();
+    let lines: Vec<String> = n
+        .Notification()?
+        .Visual()?
+        .GetBinding(&KnownNotificationBindings::ToastGeneric()?)?
+        .GetTextElements()?
+        .into_iter()
+        .filter_map(|t| t.Text().ok().map(|s| s.to_string().replace(['\r', '\n'], " ")))
+        .collect();
+    Ok(json!({
+        "t": "note",
+        "app": if app.is_empty() { "Windows".into() } else { app },
+        "title": lines.first(),
+        "text": lines.get(1..).unwrap_or(&[]).join(" "),
+        "icon": logo(n).ok(),
+    }))
+}
+
+pub fn watch_notifications(p: Proxy) {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+    }
+    let mut seen: Option<HashSet<u32>> = None; // None: первый проход, старые уведомления не показываем
+    let mut allowed = None;
+    loop {
+        let found = (|| -> Result<Vec<UserNotification>> {
+            let l = UserNotificationListener::Current()?;
+            if l.GetAccessStatus()? != UserNotificationListenerAccessStatus::Allowed
+                && (allowed.is_some() || l.RequestAccessAsync()?.join()? != UserNotificationListenerAccessStatus::Allowed)
+            {
+                return Err(E_ACCESSDENIED.into());
+            }
+            Ok(l.GetNotificationsAsync(NotificationKinds::Toast)?.join()?.into_iter().collect())
+        })();
+        if allowed != Some(found.is_ok()) {
+            allowed = Some(found.is_ok());
+            ui(&p, json!({"t": "access", "ok": found.is_ok()}));
+        }
+        let Ok(list) = found else {
+            sleep(Duration::from_secs(3));
+            continue;
+        };
+        let ids: HashSet<u32> = list.iter().filter_map(|n| n.Id().ok()).collect();
+        if let Some(old) = &seen {
+            for n in &list {
+                if n.Id().is_ok_and(|id| !old.contains(&id)) {
+                    if let Ok(v) = describe(n) {
+                        ui(&p, v);
+                    }
+                }
+            }
+        }
+        seen = Some(ids);
+        sleep(Duration::from_millis(700));
+    }
+}
+
+// ---------- автозапуск ----------
+
+const RUN: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
+const NAME: PCWSTR = w!("Ostrovok");
+
+pub fn autostart() -> bool {
+    unsafe { RegGetValueW(HKEY_CURRENT_USER, RUN, NAME, RRF_RT_REG_SZ, None, None, None) }.is_ok()
+}
+
+pub fn set_autostart(on: bool) {
+    unsafe {
+        if !on {
+            let _ = RegDeleteKeyValueW(HKEY_CURRENT_USER, RUN, NAME);
+        } else if let Ok(exe) = std::env::current_exe() {
+            let v: Vec<u16> = format!("\"{}\"\0", exe.display()).encode_utf16().collect();
+            let _ = RegSetKeyValueW(HKEY_CURRENT_USER, RUN, NAME, REG_SZ.0, Some(v.as_ptr().cast()), (v.len() * 2) as u32);
+        }
+    }
+}
+
+// ---------- самопроверка: ostrovok.exe --selftest пишет отчёт рядом с данными ----------
+
+pub fn selftest() {
+    let a = cpu_times();
+    sleep(Duration::from_millis(300));
+    let b = cpu_times();
+    let was = autostart();
+    set_autostart(true);
+    let on = autostart();
+    set_autostart(false);
+    let off = autostart();
+    if was {
+        set_autostart(true);
+    }
+    let listener = UserNotificationListener::Current().and_then(|l| l.GetAccessStatus()).map(|s| s.0);
+    let report = format!(
+        "cpu busy/total: {}/{}\nram: {}\nbattery: {:?}\nfullscreen: {}\nscreen: {:?}\nvolume: {:?}\nautostart on/off: {on}/{off}\nnotifications: {listener:?}\nbase64: {}\n",
+        (b.1 - a.1).saturating_sub(b.0 - a.0), b.1 - a.1, ram(), battery(), fullscreen(), screen(),
+        endpoint().and_then(|e: IAudioEndpointVolume| read_volume(&e)), base64(b"island!"),
+    );
+    let report = format!("{report}brightness: {}\n", crate::bright::probe());
+    let report = format!("{report}sound:{}\n", crate::audio::probe());
+    let report = format!("{report}mouse: {}\n", crate::mouse::probe());
+    let report = format!("{report}sensors: {}\n", crate::sensors::probe());
+    let exe = std::env::current_exe().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+    let folder = data_dir().to_string_lossy().into_owned();
+    let report = format!("{report}shelf (2 expected): {:?}\n", crate::shelf::probe(&[exe, folder]));
+    let _ = std::fs::create_dir_all(data_dir());
+    let _ = std::fs::write(data_dir().join("selftest.txt"), report);
+}

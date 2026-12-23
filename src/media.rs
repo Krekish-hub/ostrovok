@@ -1,0 +1,135 @@
+//! Музыка: то, что играет в любом плеере или браузере, через системное управление мультимедиа Windows.
+use crate::{sys, Msg};
+use serde_json::{json, Value};
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::time::Duration;
+use tao::event_loop::EventLoopProxy;
+use windows::core::Result;
+use windows::Media::Control::{
+    GlobalSystemMediaTransportControlsSession as Session, GlobalSystemMediaTransportControlsSessionManager as Manager,
+    GlobalSystemMediaTransportControlsSessionPlaybackStatus as Status,
+};
+use windows::Win32::Foundation::E_FAIL;
+use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
+
+pub enum Cmd {
+    Toggle,
+    Next,
+    Prev,
+    /// Место в треке, секунды.
+    Seek(f64),
+}
+
+const TICK: Duration = Duration::from_millis(400);
+/// Обложка часто приходит позже названия, поэтому после смены трека перечитываем её несколько раз.
+const ART_TRIES: u32 = 8;
+
+/// Время Windows (сотни наносекунд с 1601 года) в миллисекунды Unix, как `Date.now()` в интерфейсе.
+fn unix_ms(t: i64) -> i64 {
+    (t / 10_000 - 11_644_473_600_000).max(0)
+}
+
+fn snapshot(s: &Session) -> Result<Value> {
+    let props = s.TryGetMediaPropertiesAsync()?.join()?;
+    let title = props.Title()?.to_string();
+    if title.is_empty() {
+        return Err(E_FAIL.into()); // между треками плеер на миг отдаёт пустоту
+    }
+    let info = s.GetPlaybackInfo()?;
+    let can = info.Controls()?;
+    let time = s.GetTimelineProperties()?;
+    let start = time.StartTime()?.Duration;
+    let secs = |t: i64| (t - start).max(0) as f64 / 1e7;
+    Ok(json!({
+        "t": "media",
+        "title": title,
+        "artist": props.Artist()?.to_string(),
+        "playing": info.PlaybackStatus()? == Status::Playing,
+        "pos": secs(time.Position()?.Duration),
+        "dur": secs(time.EndTime()?.Duration),
+        "at": unix_ms(time.LastUpdatedTime()?.UniversalTime),
+        "seek": can.IsPlaybackPositionEnabled()?,
+        "next": can.IsNextEnabled()?,
+        "prev": can.IsPreviousEnabled()?,
+    }))
+}
+
+fn art(s: &Session) -> Result<String> {
+    let stream = s.TryGetMediaPropertiesAsync()?.join()?.Thumbnail()?.OpenReadAsync()?.join()?;
+    sys::data_url(&stream)
+}
+
+fn run(s: &Session, cmd: Cmd) -> Result<bool> {
+    match cmd {
+        Cmd::Toggle => s.TryTogglePlayPauseAsync()?.join(),
+        Cmd::Next => s.TrySkipNextAsync()?.join(),
+        Cmd::Prev => s.TrySkipPreviousAsync()?.join(),
+        Cmd::Seek(to) => {
+            let start = s.GetTimelineProperties()?.StartTime()?.Duration;
+            s.TryChangePlaybackPositionAsync(start + (to.max(0.0) * 1e7) as i64)?.join()
+        }
+    }
+}
+
+pub fn watch(p: EventLoopProxy<Msg>, commands: Receiver<Cmd>) {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+    }
+    let send = |v: Value| p.send_event(Msg::ToUi(v)).is_ok();
+    let mut manager = None;
+    let mut sent = Value::Null;
+    let mut shown_art: Option<String> = None;
+    let mut tries = 0;
+    let mut missing = 0;
+    loop {
+        if manager.is_none() {
+            manager = Manager::RequestAsync().and_then(|r| r.join()).ok();
+        }
+        let session = manager.as_ref().and_then(|m| m.GetCurrentSession().ok());
+        match session.as_ref().and_then(|s| snapshot(s).ok()) {
+            Some(now) => {
+                missing = 0;
+                if now["title"] != sent["title"] || now["artist"] != sent["artist"] {
+                    tries = ART_TRIES;
+                }
+                if now != sent {
+                    if !send(now.clone()) {
+                        return;
+                    }
+                    sent = now;
+                }
+            }
+            None => {
+                missing += 1;
+                let gone = json!({"t": "media", "title": null});
+                // один пустой ответ бывает и при смене трека: островок из-за него не дёргаем
+                if missing >= 3 && sent != gone {
+                    if !send(gone.clone()) {
+                        return;
+                    }
+                    sent = gone;
+                    shown_art = None;
+                    tries = 0;
+                }
+            }
+        }
+        if let (Some(s), true) = (&session, tries > 0 && missing == 0) {
+            tries -= 1;
+            let found = art(s).ok();
+            if found != shown_art && (found.is_some() || tries == 0) {
+                send(json!({"t": "art", "url": found}));
+                shown_art = found;
+            }
+        }
+        match commands.recv_timeout(TICK) {
+            Ok(cmd) => {
+                if let Some(s) = &session {
+                    let _ = run(s, cmd);
+                }
+                std::thread::sleep(Duration::from_millis(60)); // плееру нужно мгновение, чтобы сообщить новое состояние
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return,
+        }
+    }
+}

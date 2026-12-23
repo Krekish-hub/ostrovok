@@ -1,0 +1,269 @@
+//! Островок: окно поверх всех, интерфейс в WebView2, данные из Windows API.
+#![windows_subsystem = "windows"]
+
+mod audio;
+mod bright;
+mod media;
+mod mouse;
+mod sensors;
+mod shelf;
+mod sys;
+mod update;
+
+use serde_json::{json, Value};
+use std::borrow::Cow;
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tao::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
+use tao::event::{Event, StartCause, WindowEvent};
+use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
+use tao::platform::windows::WindowBuilderExtWindows;
+use tao::window::{Window, WindowBuilder};
+use wry::{WebContext, WebViewBuilder};
+
+const HTML: &str = include_str!("../ui/index.html");
+/// Окно всегда одного размера, меняется только островок внутри: так анимация не дёргается.
+const STAGE: (f64, f64) = (480.0, 300.0);
+const TOP: f64 = 8.0;
+
+pub enum Msg {
+    ToUi(Value),
+    Hover(bool),
+    /// К островку что-то несут с нажатой кнопкой. `hint`: точно перетаскивание, пора раскрыться.
+    Near { catch: bool, hint: bool },
+    Fullscreen(bool),
+    Ipc(Value),
+    Reposition,
+}
+
+/// Область островка в пикселях экрана, по ней решаем, чьи сейчас клики.
+#[derive(Clone, Copy, Default, PartialEq)]
+pub struct Hit {
+    pub left: i32,
+    pub top: i32,
+    pub right: i32,
+    pub bottom: i32,
+}
+
+/// Ставит окно по центру главного экрана. Если оно уже там, ничего не трогает.
+fn place(window: &Window) {
+    if let Some(m) = window.primary_monitor() {
+        let size: PhysicalSize<u32> = LogicalSize::new(STAGE.0, STAGE.1).to_physical(m.scale_factor());
+        let x = m.position().x + (m.size().width as i32 - size.width as i32) / 2;
+        let target = PhysicalPosition::new(x, m.position().y);
+        if window.outer_position().ok() != Some(target) {
+            window.set_outer_position(target);
+        }
+        if window.inner_size() != size {
+            window.set_inner_size(size);
+        }
+    }
+}
+
+/// `extra`: место справа под кружок рядом с островком.
+fn hit_area(window: &Window, (w, h, extra): (f64, f64, f64)) -> Hit {
+    let scale = window.scale_factor();
+    let pos = window.inner_position().unwrap_or_default();
+    let center = pos.x as f64 + window.inner_size().width as f64 / 2.0;
+    Hit {
+        left: (center - w / 2.0 * scale) as i32,
+        right: (center + (w / 2.0 + extra) * scale) as i32,
+        // до самого края экрана: курсор, прижатый к верху, тоже считается
+        top: pos.y,
+        bottom: pos.y + ((TOP + h) * scale) as i32,
+    }
+}
+
+fn spawn(proxy: &EventLoopProxy<Msg>, f: impl FnOnce(EventLoopProxy<Msg>) + Send + 'static) {
+    let proxy = proxy.clone();
+    std::thread::spawn(move || f(proxy));
+}
+
+fn main() {
+    if std::env::args().any(|a| a == "--selftest") {
+        sys::selftest();
+        return;
+    }
+    if !sys::single_instance() {
+        return;
+    }
+
+    let event_loop = EventLoopBuilder::<Msg>::with_user_event().build();
+    let proxy = event_loop.create_proxy();
+    let window = WindowBuilder::new()
+        .with_title("Островок")
+        .with_inner_size(LogicalSize::new(STAGE.0, STAGE.1))
+        .with_decorations(false)
+        .with_transparent(true)
+        .with_resizable(false)
+        .with_always_on_top(true)
+        .with_skip_taskbar(true)
+        .with_undecorated_shadow(false)
+        .with_focused(false)
+        .with_focusable(false)
+        .with_visible(false)
+        .build(&event_loop)
+        .expect("window");
+    place(&window);
+    let _ = window.set_ignore_cursor_events(true);
+
+    let mut size = (124.0, 34.0, 0.0);
+    let hit = Arc::new(Mutex::new(hit_area(&window, size)));
+
+    let mut context = WebContext::new(Some(sys::data_dir()));
+    let ipc = proxy.clone();
+
+    let webview = WebViewBuilder::new_with_web_context(&mut context)
+        .with_transparent(true)
+        .with_focused(false)
+        .with_custom_protocol("island".into(), |_, _| {
+            wry::http::Response::builder()
+                .header("Content-Type", "text/html; charset=utf-8")
+                .body(Cow::Borrowed(HTML.as_bytes()))
+                .unwrap()
+        })
+
+        .with_ipc_handler(move |req| {
+            if let Ok(v) = serde_json::from_str(req.body()) {
+                let _ = ipc.send_event(Msg::Ipc(v));
+            }
+        })
+        .with_url("island://localhost/")
+        .build(&window);
+    let webview = match webview {
+        Ok(w) => w,
+        Err(e) => {
+            sys::alert(&format!(
+                "Не удалось запустить WebView2.\n\nУстановите «Microsoft Edge WebView2 Runtime» с сайта Microsoft и запустите островок снова.\n\n{e}"
+            ));
+            return;
+        }
+    };
+
+    let (brightness, wanted) = std::sync::mpsc::channel::<u32>();
+    let (player, commands) = std::sync::mpsc::channel::<media::Cmd>();
+    let (keeper, files) = std::sync::mpsc::channel::<shelf::Cmd>();
+    let (updater, updates) = std::sync::mpsc::channel::<update::Cmd>();
+    let mut queues = Some((wanted, commands, files, updates));
+    let mut meter = false; // интерфейс показывает полоски музыки
+    let mut fullscreen = false;
+    let mut started = false;
+
+    event_loop.run(move |event, _, flow| {
+        // держим контекст WebView живым до конца программы
+        let _ = &context;
+        if !matches!(event, Event::NewEvents(StartCause::Poll)) {
+            *flow = ControlFlow::Wait;
+        }
+        let to_ui = |v: Value| {
+            let _ = webview.evaluate_script(&format!("fromNative({v})"));
+        };
+        // установщик просит закрыться перед обновлением или удалением
+        if let Event::WindowEvent { event: WindowEvent::CloseRequested, .. } = event {
+            *flow = ControlFlow::Exit;
+            return;
+        }
+        let Event::UserEvent(msg) = event else { return };
+        match msg {
+            // островок спрятан под игрой: предупреждение о заряде никто не увидит, через минуту придёт новое
+            Msg::ToUi(v) if fullscreen && v["t"] == "mouse" => {}
+            Msg::ToUi(v) => to_ui(v),
+            Msg::Hover(on) => {
+                let _ = window.set_ignore_cursor_events(!on);
+                to_ui(json!({"t": "hover", "on": on}));
+            }
+            Msg::Near { catch, hint } => to_ui(json!({"t": "near", "on": hint, "catch": catch})),
+            Msg::Fullscreen(on) => {
+                fullscreen = on;
+                window.set_visible(!on);
+                sys::METER.store(meter && !on, Ordering::Relaxed);
+            }
+            Msg::Reposition => {
+                place(&window);
+                *hit.lock().unwrap() = hit_area(&window, size);
+            }
+            Msg::Ipc(v) => match v["t"].as_str().unwrap_or("") {
+                "ready" => {
+                    to_ui(json!({"t": "autostart", "on": sys::autostart()}));
+                    to_ui(json!({"t": "version", "v": update::VERSION}));
+                    if !fullscreen {
+                        window.set_visible(true);
+                    }
+                    if !started {
+                        started = true;
+                        let area = hit.clone();
+                        spawn(&proxy, move |p| sys::watch_cursor(p, area));
+                        spawn(&proxy, sys::watch_system);
+                        spawn(&proxy, sys::watch_volume);
+                        spawn(&proxy, audio::watch);
+                        spawn(&proxy, mouse::watch);
+                        spawn(&proxy, sensors::watch);
+                        spawn(&proxy, sys::watch_meter);
+                        if let Some((wanted, commands, files, updates)) = queues.take() {
+                            spawn(&proxy, move |p| update::watch(p, updates));
+                            spawn(&proxy, move |p| shelf::watch(p, files));
+                            spawn(&proxy, move |p| bright::watch(p, wanted));
+                            spawn(&proxy, move |p| media::watch(p, commands));
+                        }
+                        spawn(&proxy, sys::watch_notifications);
+                        spawn(&proxy, shelf::watch_drops);
+                    }
+                }
+                "rect" => {
+                    size = (v["w"].as_f64().unwrap_or(124.0), v["h"].as_f64().unwrap_or(34.0), v["right"].as_f64().unwrap_or(0.0));
+                    *hit.lock().unwrap() = hit_area(&window, size);
+                }
+                "volume" => sys::set_volume(v["v"].as_f64().unwrap_or(0.0) as f32 / 100.0),
+                "bright" => {
+                    let _ = brightness.send(v["v"].as_u64().unwrap_or(50).min(100) as u32);
+                }
+                "media" => {
+                    let _ = player.send(match v["do"].as_str().unwrap_or("") {
+                        "next" => media::Cmd::Next,
+                        "prev" => media::Cmd::Prev,
+                        "seek" => media::Cmd::Seek(v["to"].as_f64().unwrap_or(0.0)),
+                        _ => media::Cmd::Toggle,
+                    });
+                }
+                "shelf" => match v["do"].as_str().unwrap_or("") {
+                    "open" => shelf::paths(&v).iter().for_each(|p| sys::open(p)),
+                    "check" => {
+                        let _ = keeper.send(shelf::Cmd::Check(shelf::paths(&v)));
+                    }
+                    "drag" => {
+                        // пока тянут, окно не должно заслонять то, что под ним
+                        let _ = window.set_ignore_cursor_events(true);
+                        let ok = shelf::drag(&shelf::paths(&v));
+                        // курсор снаружи: watch_cursor сразу вернёт прозрачность и закроет островок
+                        let _ = window.set_ignore_cursor_events(false);
+                        to_ui(json!({"t": "dragged", "ok": ok}));
+                    }
+                    _ => {
+                        let _ = keeper.send(shelf::Cmd::Info(shelf::paths(&v)));
+                    }
+                },
+                "meter" => {
+                    meter = v["on"].as_bool().unwrap_or(false);
+                    sys::METER.store(meter && !fullscreen, Ordering::Relaxed);
+                }
+                "sense" => sensors::WANTED.store(v["on"].as_bool().unwrap_or(false), Ordering::Relaxed),
+                "mute" => sys::set_mute(v["on"].as_bool().unwrap_or(false)),
+                "autostart" => {
+                    sys::set_autostart(v["on"].as_bool().unwrap_or(false));
+                    to_ui(json!({"t": "autostart", "on": sys::autostart()}));
+                }
+                "update" => {
+                    let _ = updater.send(if v["do"] == "install" { update::Cmd::Install } else { update::Cmd::Check });
+                }
+                "privacy" => sys::open("ms-settings:privacy-notifications"),
+                "quit" => {
+                    window.set_visible(false);
+                    std::thread::sleep(Duration::from_millis(50));
+                    *flow = ControlFlow::Exit;
+                }
+                _ => {}
+            },
+        }
+    });
+}

@@ -1,0 +1,49 @@
+# Выпуск: тег v1.2.3 собирает установщик и кладёт его в Releases, откуда его берут обновления.
+name: release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - name: Версия
+        id: v
+        run: |
+          $v = (Select-String -Path Cargo.toml -Pattern '^version = "(\d+\.\d+\.\d+)"').Matches[0].Groups[1].Value
+          if ("v$v" -ne $env:GITHUB_REF_NAME) { throw "Тег $env:GITHUB_REF_NAME не совпадает с версией $v в Cargo.toml" }
+          "v=$v" >> $env:GITHUB_OUTPUT
+      - name: Сборка
+        run: |
+          cargo test --release --locked
+          if ($LASTEXITCODE) { exit 1 }
+          cargo build --release --locked
+          if ($LASTEXITCODE) { exit 1 }
+      - name: Установщик
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress }
+          & $iscc "/DAppVersion=${{ steps.v.outputs.v }}" installer\ostrovok.iss
+          if ($LASTEXITCODE) { exit 1 }
+      - name: Выпуск
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $v = "${{ steps.v.outputs.v }}"
+          $setup = "target\installer\ostrovok-setup-$v.exe"
+          # что нового: раздел этой версии из CHANGELOG.md
+          $log = Get-Content CHANGELOG.md -Raw
+          $m = [regex]::Match($log, "(?ms)^## $([regex]::Escape($v))\s*\r?\n(.*?)(?=^## |\z)")
+          $notes = $m.Groups[1].Value.Trim()
+          if (-not $notes) { throw "В CHANGELOG.md нет раздела $v" }
+          $notes | Set-Content notes.md
+          $first = ($notes -split "\r?\n")[0] -replace '^[-*]\s*', ''
+          @{ version = $v; sha256 = (Get-FileHash $setup -Algorithm SHA256).Hash.ToLower(); notes = $first } | ConvertTo-Json | Set-Content update.json
+          gh release create "v$v" $setup update.json --title "Островок $v" --notes-file notes.md
+          if ($LASTEXITCODE) { exit 1 }
