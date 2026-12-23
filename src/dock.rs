@@ -183,16 +183,12 @@ fn owner(h: HWND, apps: &Apps) -> (String, String) {
     let exe = start::window_exe(h).unwrap_or_default();
     let low = exe.to_lowercase();
     // окна самого островка отмечаются под своими кнопками, второй значок им не нужен
-    let (mut pid, mut class) = (0, [0u16; 16]);
-    let n = unsafe {
-        GetWindowThreadProcessId(h, Some(&mut pid));
-        GetClassNameW(h, &mut class) as usize
-    };
-    if String::from_utf16_lossy(&class[..n]) == "OstrovokFiles" {
-        return ("#files".into(), "Проводник".into());
-    }
-    if pid == std::process::id() {
-        return ("#tasks".into(), "Диспетчер задач".into());
+    let mut class = [0u16; 32];
+    let n = unsafe { GetClassNameW(h, &mut class) } as usize;
+    match String::from_utf16_lossy(&class[..n]).as_str() {
+        "OstrovokFiles" => return ("#files".into(), "Проводник".into()),
+        "OstrovokManager" => return ("#tasks".into(), "Диспетчер задач".into()),
+        _ => {}
     }
     let own = start::window_app(h).or_else(|| start::package_app(h)).map(|a| a.to_lowercase());
     let explorer = low.ends_with("\\explorer.exe").then(|| "microsoft.windows.explorer".to_string());

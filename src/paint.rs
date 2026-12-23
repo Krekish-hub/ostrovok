@@ -170,6 +170,8 @@ pub struct Paint {
     shapes: HashMap<&'static str, ID2D1PathGeometry1>,
     folders: HashMap<u32, ID2D1Bitmap1>,
     moved: Vec<Matrix3x2>,
+    /// Холст для картинок, которые рисуются отдельно от кадра.
+    aside: Option<ID2D1DeviceContext>,
 }
 
 /// Видеокарта. Драйвер просыпается дольше, чем открывается всё остальное окно, поэтому будим его заранее в другом потоке.
@@ -240,7 +242,7 @@ impl Paint {
             let mut me = Paint {
                 scale, alpha: 1.0, frame: 0, pace: 1, free: Default::default(), size, d2, dc, swap, ready, _hold: (screen, target, visual), brush, round, write, fluent,
                 family: if fluent { "Segoe UI Variable Text" } else { "Segoe UI" }.into(),
-                formats: HashMap::new(), words: HashMap::new(), shapes: HashMap::new(), folders: HashMap::new(), moved: Vec::new(),
+                formats: HashMap::new(), words: HashMap::new(), shapes: HashMap::new(), folders: HashMap::new(), moved: Vec::new(), aside: None,
             };
             me.attach()?;
             Ok(me)
@@ -294,18 +296,16 @@ impl Paint {
         }
     }
 
-
     pub fn end(&mut self) -> Result<()> {
         unsafe {
-
             self.dc.EndDraw(None, None)?;
-
             self.swap.Present(self.pace, DXGI_PRESENT(0)).ok()?;
         }
         // надписи, которых давно нет на экране, больше не держим
         if self.frame % 256 == 0 || self.words.len() > 3000 {
-            let now = self.frame;
-            self.words.retain(|_, w| now.wrapping_sub(w.used) < 200);
+            // кадры могут идти раз в секунду: тогда двухсот ждать долго
+            let (now, keep) = (self.frame, if self.words.len() > 3000 { 2 } else { 200 });
+            self.words.retain(|_, w| now.wrapping_sub(w.used) < keep);
         }
         Ok(())
     }
@@ -445,6 +445,78 @@ impl Paint {
             dev.EndDraw(None, None)?;
             dev.SetTarget(None);
             Ok(b)
+        }
+    }
+
+    /// Кривая нагрузки с заливкой до низа, на своей картинке: рисуется раз в секунду, а двигается уже готовой.
+    /// `was`: прежняя картинка, `lines`: высоты тонких линий сетки.
+    pub fn curve(&mut self, was: Option<ID2D1Bitmap1>, size: (f32, f32), dots: &[(f32, f32)], c: C, bold: f32, lines: &[f32]) -> Result<ID2D1Bitmap1> {
+        let v = |d: (f32, f32)| Vector2 { X: d.0, Y: d.1 };
+        let px = D2D_SIZE_U { width: ((size.0 * self.scale).ceil() as u32).clamp(1, 8192), height: ((size.1 * self.scale).ceil() as u32).clamp(1, 4096) };
+        unsafe {
+            if self.aside.is_none() {
+                self.aside = Some(self.dc.GetDevice()?.CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)?);
+            }
+            let dev = self.aside.clone().ok_or(E_FAIL)?;
+            let b = match was.filter(|b| b.GetPixelSize() == px) {
+                Some(b) => b,
+                None => dev.CreateBitmap(px, None, 0, &D2D1_BITMAP_PROPERTIES1 { pixelFormat: BGRA, dpiX: 96.0, dpiY: 96.0, bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET, ..Default::default() })?,
+            };
+            let shape = |area: bool| -> Result<ID2D1PathGeometry1> {
+                let g = self.d2.CreatePathGeometry()?;
+                let sink = g.Open()?;
+                if let (Some(first), Some(last)) = (dots.first(), dots.last()) {
+                    sink.BeginFigure(v(*first), if area { D2D1_FIGURE_BEGIN_FILLED } else { D2D1_FIGURE_BEGIN_HOLLOW });
+                    for d in dots.windows(2) {
+                        let m = (d[0].0 + d[1].0) / 2.0;
+                        sink.AddBezier(&D2D1_BEZIER_SEGMENT { point1: v((m, d[0].1)), point2: v((m, d[1].1)), point3: v(d[1]) });
+                    }
+                    if area {
+                        sink.AddLine(v((last.0, size.1)));
+                        sink.AddLine(v((first.0, size.1)));
+                    }
+                    sink.EndFigure(if area { D2D1_FIGURE_END_CLOSED } else { D2D1_FIGURE_END_OPEN });
+                }
+                sink.Close()?;
+                Ok(g)
+            };
+            let (area, line) = (shape(true)?, shape(false)?);
+            let stops = [D2D1_GRADIENT_STOP { position: 0.0, color: color(c & !255 | 0x55, 1.0) }, D2D1_GRADIENT_STOP { position: 1.0, color: color(c & !255 | 0x05, 1.0) }];
+            let stops = ID2D1RenderTarget::CreateGradientStopCollection(&dev, &stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)?;
+            let top = dots.iter().map(|d| d.1).fold(size.1, f32::min);
+            let fill = dev.CreateLinearGradientBrush(&D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES { startPoint: v((0.0, top.min(size.1 - 24.0))), endPoint: v((0.0, size.1)) }, None, &stops)?;
+            dev.SetTarget(&b);
+            dev.BeginDraw();
+            dev.Clear(Some(&color(0, 1.0)));
+            dev.SetTransform(&Matrix3x2 { M11: self.scale, M12: 0.0, M21: 0.0, M22: self.scale, M31: 0.0, M32: 0.0 });
+            let ink = dev.CreateSolidColorBrush(&color(0xffffff0d, 1.0), None)?;
+            for y in lines {
+                dev.DrawLine(v((0.0, *y)), v((size.0, *y)), &ink, 1.0, None);
+            }
+            if dots.len() > 1 {
+                dev.FillGeometry(&area, &fill, None);
+                ink.SetColor(&color(c, 1.0));
+                dev.DrawGeometry(&line, &ink, bold, &self.round);
+            }
+            let done = dev.EndDraw(None, None);
+            dev.SetTarget(None);
+            done.map(|_| b)
+        }
+    }
+
+    /// Готовая картинка в рамке со скруглением; `by`: на сколько она сдвинута влево.
+    pub fn peep(&self, b: &ID2D1Bitmap1, a: R, round: f32, by: f32, opacity: f32) {
+        if a.h <= 0.0 || a.w <= 0.0 {
+            return;
+        }
+        unsafe {
+            let how = D2D1_BITMAP_BRUSH_PROPERTIES1 { extendModeX: D2D1_EXTEND_MODE_CLAMP, extendModeY: D2D1_EXTEND_MODE_CLAMP, interpolationMode: D2D1_INTERPOLATION_MODE_LINEAR };
+            let Ok(brush) = self.dc.CreateBitmapBrush(b, Some(&how), None) else { return };
+            let brush: ID2D1BitmapBrush1 = brush;
+            brush.SetOpacity(opacity * self.alpha);
+            brush.SetTransform(&Matrix3x2 { M11: 1.0 / self.scale, M12: 0.0, M21: 0.0, M22: 1.0 / self.scale, M31: a.x - by, M32: a.y });
+            let k = round.min(a.h / 2.0);
+            self.dc.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: a.d2d(), radiusX: k, radiusY: k }, &brush);
         }
     }
 

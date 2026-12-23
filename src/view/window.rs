@@ -57,7 +57,7 @@ fn put(e: Ev) {
     EVENTS.with(|q| q.borrow_mut().push_back(e));
 }
 
-fn down(k: VIRTUAL_KEY) -> bool {
+pub fn down(k: VIRTUAL_KEY) -> bool {
     unsafe { GetKeyState(k.0 as i32) < 0 }
 }
 
@@ -66,11 +66,11 @@ fn with<T>(f: impl FnOnce(&mut View) -> T) -> Option<T> {
     VIEW.with(|v| v.try_borrow_mut().ok().and_then(|mut v| v.as_mut().map(f)))
 }
 
-fn scale_of(h: HWND) -> f32 {
+pub fn scale_of(h: HWND) -> f32 {
     unsafe { GetDpiForWindow(h) as f32 / 96.0 }
 }
 
-fn inner(h: HWND) -> (u32, u32) {
+pub fn inner(h: HWND) -> (u32, u32) {
     let mut a = RECT::default();
     let _ = unsafe { GetClientRect(h, &mut a) };
     (a.right.max(1) as u32, a.bottom.max(1) as u32)
@@ -221,12 +221,12 @@ fn modal(h: HWND, on: bool) {
 }
 
 /// Проверки, пока за компьютером работают: окно далеко за краем экрана и вперёд не лезет.
-fn quiet() -> bool {
+pub fn quiet() -> bool {
     cfg!(debug_assertions) && std::env::var_os("OSTROVOK_QUIET").is_some()
 }
 
 /// Окно вперёд. Просит об этом другой процесс, поэтому Windows может отказать: тогда как в tao, через нажатие Alt.
-fn front(h: HWND) {
+pub fn front(h: HWND) {
     if quiet() {
         return;
     }
@@ -559,23 +559,10 @@ pub fn run(path: &str, begin: impl FnOnce(isize)) -> Result<()> {
         });
         // своя кнопка на панели задач и в доке, отдельно от островка
         let _ = SetCurrentProcessExplicitAppUserModelID(w!("Ostrovok.Files"));
-        let module = GetModuleHandleW(None)?;
-        let icon = |side: i32| LoadImageW(Some(module.into()), PCWSTR(1 as _), IMAGE_ICON, side, side, LR_DEFAULTCOLOR).ok().map(|i| HICON(i.0)).unwrap_or_default();
-        let class = WNDCLASSEXW { cbSize: size_of::<WNDCLASSEXW>() as u32, style: CS_DBLCLKS, lpfnWndProc: Some(heard), hInstance: module.into(), lpszClassName: CLASS, hIcon: icon(GetSystemMetrics(SM_CXICON)), hIconSm: icon(GetSystemMetrics(SM_CXSMICON)), ..Default::default() };
-        RegisterClassExW(&class);
-        let h = CreateWindowExW(if quiet() { WS_EX_NOREDIRECTIONBITMAP | WS_EX_NOACTIVATE } else { WS_EX_NOREDIRECTIONBITMAP }, CLASS, w!("Проводник"), WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, 0, 100, 100, None, None, Some(module.into()), None)?;
-        let set = |what, v: u32| DwmSetWindowAttribute(h, what, &v as *const _ as _, 4).is_ok();
-        set(DWMWA_USE_IMMERSIVE_DARK_MODE, 1);
-        let glass = set(DWMWA_SYSTEMBACKDROP_TYPE, DWMSBT_TRANSIENTWINDOW.0 as u32);
-        set(DWMWA_CAPTION_COLOR, if glass { 0xFFFF_FFFF } else { 0x120F0F });
-        if glass {
-            let _ = DwmExtendFrameIntoClientArea(h, &MARGINS { cxLeftWidth: -1, cxRightWidth: -1, cyTopHeight: -1, cyBottomHeight: -1 });
-        }
-        let mut moves = BOOL(1);
-        let _ = SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, Some(&mut moves as *mut _ as _), Default::default());
+        let (h, glass) = make(CLASS, w!("Проводник"), Some(heard))?;
         let (size, k) = (inner(h), scale_of(h));
-        let mut view = View::new(h, size.0 as f32 / k, size.1 as f32 / k, k, glass, !moves.as_bool(), path.into(), None);
-        let full = seat(h, view.keep.place, view.keep.full);
+        let mut view = View::new(h, size.0 as f32 / k, size.1 as f32 / k, k, glass, still(), path.into(), None);
+        let full = seat(h, view.keep.place, view.keep.full, (1076.0, 739.0));
         view.card = Some(card);
         view.sized();
         VIEW.with(|v| *v.borrow_mut() = Some(view));
@@ -629,8 +616,33 @@ pub fn run(path: &str, begin: impl FnOnce(isize)) -> Result<()> {
     }
 }
 
+/// Своё окно с матовым стеклом, пока невидимое. Второе: получилось ли стекло (в Windows 10 его нет).
+pub unsafe fn make(name: PCWSTR, title: PCWSTR, heard: WNDPROC) -> Result<(HWND, bool)> {
+    let module = GetModuleHandleW(None)?;
+    let icon = |side: i32| LoadImageW(Some(module.into()), PCWSTR(1 as _), IMAGE_ICON, side, side, LR_DEFAULTCOLOR).ok().map(|i| HICON(i.0)).unwrap_or_default();
+    let class = WNDCLASSEXW { cbSize: size_of::<WNDCLASSEXW>() as u32, style: CS_DBLCLKS, lpfnWndProc: heard, hInstance: module.into(), lpszClassName: name, hIcon: icon(GetSystemMetrics(SM_CXICON)), hIconSm: icon(GetSystemMetrics(SM_CXSMICON)), ..Default::default() };
+    RegisterClassExW(&class);
+    let h = CreateWindowExW(if quiet() { WS_EX_NOREDIRECTIONBITMAP | WS_EX_NOACTIVATE } else { WS_EX_NOREDIRECTIONBITMAP }, name, title, WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, 0, 100, 100, None, None, Some(module.into()), None)?;
+    let set = |what, v: u32| DwmSetWindowAttribute(h, what, &v as *const _ as _, 4).is_ok();
+    set(DWMWA_USE_IMMERSIVE_DARK_MODE, 1);
+    let glass = set(DWMWA_SYSTEMBACKDROP_TYPE, DWMSBT_TRANSIENTWINDOW.0 as u32);
+    set(DWMWA_CAPTION_COLOR, if glass { 0xFFFF_FFFF } else { 0x120F0F });
+    if glass {
+        let _ = DwmExtendFrameIntoClientArea(h, &MARGINS { cxLeftWidth: -1, cxRightWidth: -1, cyTopHeight: -1, cyBottomHeight: -1 });
+    }
+    Ok((h, glass))
+}
+
+/// В настройках Windows анимации выключены.
+pub fn still() -> bool {
+    let mut moves = BOOL(1);
+    let _ = unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, Some(&mut moves as *mut _ as _), Default::default()) };
+    !moves.as_bool()
+}
+
 /// Ставит окно туда, где оно было, если это место ещё на экране; иначе посередине экрана с курсором.
-unsafe fn seat(h: HWND, was: Option<[i32; 4]>, full: bool) -> bool {
+/// `size`: размер в первый раз. Ответ: развернуть ли на весь экран.
+pub unsafe fn seat(h: HWND, was: Option<[i32; 4]>, full: bool, size: (f32, f32)) -> bool {
     let k = scale_of(h);
     if let Some([l, t, r, b]) = was {
         let a = RECT { left: l, top: t, right: r, bottom: b };
@@ -646,7 +658,7 @@ unsafe fn seat(h: HWND, was: Option<[i32; 4]>, full: bool) -> bool {
     let mut i = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
     let _ = GetMonitorInfoW(MonitorFromPoint(at, MONITOR_DEFAULTTONEAREST), &mut i);
     let a = i.rcWork;
-    let (w, t) = (((1076.0 * k) as i32).min(a.right - a.left), ((739.0 * k) as i32).min(a.bottom - a.top));
+    let (w, t) = (((size.0 * k) as i32).min(a.right - a.left), ((size.1 * k) as i32).min(a.bottom - a.top));
     let _ = SetWindowPos(h, None, a.left + (a.right - a.left - w) / 2, a.top + (a.bottom - a.top - t) / 2, w, t, SWP_NOZORDER | SWP_NOACTIVATE);
     false
 }

@@ -1,12 +1,12 @@
 //! Диспетчер задач: что запущено, сколько берёт, и завершение по просьбе человека.
 //! Поток живёт, только пока открыто окно диспетчера, и отдыхает, пока оно свёрнуто.
-use crate::{sensors, start, startup, Msg};
-use serde_json::{json, Map, Value};
+use crate::{sensors, start, startup};
+use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tao::event_loop::EventLoopProxy;
 use windows::core::{w, BOOL, HSTRING, PCWSTR, PWSTR};
 use windows::Win32::Foundation::*;
 use windows::Win32::NetworkManagement::IpHelper::{FreeMibTable, GetIfTable2};
@@ -19,10 +19,12 @@ use windows::Win32::System::IO::DeviceIoControl;
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
+/// Куда уходят ответы: окну, которое их показывает.
+pub type Tell = Arc<dyn Fn(Value) + Send + Sync>;
+
 pub enum Cmd {
-    /// Страница готова и ждёт первый список.
-    Ready,
-    Icons(Vec<String>),
+    /// Окно снова на виду: свежие цифры нужны сразу.
+    Now,
     /// Номер процесса и время его запуска: номер мог достаться уже другой программе.
     End(Vec<(u32, i64)>),
     Reveal(String),
@@ -34,19 +36,16 @@ pub enum Cmd {
     Replace(bool),
     /// Завершить то же самое, но с правами администратора.
     Force(Vec<(u32, i64)>),
-    Close,
 }
 
 /// Дело, которое может ждать человека (разрешение администратора): список процессов на это время не замирает.
-fn aside(p: &EventLoopProxy<Msg>, f: impl FnOnce(&dyn Fn(Value)) + Send + 'static) {
-    let p = p.clone();
+fn aside(tell: &Tell, f: impl FnOnce(&Tell) + Send + 'static) {
+    let tell = tell.clone();
     std::thread::spawn(move || {
         unsafe {
             let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         }
-        f(&|v| {
-            let _ = p.send_event(Msg::ToTasks(v));
-        });
+        f(&tell);
     });
 }
 
@@ -313,9 +312,6 @@ fn cpu_name() -> String {
     String::from_utf16_lossy(&buf[..n as usize / 2]).trim_end_matches('\0').split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-fn icons(keys: &[String]) -> Map<String, Value> {
-    keys.iter().map(|k| (k.clone(), json!(start::by_path(k).and_then(|i| start::icon(&i, 48))))).collect()
-}
 
 /// Что известно о программе, пока открыто окно.
 struct About {
@@ -335,80 +331,104 @@ struct Group {
     list: Vec<Value>,
 }
 
-pub fn watch(p: EventLoopProxy<Msg>, commands: Receiver<Cmd>, window: isize) {
+/// Программы, о которых уже спрашивали у Windows.
+#[derive(Default)]
+struct Known {
+    names: HashMap<String, String>,
+    by: HashMap<(u32, i64), About>,
+}
+
+impl Known {
+    fn meet(&mut self, all: &[Proc]) {
+        let Known { names, by } = self;
+        for p in all {
+            by.entry((p.pid, p.created)).or_insert_with(|| {
+                let key = path(p.pid).unwrap_or_default();
+                let short = p.name.trim_end_matches(".exe").to_string();
+                let name = if key.is_empty() { short } else { names.entry(key.clone()).or_insert_with(|| describe(&key).unwrap_or(short)).clone() };
+                About { key: if key.is_empty() { p.name.clone() } else { key }, name }
+            });
+        }
+    }
+}
+
+type Counted = HashMap<(u32, i64), (i64, i64)>;
+
+fn counted(all: &[Proc]) -> Counted {
+    all.iter().map(|p| ((p.pid, p.created), (p.time, p.io))).collect()
+}
+
+pub fn watch(tell: Tell, commands: Receiver<Cmd>, window: isize) {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
     }
-    let say = |v: Value| p.send_event(Msg::ToTasks(v)).is_ok();
     let windir = std::env::var("SystemRoot").unwrap_or("C:\\Windows".into()).to_lowercase() + "\\";
-    let mut gpu = sensors::Gpu::new();
+    // драйвер видеокарты просыпается дольше всего остального: список его не ждёт
+    let mut waking = Some(std::thread::spawn(sensors::Gpu::new));
+    let mut gpu = None;
     let drive = unsafe { CreateFileW(w!("\\\\.\\PhysicalDrive0"), 0, FILE_SHARE_READ | FILE_SHARE_WRITE, None, OPEN_EXISTING, FILE_FLAGS_AND_ATTRIBUTES(0), None) }.ok();
     let cores = std::thread::available_parallelism().map_or(1, |n| n.get()) as f64;
-    let mut names: HashMap<String, String> = HashMap::new();
-    let mut known: HashMap<(u32, i64), About> = HashMap::new();
-    let mut last: HashMap<(u32, i64), (i64, i64)> = HashMap::new();
+    let mut known = Known::default();
     let (mut before, mut at) = (totals(drive), Instant::now());
-    let mut ready = false;
-    let mut boot: Vec<String> = Vec::new();
     startup::OWNER.store(window, std::sync::atomic::Ordering::Relaxed);
-    let mut next = Instant::now();
+    // первый замер нужен как точка отсчёта. Пока узнаём названия программ, набегает нагрузка для второго
+    let first = processes();
+    let mut last = counted(&first);
+    tell(json!({"t": "about", "cpu": cpu_name(), "cores": cores, "ours": startup::replaced()}));
+    known.meet(&first);
+    let (mut next, mut turn) = (at + Duration::from_millis(200), 0);
     loop {
         let wait = next.saturating_duration_since(Instant::now());
         match commands.recv_timeout(wait) {
-            Ok(Cmd::Ready) => {
-                ready = true;
-                say(json!({"t": "about", "cpu": cpu_name(), "cores": cores, "ours": startup::replaced()}));
-                // первый замер нужен как точка отсчёта, второй через треть секунды уже с нагрузкой
-                next = Instant::now() + Duration::from_millis(350);
-            }
-            Ok(Cmd::Icons(keys)) => {
-                let keys: Vec<_> = keys.into_iter().filter(|k| names.contains_key(k)).collect();
-                say(json!({"t": "icons", "map": icons(&keys)}));
+            Ok(Cmd::Now) => {
+                // слишком частые замеры врут: нагрузка считается за промежуток
+                next = next.min(at + Duration::from_millis(300));
                 continue;
             }
             Ok(Cmd::End(list)) => {
                 let (done, denied) = end(&list);
-                say(json!({"t": "end", "done": done, "denied": denied}));
+                tell(json!({"t": "end", "done": done, "denied": denied}));
                 next = Instant::now() + Duration::from_millis(250);
                 continue;
             }
             Ok(Cmd::Reveal(key)) => {
-                if names.contains_key(&key) || boot.contains(&key) {
-                    reveal(&key);
-                }
+                aside(&tell, move |_| reveal(&key));
                 continue;
             }
             Ok(Cmd::Boot) => {
-                let list = startup::list();
-                boot = list.iter().map(|i| i.exe.clone()).collect();
-                say(startup::view(&list));
-                let keys = boot.clone();
-                aside(&p, move |say| say(json!({"t": "icons", "map": icons(&keys)})));
+                aside(&tell, |tell| tell(startup::view(&startup::list())));
                 continue;
             }
             Ok(Cmd::Mark(id, on)) => {
-                aside(&p, move |say| say(json!({"t": "mark", "id": id, "on": on, "ok": startup::set(&id, on)})));
+                aside(&tell, move |tell| tell(json!({"t": "mark", "id": id, "on": on, "ok": startup::set(&id, on)})));
                 continue;
             }
             Ok(Cmd::Replace(on)) => {
-                aside(&p, move |say| {
+                aside(&tell, move |tell| {
                     startup::replace(on);
-                    say(json!({"t": "ours", "want": on, "on": startup::replaced()}));
+                    tell(json!({"t": "ours", "want": on, "on": startup::replaced()}));
                 });
                 continue;
             }
             Ok(Cmd::Force(list)) => {
-                aside(&p, move |say| say(json!({"t": "force", "ok": startup::end(&list)})));
+                aside(&tell, move |tell| tell(json!({"t": "force", "ok": startup::end(&list)})));
                 next = Instant::now() + Duration::from_millis(1000);
                 continue;
             }
-            Ok(Cmd::Close) | Err(RecvTimeoutError::Disconnected) => {
+            // окно закрылось
+            Err(RecvTimeoutError::Disconnected) => {
                 if let Some(d) = drive {
                     let _ = unsafe { CloseHandle(d) };
                 }
                 return;
             }
-            Err(RecvTimeoutError::Timeout) => next = Instant::now() + Duration::from_millis(1000),
+            Err(RecvTimeoutError::Timeout) => {
+                turn += 1;
+                next = Instant::now() + Duration::from_millis(if turn == 1 { 500 } else { 1000 });
+            }
+        }
+        if waking.as_ref().is_some_and(|w| w.is_finished()) {
+            gpu = waking.take().and_then(|w| w.join().ok()).flatten();
         }
         // свёрнутому окну цифры не нужны
         if unsafe { IsIconic(HWND(window as _)) }.as_bool() {
@@ -419,15 +439,8 @@ pub fn watch(p: EventLoopProxy<Msg>, commands: Receiver<Cmd>, window: isize) {
         let spent = at.elapsed().as_secs_f64().max(0.05);
         at = Instant::now();
         let by: HashMap<u32, usize> = all.iter().enumerate().map(|(n, p)| (p.pid, n)).collect();
-        for p in &all {
-            known.entry((p.pid, p.created)).or_insert_with(|| {
-                let key = path(p.pid).unwrap_or_default();
-                let short = p.name.trim_end_matches(".exe").to_string();
-                let name = if key.is_empty() { short } else { names.entry(key.clone()).or_insert_with(|| describe(&key).unwrap_or(short)).clone() };
-                About { key: if key.is_empty() { p.name.clone() } else { key }, name }
-            });
-        }
-        known.retain(|k, _| by.get(&k.0).is_some_and(|n| all[*n].created == k.1));
+        known.meet(&all);
+        known.by.retain(|k, _| by.get(&k.0).is_some_and(|n| all[*n].created == k.1));
         let open = windowed();
         let mut groups: HashMap<String, Group> = HashMap::new();
         for p in &all {
@@ -442,7 +455,7 @@ pub fn watch(p: EventLoopProxy<Msg>, commands: Receiver<Cmd>, window: isize) {
                     None => break,
                 }
             }
-            let Some(about) = known.get(&(host.pid, host.created)) else { continue };
+            let Some(about) = known.by.get(&(host.pid, host.created)) else { continue };
             let (cpu, io) = last.get(&(p.pid, p.created)).map_or((0.0, 0.0), |l| {
                 (((p.time - l.0) as f64 / 1e7 / spent / cores * 100.0).clamp(0.0, 100.0), ((p.io - l.1) as f64 / spent).max(0.0))
             });
@@ -458,7 +471,7 @@ pub fn watch(p: EventLoopProxy<Msg>, commands: Receiver<Cmd>, window: isize) {
             g.io += io;
             g.list.push(json!([p.pid, p.created.to_string(), p.name, (cpu * 10.0).round() / 10.0, p.memory, io as u64]));
         }
-        let keys: HashMap<String, &String> = known.values().map(|a| (a.key.to_lowercase(), &a.key)).collect();
+        let keys: HashMap<String, &String> = known.by.values().map(|a| (a.key.to_lowercase(), &a.key)).collect();
         let rows: Vec<Value> = groups
             .into_iter()
             .map(|(k, g)| json!({"k": keys.get(&k), "n": g.name, "w": g.window, "s": g.system, "v": g.vital, "c": (g.cpu * 10.0).round() / 10.0, "m": g.memory, "d": g.io as u64, "p": g.list}))
@@ -477,14 +490,12 @@ pub fn watch(p: EventLoopProxy<Msg>, commands: Receiver<Cmd>, window: isize) {
             "cpu": 100.0 - (idle as f64 * 1000.0 / passed as f64).round() / 10.0,
             "ram": [mem.ullTotalPhys - mem.ullAvailPhys, mem.ullTotalPhys], "disk": disk,
             "net": [rate(now.net.0, before.net.0), rate(now.net.1, before.net.1)],
-            "gpu": gpu.as_mut().map(|g| sensors::read(Some(g))),
+            "gpu": sensors::read(gpu.as_mut()), "wait": waking.is_some(),
             "count": all.len(), "threads": all.iter().map(|p| p.threads as u64).sum::<u64>(), "up": unsafe { GetTickCount64() } / 1000,
         });
-        last = all.iter().map(|p| ((p.pid, p.created), (p.time, p.io))).collect();
+        last = counted(&all);
         before = now;
-        if ready && !say(v) {
-            return;
-        }
+        tell(v);
     }
 }
 

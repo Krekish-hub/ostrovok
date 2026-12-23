@@ -2,7 +2,7 @@
 //! занимает ничего, а сбой не задевает островок. Рисует `draw.rs`, за файлы отвечает `crate::files`: просьбы и ответы
 //! те же, что были у страницы. Кадры рисуются, только пока что-то движется.
 mod draw;
-mod window;
+pub mod window;
 
 use crate::field::{self, Field};
 use crate::files;

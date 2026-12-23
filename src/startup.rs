@@ -1,6 +1,6 @@
 //! Автозагрузка: те же места и те же отметки «выключено», что у диспетчера Windows, поэтому они всегда совпадают.
 //! Здесь же замена системного диспетчера нашим и всё, для чего нужны права администратора.
-use crate::{start, tasks};
+use crate::{manage, start, tasks};
 use serde_json::{json, Value};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -295,6 +295,10 @@ pub fn job() -> Option<i32> {
             instead();
             true
         }
+        "--real" => {
+            pass();
+            true
+        }
         other => return crate::folders::job(other, word(1)).map(|ok| !ok as i32),
     };
     Some(!done as i32)
@@ -355,8 +359,8 @@ const CALL: PCWSTR = w!("Local\\OstrovokTasks");
 const ANSWER: PCWSTR = w!("Local\\OstrovokTasksShown");
 const REAL: PCWSTR = w!("Local\\OstrovokTasksReal");
 
-/// Нас запустили вместо диспетчера Windows: просим островок показать свой. Островок закрыт или не отвечает
-/// три секунды: открываем настоящий, без диспетчера человек остаться не должен.
+/// Нас запустили вместо диспетчера Windows. Наш уже открыт: выводим его вперёд, нет: просим островок открыть.
+/// Островок закрыт или не отвечает три секунды: открываем настоящий, без диспетчера человек остаться не должен.
 fn instead() {
     unsafe {
         // в нашем диспетчере нажали «Диспетчер Windows»: нужен именно он
@@ -365,8 +369,14 @@ fn instead() {
                 return original(&[]);
             }
         }
+        // зависшее окно не отвечает: тогда дальше, к островку и к настоящему
+        if FindWindowW(w!("OstrovokManager"), None).is_ok_and(|h| SendMessageTimeoutW(h, WM_NULL, WPARAM(0), LPARAM(0), SMTO_ABORTIFHUNG, 1000, None).0 != 0) && manage::open() {
+            return;
+        }
         let ask = || {
-            let (call, answer) = (OpenEventW(EVENT_MODIFY_STATE, false, CALL).ok()?, OpenEventW(SYNCHRONIZATION_SYNCHRONIZE, false, ANSWER).ok()?);
+            let (call, answer) = (OpenEventW(EVENT_MODIFY_STATE, false, CALL).ok()?, OpenEventW(SYNCHRONIZATION_SYNCHRONIZE | EVENT_MODIFY_STATE, false, ANSWER).ok()?);
+            // мог остаться от окна, которое открыли из дока: тогда его никто не ждал
+            let _ = ResetEvent(answer);
             let mut pid = 0;
             GetWindowThreadProcessId(FindWindowW(None, w!("Островок")).ok()?, Some(&mut pid));
             let _ = AllowSetForegroundWindow(pid);
@@ -396,31 +406,37 @@ fn original(keys: &[String]) {
     }
 }
 
-/// Диспетчер Windows по просьбе из нашего. Если стоит замена, помощник увидит отметку и пропустит настоящий.
+/// Диспетчер Windows по просьбе из нашего. Отдельным процессом: наше окно могут закрыть сразу после нажатия.
 pub fn real() {
-    std::thread::spawn(|| unsafe {
-        let mark = OpenEventW(EVENT_MODIFY_STATE, false, REAL).ok().filter(|_| replaced());
+    let Ok(exe) = std::env::current_exe() else { return };
+    unsafe {
+        let _ = AllowSetForegroundWindow(ASFW_ANY);
+    }
+    let _ = std::process::Command::new(exe).arg("--real").spawn();
+}
+
+/// `--real`: если стоит замена, помощник увидит отметку и пропустит настоящий. Отметка живёт вместе с этим
+/// процессом, поэтому не пригодилась или мы пропали: следующий вызов снова наш.
+fn pass() {
+    unsafe {
+        let mark = CreateEventW(None, false, false, REAL).ok().filter(|_| replaced());
         if let Some(m) = mark {
             let _ = SetEvent(m);
         }
         ShellExecuteW(None, w!("open"), w!("taskmgr.exe"), None, None, SW_SHOWNORMAL);
-        // не пригодилась: следующий вызов снова наш
         std::thread::sleep(std::time::Duration::from_secs(5));
         if let Some(m) = mark {
             let _ = ResetEvent(m);
-            let _ = CloseHandle(m);
         }
-    });
+    }
 }
 
-/// Ждёт, когда диспетчер Windows попросят открыть, и зовёт наш.
-pub fn watch(p: tao::event_loop::EventLoopProxy<crate::Msg>) {
+/// Ждёт в островке, когда диспетчер Windows попросят открыть, и открывает наш.
+pub fn watch() {
     unsafe {
-        let (Ok(call), Ok(_answer), Ok(_real)) = (CreateEventW(None, false, false, CALL), CreateEventW(None, false, false, ANSWER), CreateEventW(None, false, false, REAL)) else { return };
+        let (Ok(call), Ok(_answer)) = (CreateEventW(None, false, false, CALL), CreateEventW(None, false, false, ANSWER)) else { return };
         while WaitForSingleObject(call, INFINITE) == WAIT_OBJECT_0 {
-            if p.send_event(crate::Msg::Ipc(json!({"t": "tasks", "call": true}))).is_err() {
-                return;
-            }
+            manage::open();
         }
     }
 }

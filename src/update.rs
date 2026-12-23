@@ -30,10 +30,10 @@ pub enum Cmd {
 pub static AUTO: AtomicBool = AtomicBool::new(false);
 
 /// К компьютеру не прикасались три минуты, и на весь экран ничего не открыто: никому не помешаем.
-/// Открытое окно проводника пришлось бы закрыть, поэтому при нём тоже ждём.
+/// Открытые окна проводника и диспетчера пришлось бы закрыть, поэтому при них тоже ждём.
 fn quiet() -> bool {
     let mut i = LASTINPUTINFO { cbSize: size_of::<LASTINPUTINFO>() as u32, ..Default::default() };
-    unsafe { GetLastInputInfo(&mut i) }.as_bool() && unsafe { GetTickCount() }.wrapping_sub(i.dwTime) > 180_000 && !sys::fullscreen() && !crate::view::here()
+    unsafe { GetLastInputInfo(&mut i) }.as_bool() && unsafe { GetTickCount() }.wrapping_sub(i.dwTime) > 180_000 && !sys::fullscreen() && !crate::view::here() && !crate::manage::here()
 }
 
 fn tried() -> std::path::PathBuf {

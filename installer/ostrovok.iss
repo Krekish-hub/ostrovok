@@ -81,18 +81,19 @@ begin
   Result := False;
 end;
 
-// Окно проводника это тот же файл программы. Если в нём идёт копирование, оно закроется, когда закончит.
-function FilesClosed: Boolean;
+// Окна проводника и диспетчера это тот же файл программы. У обоих мьютекс назван как класс окна.
+// Если проводник копирует файлы, он закроется, когда закончит.
+function WindowClosed(Name: String): Boolean;
 var I: Integer; H: HWND;
 begin
   for I := 1 to 50 do
   begin
-    if not CheckForMutexes('Local\OstrovokFiles') then
+    if not CheckForMutexes('Local\' + Name) then
     begin
       Result := True;
       Exit;
     end;
-    H := FindWindowByClassName('OstrovokFiles');
+    H := FindWindowByClassName(Name);
     if (H <> 0) and (I mod 10 = 1) then PostMessage(H, WM_CLOSE, 0, 0);
     Sleep(200);
   end;
@@ -104,15 +105,17 @@ begin
   Result := '';
   if not IslandClosed then
     Result := 'Островок сейчас открыт. Закройте его: настройки островка, кнопка «Закрыть». Потом запустите установку снова.'
-  else if not FilesClosed then
+  else if not WindowClosed('OstrovokManager') then
+    Result := 'Диспетчер задач островка сейчас открыт. Закройте его и запустите установку снова.'
+  else if not WindowClosed('OstrovokFiles') then
     Result := 'Проводник островка ещё копирует файлы. Дождитесь конца и запустите установку снова.';
 end;
 
 function InitializeUninstall: Boolean;
 begin
-  Result := IslandClosed and FilesClosed;
+  Result := IslandClosed and WindowClosed('OstrovokManager') and WindowClosed('OstrovokFiles');
   if not Result and not UninstallSilent then
-    MsgBox('Островок или его проводник сейчас открыт. Закройте их и повторите удаление.', mbInformation, MB_OK);
+    MsgBox('Островок, его проводник или диспетчер сейчас открыт. Закройте их и повторите удаление.', mbInformation, MB_OK);
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
