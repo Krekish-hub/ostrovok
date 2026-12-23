@@ -987,8 +987,9 @@ function slider(bar, change, done, steps = 100){
     change(Math.round(Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)) * steps));
   };
   bar.onpointerdown = e => { if (e.button) return; bar.setPointerCapture(e.pointerId); dragging = true; bar.classList.add('drag'); set(e) };
-  bar.onpointermove = e => dragging && set(e);
-  bar.onpointerup = bar.onpointercancel = () => { if (!dragging) return; dragging = false; bar.classList.remove('drag'); done?.() };
+  const drop = () => { if (!dragging) return; dragging = false; bar.classList.remove('drag'); done?.() };
+  bar.onpointermove = e => dragging && (e.buttons & 1 ? set(e) : drop());
+  bar.onpointerup = bar.onpointercancel = drop;
 }
 $$('[data-vol]').forEach(bar => slider(bar, v => {
   if (v !== S.vol || S.mute){ S.vol = v; S.mute = false; volume(); native({ t:'volume', v }) }

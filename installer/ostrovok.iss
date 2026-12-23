@@ -120,9 +120,13 @@ begin
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
-var Value: String;
+var Value: String; Code: Integer;
 begin
-  if CurUninstallStep = usUninstall then RestoreTaskManager;
+  if CurUninstallStep = usUninstall then begin
+    RestoreTaskManager;
+    // папки снова открывает Проводник Windows
+    Exec(ExpandConstant('{app}\ostrovok.exe'), '--folders off', '', SW_HIDE, ewWaitUntilTerminated, Code);
+  end;
   if CurUninstallStep <> usPostUninstall then Exit;
   if RegQueryStringValue(HKCU, RunKey, 'Ostrovok', Value) and (Pos(Lowercase(ExpandConstant('{app}\')), Lowercase(Value)) > 0) then
     RegDeleteValue(HKCU, RunKey, 'Ostrovok');

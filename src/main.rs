@@ -5,8 +5,10 @@ mod audio;
 mod bright;
 mod dock;
 mod files;
+mod folders;
 mod media;
 mod mouse;
+mod pose;
 mod quick;
 mod sensors;
 mod shelf;
@@ -393,7 +395,7 @@ struct Tasks {
 
 impl Tasks {
     fn new(target: &EventLoopWindowTarget<Msg>, context: &mut WebContext, proxy: &EventLoopProxy<Msg>) -> Option<Tasks> {
-        let window = frame(target, "Диспетчер", (940.0, 660.0), (680.0, 420.0))?;
+        let window = frame(target, "Диспетчер", (940.0, 660.0), (680.0, 420.0), false)?;
         let ipc = proxy.clone();
         let webview = WebViewBuilder::new_with_web_context(context)
             .with_background_color((15, 15, 18, 255))
@@ -420,11 +422,12 @@ impl Tasks {
 }
 
 /// Обычное окно со своей страницей: на экране без игры, заголовок одного цвета с содержимым.
-fn frame(target: &EventLoopWindowTarget<Msg>, title: &str, size: (f64, f64), min: (f64, f64)) -> Option<Window> {
+fn frame(target: &EventLoopWindowTarget<Msg>, title: &str, size: (f64, f64), min: (f64, f64), clear: bool) -> Option<Window> {
     let window = WindowBuilder::new()
         .with_title(title)
         .with_inner_size(LogicalSize::new(size.0, size.1))
         .with_min_inner_size(LogicalSize::new(min.0, min.1))
+        .with_transparent(clear)
         .with_visible(false)
         .build(target)
         .ok()?;
@@ -442,20 +445,107 @@ fn frame(target: &EventLoopWindowTarget<Msg>, title: &str, size: (f64, f64), min
     Some(window)
 }
 
+/// Матовое стекло Windows 11 под страницей. false: эта Windows его не умеет, и страница остаётся непрозрачной.
+/// Выключены «Эффекты прозрачности»: Windows сама рисует вместо стекла ровный цвет.
+fn glass(window: &Window) -> bool {
+    use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+    use windows::Win32::Graphics::Dwm::*;
+    use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
+    // под чужим окном Windows заменяет стекло серым; наше остаётся стеклом всегда
+    unsafe extern "system" fn awake(h: HWND, m: u32, w: WPARAM, l: LPARAM, _: usize, _: usize) -> LRESULT {
+        if m == windows::Win32::UI::WindowsAndMessaging::WM_ERASEBKGND {
+            return clear(h, w);
+        }
+        DefSubclassProc(h, m, if m == windows::Win32::UI::WindowsAndMessaging::WM_NCACTIVATE { WPARAM(1) } else { w }, l)
+    }
+    unsafe {
+        let h = HWND(window.hwnd() as _);
+        let (kind, own) = (DWMSBT_TRANSIENTWINDOW.0, 0xFFFF_FFFFu32);
+        if DwmSetWindowAttribute(h, DWMWA_SYSTEMBACKDROP_TYPE, &kind as *const _ as _, 4).is_err() {
+            return false;
+        }
+        let all = windows::Win32::UI::Controls::MARGINS { cxLeftWidth: -1, cxRightWidth: -1, cyTopHeight: -1, cyBottomHeight: -1 };
+        let _ = DwmExtendFrameIntoClientArea(h, &all);
+        let _ = DwmSetWindowAttribute(h, DWMWA_CAPTION_COLOR, &own as *const _ as _, 4);
+        let _ = SetWindowSubclass(h, Some(awake), 1, 0);
+        true
+    }
+}
+
+/// Чёрное для Windows здесь и есть прозрачное. Незакрашенное окно под страницей осталось бы белым.
+unsafe fn clear(h: windows::Win32::Foundation::HWND, dc: windows::Win32::Foundation::WPARAM) -> windows::Win32::Foundation::LRESULT {
+    use windows::Win32::Graphics::Gdi::{FillRect, GetStockObject, BLACK_BRUSH, HBRUSH, HDC};
+    let mut r = Default::default();
+    let _ = windows::Win32::UI::WindowsAndMessaging::GetClientRect(h, &mut r);
+    FillRect(HDC(dc.0 as _), &r, HBRUSH(GetStockObject(BLACK_BRUSH).0));
+    windows::Win32::Foundation::LRESULT(1)
+}
+
+/// Между нашим окном и страницей есть ещё одно, от wry: его тоже надо закрасить.
+fn glass_inside(window: &Window) {
+    use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+    use windows::Win32::Graphics::Gdi::{RedrawWindow, RDW_ALLCHILDREN, RDW_ERASE, RDW_INVALIDATE};
+    use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
+    use windows::Win32::UI::WindowsAndMessaging::{FindWindowExW, WM_ERASEBKGND};
+    unsafe extern "system" fn see(h: HWND, m: u32, w: WPARAM, l: LPARAM, _: usize, _: usize) -> LRESULT {
+        if m == WM_ERASEBKGND { clear(h, w) } else { DefSubclassProc(h, m, w, l) }
+    }
+    unsafe {
+        let h = HWND(window.hwnd() as _);
+        if let Ok(c) = FindWindowExW(Some(h), None, windows::core::w!("WRY_WEBVIEW"), None) {
+            let _ = SetWindowSubclass(c, Some(see), 1, 0);
+        }
+        let _ = RedrawWindow(Some(h), None, None, RDW_ERASE | RDW_INVALIDATE | RDW_ALLCHILDREN);
+    }
+}
+
+/// Файлы, брошенные в окно из других программ: сама страница их путей не знает, их знает WebView2.
+fn dropped(webview: &WebView, proxy: &EventLoopProxy<Msg>) -> windows::core::Result<()> {
+    use webview2_com::Microsoft::Web::WebView2::Win32::*;
+    use windows::core::{Interface, PWSTR};
+    use wry::WebViewExtWindows;
+    let to = proxy.clone();
+    let hear = webview2_com::WebMessageReceivedEventHandler::create(Box::new(move |_, args| unsafe {
+        let Some(args) = args else { return Ok(()) };
+        let Ok(files) = args.cast::<ICoreWebView2WebMessageReceivedEventArgs2>().and_then(|a| a.AdditionalObjects()) else { return Ok(()) };
+        let (mut n, mut text) = (0, PWSTR::null());
+        files.Count(&mut n)?;
+        args.TryGetWebMessageAsString(&mut text)?;
+        let mut v: Value = serde_json::from_str(&webview2_com::take_pwstr(text)).unwrap_or_default();
+        let paths: Vec<String> = (0..n).filter_map(|i| {
+            let mut p = PWSTR::null();
+            files.GetValueAtIndex(i).ok()?.cast::<ICoreWebView2File>().ok()?.Path(&mut p).ok()?;
+            Some(webview2_com::take_pwstr(p)).filter(|p| !p.is_empty())
+        }).collect();
+        if v["do"] == "dropped" {
+            v["do"] = "move".into();
+            v["paths"] = paths.into();
+            let _ = to.send_event(Msg::Ipc(v));
+        }
+        Ok(())
+    }));
+    let mut token = 0;
+    unsafe { webview.webview().add_WebMessageReceived(&hear, &mut token) }
+}
+
 /// Окно проводника. Живёт, только пока открыто.
 struct Files {
     webview: WebView,
     window: Window,
     /// С какой папки начать: страница спросит, когда будет готова.
     path: String,
+    glass: bool,
+    ready: bool,
+    pick: Value,
 }
 
 impl Files {
     fn new(target: &EventLoopWindowTarget<Msg>, context: &mut WebContext, proxy: &EventLoopProxy<Msg>, path: String) -> Option<Files> {
-        let window = frame(target, "Проводник", (1060.0, 700.0), (640.0, 420.0))?;
+        let window = frame(target, "Проводник", (1060.0, 700.0), (640.0, 420.0), true)?;
+        let glass = glass(&window);
         let ipc = proxy.clone();
         let webview = WebViewBuilder::new_with_web_context(context)
-            .with_background_color((15, 15, 18, 255))
+            .with_transparent(true)
             .with_browser_accelerator_keys(false)
             .with_asynchronous_custom_protocol("island".into(), |_, req, answer| files::serve(req.uri(), answer))
             .with_ipc_handler(move |req| {
@@ -466,7 +556,11 @@ impl Files {
             .with_url("island://localhost/files")
             .build(&window)
             .ok()?;
-        Some(Files { webview, window, path })
+        if glass {
+            glass_inside(&window);
+        }
+        let _ = dropped(&webview, proxy);
+        Some(Files { webview, window, path, glass, ready: false, pick: Value::Null })
     }
 
     fn say(&self, v: &Value) {
@@ -752,6 +846,8 @@ fn main() {
                         spawn(&proxy, "start watch_hotkey", start::watch_hotkey);
                         spawn(&proxy, "dock watch_cursor", dock::watch_cursor);
                         spawn(&proxy, "startup watch", startup::watch);
+                        spawn(&proxy, "folders", folders::watch);
+                        spawn(&proxy, "folders eye", folders::eye);
                         if let Some((wanted, commands, files, updates, starts, hides, docks)) = queues.take() {
                             spawn(&proxy, "dock", move |p| dock::watch(p, docks));
                             spawn(&proxy, "taskbar", move |p| taskbar::watch(p, hides));
@@ -851,9 +947,12 @@ fn main() {
                 }
                 "files" => {
                     let path = v["path"].as_str().unwrap_or("").to_string();
-                    let Some(f) = &explorer else {
+                    let Some(f) = &mut explorer else {
                         if v["do"].is_null() {
                             explorer = Files::new(target, context, &main_proxy, path);
+                            if explorer.is_some() && v["call"] == true {
+                                folders::shown();
+                            }
                         }
                         return;
                     };
@@ -861,17 +960,25 @@ fn main() {
                         None => {
                             f.window.set_minimized(false);
                             f.window.set_focus();
-                            if !path.is_empty() {
-                                f.say(&json!({"t": "go", "path": path}));
+                            if v["call"] == true {
+                                folders::shown();
+                            }
+                            if !path.is_empty() || v["tab"] == true {
+                                f.say(&json!({"t": "go", "path": path, "tab": v["tab"]}));
                             }
                         }
                         Some("ready") => {
                             f.window.set_visible(true);
                             f.window.set_focus();
                             let _ = f.webview.focus();
-                            f.say(&json!({"t": "start", "path": f.path}));
+                            f.ready = true;
+                            f.say(&json!({"t": "start", "path": f.path, "glass": f.glass, "pick": f.pick}));
                         }
                         Some("title") => f.window.set_title(v["text"].as_str().unwrap_or("Проводник")),
+                        Some("close") => explorer = None,
+                        // «Показать в папке»: что выделить. Страница ещё не готова, тогда скажем вместе с началом
+                        Some("pick") if f.ready => f.say(&json!({"t": "pick", "paths": v["paths"]})),
+                        Some("pick") => f.pick = v["paths"].clone(),
                         // наружу: дальше файлы ведёт сама Windows
                         Some("drag") => {
                             let ok = shelf::drag(&shelf::paths(&v));

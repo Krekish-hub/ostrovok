@@ -189,14 +189,14 @@ pub fn catch(area: Option<Hit>) {
 }
 
 pub fn data_object(paths: &[String]) -> Result<IDataObject> {
+    unsafe { items(paths)?.BindToHandler(None, &BHID_DataObject) }
+}
+
+pub fn items(paths: &[String]) -> Result<IShellItemArray> {
     unsafe {
         let ids: Vec<*const ITEMIDLIST> =
             paths.iter().map(|p| ILCreateFromPathW(&HSTRING::from(p.as_str())) as *const _).filter(|p: &*const ITEMIDLIST| !p.is_null()).collect();
-        let data = if ids.is_empty() {
-            Err(E_FAIL.into())
-        } else {
-            SHCreateShellItemArrayFromIDLists(&ids).and_then(|a| a.BindToHandler(None, &BHID_DataObject))
-        };
+        let data = if ids.is_empty() { Err(E_FAIL.into()) } else { SHCreateShellItemArrayFromIDLists(&ids) };
         for id in ids {
             ILFree(Some(id));
         }

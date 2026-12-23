@@ -1,6 +1,6 @@
 //! Проводник: папки, поиск, миниатюры. Всё, что меняет файлы, делает сама Windows (IFileOperation):
 //! её вопросы о заменах, её корзина. Последнее действие можно отменить.
-use crate::{shelf, start, sys, Msg};
+use crate::{folders, shelf, start, sys, Msg};
 use serde_json::{json, Value};
 use std::collections::{HashSet, VecDeque};
 use std::os::windows::fs::MetadataExt;
@@ -15,9 +15,10 @@ use windows::Win32::Globalization::{MultiByteToWideChar, CP_ACP, MULTI_BYTE_TO_W
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::Storage::FileSystem::*;
 use windows::Win32::System::Com::*;
-use windows::Win32::System::DataExchange::RegisterClipboardFormatW;
+use windows::Win32::System::DataExchange::{GetClipboardSequenceNumber, RegisterClipboardFormatW};
 use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
 use windows::Win32::System::Ole::*;
+use windows::Win32::System::SystemServices::SFGAO_FOLDER;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use wry::RequestAsyncResponder;
@@ -27,6 +28,8 @@ pub const HTML: &str = include_str!("../ui/files.html");
 /// Какая папка сейчас открыта: прежняя, увидев другой номер, перестаёт следить за своей.
 static LIST: AtomicU64 = AtomicU64::new(0);
 static FIND: AtomicU64 = AtomicU64::new(0);
+/// Вес какой папки сейчас считаем.
+static WEIGH: AtomicU64 = AtomicU64::new(0);
 /// Мы сами что-то изменили: перечитать папку сразу.
 static POKE: AtomicBool = AtomicBool::new(false);
 static WINDOW: AtomicIsize = AtomicIsize::new(0);
@@ -56,6 +59,83 @@ fn read(dir: &str) -> std::io::Result<Vec<Entry>> {
     Ok(out)
 }
 
+// ---------- архивы ----------
+
+/// Что Windows умеет показывать как папку: zip всегда, остальное с Windows 11 23H2.
+const ARCHIVES: [&str; 9] = ["zip", "7z", "rar", "tar", "tgz", "gz", "bz2", "xz", "zst"];
+
+/// Архив, внутри которого лежит путь, или он сам.
+pub fn archive(path: &str) -> Option<&str> {
+    path.match_indices('\\').map(|(i, _)| i).chain([path.len()]).map(|i| &path[..i]).find(|p| {
+        p.rsplit_once('.').is_some_and(|(_, e)| ARCHIVES.contains(&e.to_lowercase().as_str())) && Path::new(p).is_file()
+    })
+}
+
+fn inside(path: &str) -> bool {
+    archive(path).is_some_and(|a| a.len() < path.len())
+}
+
+/// Содержимое папки внутри архива. Читает его сама Windows.
+fn read_archive(dir: &str) -> Result<Vec<Entry>> {
+    unsafe {
+        let all: IEnumShellItems = item(dir)?.BindToHandler(None, &BHID_EnumItems)?;
+        let mut out = Vec::new();
+        loop {
+            let mut one = [None];
+            let mut n = 0;
+            let _ = all.Next(&mut one, Some(&mut n));
+            let Some(i) = one[0].take().filter(|_| n == 1) else { break };
+            let t = i.GetDisplayName(SIGDN_PARENTRELATIVEPARSING)?;
+            let name = t.to_string().unwrap_or_default();
+            CoTaskMemFree(Some(t.0 as _));
+            let folder = i.GetAttributes(SFGAO_FOLDER).is_ok_and(|a| a.0 & SFGAO_FOLDER.0 != 0) && !ARCHIVES.iter().any(|e| name.to_lowercase().ends_with(&format!(".{e}")));
+            let more = i.cast::<IShellItem2>()?;
+            let time = more.GetFileTime(&windows::Win32::Storage::EnhancedStorage::PKEY_DateModified).map_or(0, |t| (((t.dwHighDateTime as u64) << 32 | t.dwLowDateTime as u64) / 10_000_000).saturating_sub(11_644_473_600));
+            let size = more.GetUInt64(&windows::Win32::Storage::EnhancedStorage::PKEY_Size).unwrap_or(0);
+            out.push((name, folder as u32 * DIR, size, time));
+        }
+        // повреждённый архив Windows показывает пустым; настоящий пустой zip занимает 22 байта
+        if out.is_empty() && archive(dir) == Some(dir) && std::fs::metadata(dir).is_ok_and(|m| m.len() > 22) {
+            return Err(E_FAIL.into());
+        }
+        out.sort_unstable();
+        Ok(out)
+    }
+}
+
+/// Файл из архива во временную папку, чтобы его открыла обычная программа.
+fn unpack(owner: isize, path: &str) -> Result<String> {
+    let dir = std::env::temp_dir().join("Ostrovok-zip").join(format!("{:x}", Instant::now().elapsed().as_nanos() as u64 ^ std::time::SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64)));
+    // распакованное для просмотра старше двух дней больше никому не нужно
+    for old in std::fs::read_dir(dir.parent().unwrap_or(&dir)).into_iter().flatten().flatten() {
+        if old.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|e| e > Duration::from_secs(2 * 86400))) {
+            let _ = std::fs::remove_dir_all(old.path());
+        }
+    }
+    std::fs::create_dir_all(&dir).map_err(|_| windows::core::Error::from(E_ACCESSDENIED))?;
+    let to = item(&dir.to_string_lossy())?;
+    operate(owner, FOF_NOCONFIRMMKDIR | FOF_SILENT, |op| unsafe { op.CopyItem(&item(path)?, &to, None, None) })?;
+    Ok(dir.join(file_name(path)).to_string_lossy().into())
+}
+
+/// Извлекает архив целиком в папку с его именем рядом с ним.
+fn extract(owner: isize, path: &str) -> Result<Vec<(String, String)>> {
+    let from = archive(path).ok_or(windows::core::Error::from(E_INVALIDARG))?;
+    let name = Path::new(from).file_stem().unwrap_or_default().to_string_lossy().trim_end_matches(".tar").to_string();
+    let home = PathBuf::from(parent(from));
+    let to = (1..1000).map(|n| home.join(if n == 1 { name.clone() } else { format!("{name} ({n})") })).find(|p| !p.exists()).ok_or(windows::core::Error::from(E_FAIL))?;
+    std::fs::create_dir(&to).map_err(|_| windows::core::Error::from(E_ACCESSDENIED))?;
+    let to = to.to_string_lossy().to_string();
+    let r = operate(owner, FOF_NOCONFIRMMKDIR, |op| unsafe {
+        let all: IEnumShellItems = item(from)?.BindToHandler(None, &BHID_EnumItems)?;
+        op.CopyItems(&all, &item(&to)?)
+    });
+    if r.is_err() {
+        let _ = std::fs::remove_dir(&to); // удалится, только если пустая
+    }
+    r.map(|_| vec![(String::new(), to)])
+}
+
 /// Отдельный поток со своим доступом к оболочке: сетевой диск может отвечать секундами.
 fn aside(p: &EventLoopProxy<Msg>, f: impl FnOnce(&dyn Fn(Value) -> bool) + Send + 'static) {
     let p = p.clone();
@@ -70,15 +150,26 @@ fn aside(p: &EventLoopProxy<Msg>, f: impl FnOnce(&dyn Fn(Value) -> bool) + Send 
 /// Читает папку и следит за ней. Перечитывает, а не просит Windows следить: иначе флешку не вынуть, пока она открыта.
 fn list(dir: String, id: u64, say: &dyn Fn(Value) -> bool) {
     let mut last: Option<Vec<Entry>> = None;
+    // архив перечитываем, только когда изменился его файл
+    let packed = archive(&dir).map(String::from);
+    let mut stamp = None;
     while LIST.load(Ordering::Relaxed) == id {
         let began = Instant::now();
-        let fresh = read(&dir);
+        let fresh = match &packed {
+            None => read(&dir),
+            Some(a) => std::fs::metadata(a).and_then(|m| m.modified()).and_then(|t| {
+                if stamp.replace(t) == Some(t) {
+                    return Ok(last.clone().unwrap_or_default());
+                }
+                read_archive(&dir).map_err(|_| std::io::ErrorKind::Unsupported.into())
+            }),
+        };
         if LIST.load(Ordering::Relaxed) != id {
             return;
         }
         match fresh {
             Ok(l) if last.as_ref() != Some(&l) => {
-                say(json!({"t": "list", "id": id, "path": dir, "list": l}));
+                say(json!({"t": "list", "id": id, "path": dir, "list": l, "zip": packed}));
                 last = Some(l);
             }
             Ok(_) => {}
@@ -86,6 +177,7 @@ fn list(dir: String, id: u64, say: &dyn Fn(Value) -> bool) {
                 let why = match e.kind() {
                     std::io::ErrorKind::PermissionDenied => "denied",
                     std::io::ErrorKind::NotFound => "gone",
+                    std::io::ErrorKind::Unsupported => "zip",
                     _ => "error",
                 };
                 say(json!({"t": "list", "id": id, "path": dir, "err": why}));
@@ -484,6 +576,9 @@ fn effect_format() -> FORMATETC {
     FORMATETC { cfFormat: unsafe { RegisterClipboardFormatW(CFSTR_PREFERREDDROPEFFECT) } as u16, ptd: std::ptr::null_mut(), dwAspect: DVASPECT_CONTENT.0, lindex: -1, tymed: TYMED_HGLOBAL.0 as u32 }
 }
 
+/// Скопированное из архива: обычного пути у него нет, и для вставки у себя помним сами. Число: какой по счёту это буфер.
+static PACKED: Mutex<(u32, Vec<String>)> = Mutex::new((0, Vec::new()));
+
 /// Файлы в буфер обмена так же, как это делает Проводник: вставить их можно где угодно.
 fn copy(paths: &[String], cut: bool) -> Result<()> {
     unsafe {
@@ -494,15 +589,30 @@ fn copy(paths: &[String], cut: bool) -> Result<()> {
         let m = STGMEDIUM { tymed: TYMED_HGLOBAL.0 as u32, u: STGMEDIUM_0 { hGlobal: mem }, pUnkForRelease: std::mem::ManuallyDrop::new(None) };
         data.SetData(&effect_format(), &m, true)?;
         OleSetClipboard(&data)?;
-        OleFlushClipboard() // поток сейчас закончится, данные должны остаться
+        OleFlushClipboard()?; // поток сейчас закончится, данные должны остаться
+        *PACKED.lock().unwrap() = (GetClipboardSequenceNumber(), paths.iter().filter(|p| inside(p)).cloned().collect());
+        Ok(())
     }
+}
+
+/// Откроет ли архив сам Проводник. Если человек поставил для них свою программу, открывает она.
+fn ours(path: &str) -> bool {
+    let kind = HSTRING::from(format!(".{}", path.rsplit('.').next().unwrap_or("")));
+    let mut out = [0u16; 512];
+    let mut n = out.len() as u32;
+    let r = unsafe { AssocQueryStringW(ASSOCF_NONE, ASSOCSTR_EXECUTABLE, &kind, w!("open"), Some(windows::core::PWSTR(out.as_mut_ptr())), &mut n) };
+    r.is_err() || String::from_utf16_lossy(&out[..(n as usize).saturating_sub(1).min(out.len())]).to_lowercase().ends_with("\\explorer.exe")
 }
 
 /// Что в буфере: файлы и вырезаны ли они.
 fn clipboard() -> Option<(Vec<String>, bool)> {
     unsafe {
         let data = OleGetClipboard().ok()?;
-        let paths = shelf::carried(Some(&data));
+        let mut paths = shelf::carried(Some(&data));
+        let packed = PACKED.lock().unwrap();
+        if paths.is_empty() && packed.0 == GetClipboardSequenceNumber() {
+            paths = packed.1.clone();
+        }
         let cut = data.GetData(&effect_format()).is_ok_and(|mut m| {
             let v = *(GlobalLock(m.u.hGlobal) as *const u32);
             let _ = GlobalUnlock(m.u.hGlobal);
@@ -513,11 +623,12 @@ fn clipboard() -> Option<(Vec<String>, bool)> {
     }
 }
 
-/// «Новая папка», «Новая папка (2)» и так далее.
-fn new_folder(to: &str) -> std::io::Result<String> {
+/// «Новая папка», «Новая папка (2)» и так далее; `text`: пустой текстовый файл.
+fn new_item(to: &str, text: bool) -> std::io::Result<String> {
+    let (name, end) = if text { ("Новый файл", ".txt") } else { ("Новая папка", "") };
     for n in 1..1000 {
-        let path = Path::new(to).join(if n == 1 { "Новая папка".into() } else { format!("Новая папка ({n})") });
-        match std::fs::create_dir(&path) {
+        let path = Path::new(to).join(if n == 1 { format!("{name}{end}") } else { format!("{name} ({n}){end}") });
+        match if text { std::fs::File::create_new(&path).map(drop) } else { std::fs::create_dir(&path) } {
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
             r => return r.map(|_| path.to_string_lossy().into()),
         }
@@ -532,7 +643,7 @@ fn finish(say: &dyn Fn(Value) -> bool, what: &str, r: Result<Vec<(String, String
         Ok(log) => {
             let undo = match what {
                 "delete" | "move" | "rename" => Undo { back: log.iter().map(|(a, b)| (b.clone(), a.clone())).collect(), drop: Vec::new() },
-                "copy" => Undo { back: Vec::new(), drop: log.iter().map(|l| l.1.clone()).collect() },
+                "copy" | "extract" => Undo { back: Vec::new(), drop: log.iter().map(|l| l.1.clone()).collect() },
                 _ => Undo::default(),
             };
             let can = !log.is_empty() && what != "undo";
@@ -552,6 +663,7 @@ fn finish(say: &dyn Fn(Value) -> bool, what: &str, r: Result<Vec<(String, String
 pub fn closed() {
     LIST.fetch_add(1, Ordering::Relaxed);
     FIND.fetch_add(1, Ordering::Relaxed);
+    WEIGH.store(0, Ordering::Relaxed);
 }
 
 /// Просьбы страницы. Зовётся в главном потоке, поэтому всё долгое уходит в отдельные.
@@ -589,9 +701,19 @@ pub fn handle(p: &EventLoopProxy<Msg>, owner: isize, v: &Value) {
                 Some(dir) => {
                     say(json!({"t": "go", "path": dir}));
                 }
+                None if archive(&path) == Some(path.as_str()) && ours(&path) => {
+                    say(json!({"t": "go", "path": path}));
+                }
+                None if inside(&path) => match unpack(owner, &path) {
+                    // архив в архиве
+                    Ok(p) if archive(&p).is_some() && ours(&p) => drop(say(json!({"t": "go", "path": p}))),
+                    Ok(p) => sys::open(&p),
+                    Err(e) => drop(say(json!({"t": "done", "what": "open", "n": 0, "err": e.message()}))),
+                },
                 None => sys::open(&path),
             }
         }),
+        "extract" => aside(p, move |say| finish(say, "extract", extract(owner, &path))),
         "with" => aside(p, move |_| unsafe {
             ShellExecuteW(Some(HWND(owner as _)), w!("openas"), &HSTRING::from(path), None, None, SW_SHOWNORMAL);
         }),
@@ -599,10 +721,12 @@ pub fn handle(p: &EventLoopProxy<Msg>, owner: isize, v: &Value) {
             let _ = SHObjectProperties(Some(HWND(owner as _)), SHOP_FILEPATH, &HSTRING::from(path), None);
         },
         // настоящий Проводник: для того, чего мы пока не умеем
-        "windows" => {
-            let args = HSTRING::from(if v["select"] == true { format!("/select,\"{path}\"") } else { format!("\"{path}\"") });
+        "windows" if v["select"] == true => {
+            folders::spare();
+            let args = HSTRING::from(format!("/select,\"{path}\""));
             unsafe { ShellExecuteW(None, w!("open"), w!("explorer.exe"), &args, None, SW_SHOWNORMAL) };
         }
+        "windows" => folders::original(&path),
         "bin" => sys::open("shell:RecycleBinFolder"),
         "copy" => {
             let cut = v["cut"] == true;
@@ -631,15 +755,39 @@ pub fn handle(p: &EventLoopProxy<Msg>, owner: isize, v: &Value) {
             aside(p, move |say| finish(say, "rename", item(&path).and_then(|i| operate(owner, FILEOPERATION_FLAGS(0), |op| unsafe { op.RenameItem(&i, &HSTRING::from(name), None) }))))
         }
         "delete" => aside(p, move |say| finish(say, "delete", recycle(owner, &paths))),
-        "new" => aside(p, move |say| {
-            let r = new_folder(&to);
+        "new" => {
+            let file = v["file"] == true;
+            aside(p, move |say| {
+            let r = new_item(&to, file);
             POKE.store(true, Ordering::Relaxed);
             say(match r {
                 Ok(p) => json!({"t": "done", "what": "new", "n": 1, "paths": [p]}),
-                Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => json!({"t": "done", "what": "new", "n": 0, "err": "Windows не разрешает создавать папки здесь"}),
+                Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => json!({"t": "done", "what": "new", "n": 0, "err": "Windows не разрешает ничего создавать здесь"}),
                 Err(e) => json!({"t": "done", "what": "new", "n": 0, "err": e.to_string()}),
             });
+            })
+        }
+        "admin" => aside(p, move |_| unsafe {
+            ShellExecuteW(Some(HWND(owner as _)), w!("runas"), &HSTRING::from(path.as_str()), None, &HSTRING::from(parent(&path)), SW_SHOWNORMAL);
         }),
+        "terminal" => folders::terminal(&path),
+        "menu" => folders::menu(&paths, &path),
+        "weigh" => {
+            WEIGH.store(id, Ordering::Relaxed);
+            if !path.is_empty() {
+                aside(p, move |say| folders::weigh(Path::new(&path), &|size, n, end| WEIGH.load(Ordering::Relaxed) == id && say(json!({"t": "weight", "id": id, "s": size, "n": n, "end": end}))));
+            }
+        }
+        // открывать папки у нас вместо Проводника Windows; без `on` только спросить, как сейчас
+        "ours" => {
+            let on = v["on"].as_bool();
+            aside(p, move |say| {
+                if let Some(on) = on {
+                    folders::replace(on);
+                }
+                say(json!({"t": "ours", "on": folders::replaced(), "asked": on}));
+            });
+        }
         "undo" => aside(p, move |say| {
             let Some(u) = UNDO.lock().unwrap().take() else { return };
             finish(say, "undo", undo(owner, u).map(|l| l.into_iter().map(|p| (String::new(), p)).collect()))
@@ -731,8 +879,8 @@ mod tests {
         assert!(sub.is_dir() && std::fs::read_to_string(&file).unwrap() == "данные");
         assert!(!Path::new(&note).exists());
 
-        let first = new_folder(&s(&root)).unwrap();
-        assert!(first.ends_with("Новая папка") && new_folder(&s(&root)).unwrap().ends_with("Новая папка (2)"));
+        let first = new_item(&s(&root), false).unwrap();
+        assert!(first.ends_with("Новая папка") && new_item(&s(&root), false).unwrap().ends_with("Новая папка (2)"));
         assert_eq!(read(&s(&root)).unwrap().len(), 4);
         std::fs::remove_dir_all(&root).unwrap();
     }

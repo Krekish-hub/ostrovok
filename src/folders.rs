@@ -1,0 +1,632 @@
+//! Наш проводник вместо Проводника Windows. Записи только для этого пользователя (HKCU\Software\Classes),
+//! права администратора не нужны. Папки, которых мы не умеем (Корзина, телефон, Панель управления), остаются за Windows.
+//! Здесь же меню Windows с пунктами чужих программ: оно живёт в отдельном процессе, чтобы их сбой не закрыл островок.
+use crate::{pose, shelf, Msg};
+use serde_json::{json, Value};
+use std::io::{Read, Write};
+use std::os::windows::process::CommandExt;
+use std::path::Path;
+use std::process::{Command, Stdio};
+use std::sync::mpsc::{channel, Sender};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+use tao::event_loop::EventLoopProxy;
+use windows::core::{s, w, Interface, Result, HSTRING, PCWSTR, PSTR};
+use windows::Win32::Foundation::*;
+use windows::Win32::System::Com::*;
+use windows::Win32::System::DataExchange::COPYDATASTRUCT;
+use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
+use windows::Win32::System::Ole::OleInitialize;
+use windows::Win32::System::Registry::*;
+use windows::Win32::System::Threading::GetCurrentThreadId;
+use windows::Win32::System::Variant::VARIANT;
+use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
+use windows::Win32::UI::HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
+use windows::Win32::UI::Shell::*;
+use windows::Win32::UI::WindowsAndMessaging::*;
+
+// ---------- записи ----------
+
+const CLASSES: &str = "Software\\Classes\\";
+/// Папка и диск. У Windows для них записи нет, они идут как «любая папка вообще»; наша запись ближе и потому главнее.
+const KINDS: [&str; 2] = ["Directory", "Drive"];
+/// Win + E и «Этот компьютер».
+const NEW_WINDOW: &str = "CLSID\\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}\\shell\\opennewwindow\\command";
+const COMPUTER: &str = "CLSID\\{20D04FE0-3AEA-1069-A2D8-08002B30309D}";
+const BEFORE: &str = "OstrovokBefore";
+
+fn read(path: &str, name: &str) -> Option<String> {
+    let mut b = [0u16; 2048];
+    let mut n = size_of_val(&b) as u32;
+    let ok = unsafe { RegGetValueW(HKEY_CURRENT_USER, &HSTRING::from(format!("{CLASSES}{path}")), &HSTRING::from(name), RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_NOEXPAND, None, Some(b.as_mut_ptr() as _), Some(&mut n)) };
+    ok.is_ok().then(|| String::from_utf16_lossy(&b[..(n as usize / 2).saturating_sub(1)]))
+}
+
+fn write(path: &str, name: &str, text: &str) -> bool {
+    let wide: Vec<u16> = text.encode_utf16().chain([0]).collect();
+    unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, &HSTRING::from(format!("{CLASSES}{path}")), &HSTRING::from(name), REG_SZ.0, Some(wide.as_ptr() as _), wide.len() as u32 * 2) }.is_ok()
+}
+
+fn remove(path: &str, name: &str) {
+    let _ = unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, &HSTRING::from(format!("{CLASSES}{path}")), &HSTRING::from(name)) };
+}
+
+/// Убирает раздел и пустые разделы над ним, но не дальше самих классов. Чужое остаётся.
+fn prune(path: &str) {
+    let mut p = path;
+    loop {
+        let mut key = HKEY::default();
+        let (mut keys, mut values) = (1, 1);
+        unsafe {
+            if RegOpenKeyExW(HKEY_CURRENT_USER, &HSTRING::from(format!("{CLASSES}{p}")), None, KEY_READ, &mut key).is_ok() {
+                let _ = RegQueryInfoKeyW(key, None, None, None, Some(&mut keys), None, None, Some(&mut values), None, None, None, None);
+                let _ = RegCloseKey(key);
+                if keys + values > 0 || RegDeleteKeyW(HKEY_CURRENT_USER, &HSTRING::from(format!("{CLASSES}{p}"))).is_err() {
+                    return;
+                }
+            }
+        }
+        match p.rsplit_once('\\') {
+            Some((up, _)) => p = up,
+            None => return,
+        }
+    }
+}
+
+fn ours(command: &str) -> bool {
+    command.to_lowercase().contains("ostrovok") && command.contains("--open")
+}
+
+/// Команда, которой сейчас открываются папки, если она наша.
+fn current() -> Option<String> {
+    read("Directory\\shell\\open\\command", "").filter(|c| ours(c))
+}
+
+pub fn replaced() -> bool {
+    current().is_some()
+}
+
+/// Ставит значение, запомнив прежнее чужое.
+fn put(path: &str, text: &str) -> bool {
+    if let Some(old) = read(path, "").filter(|t| !t.is_empty() && t != text && !ours(t)) {
+        write(path, BEFORE, &old);
+    }
+    write(path, "", text)
+}
+
+fn take(path: &str) {
+    match read(path, BEFORE) {
+        Some(old) => {
+            write(path, "", &old);
+            remove(path, BEFORE);
+        }
+        None => remove(path, ""),
+    }
+}
+
+pub fn replace(on: bool) -> bool {
+    let done = if on { install() } else { uninstall() };
+    // дождаться, пока Проводник услышит: свои копии этих записей он иначе не обновит
+    unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST | SHCNF_FLUSH, None, None) };
+    ON.store(replaced(), Ordering::Relaxed);
+    done
+}
+
+fn install() -> bool {
+    let Ok(exe) = std::env::current_exe() else { return false };
+    let exe = exe.display();
+    KINDS.iter().chain([&COMPUTER]).all(|k| {
+        let home = if *k == COMPUTER { "" } else { " \"%1\"" };
+        let call = format!("\"{exe}\" --open{home}");
+        put(&format!("{k}\\shell\\open\\command"), &call) && put(&format!("{k}\\shell\\explore\\command"), &call) && put(&format!("{k}\\shell"), "open")
+    }) && put(NEW_WINDOW, &format!("\"{exe}\" --open"))
+        // пустое значение перекрывает обработчик Windows, иначе команда не действует
+        && write(NEW_WINDOW, "DelegateExecute", "")
+}
+
+fn uninstall() -> bool {
+    for k in KINDS.iter().chain([&COMPUTER]) {
+        let (shell, command, explore) = (format!("{k}\\shell"), format!("{k}\\shell\\open\\command"), format!("{k}\\shell\\explore\\command"));
+        if read(&explore, "").is_some_and(|c| ours(&c)) {
+            take(&explore);
+        }
+        prune(&explore);
+        // поверх нас мог встать кто-то другой: его записи не трогаем
+        if read(&command, "").is_some_and(|c| ours(&c)) {
+            take(&command);
+            if read(&shell, "").as_deref() == Some("open") {
+                take(&shell);
+            }
+        }
+        prune(&command);
+    }
+    if read(NEW_WINDOW, "").is_some_and(|c| ours(&c)) {
+        take(NEW_WINDOW);
+        remove(NEW_WINDOW, "DelegateExecute");
+    }
+    prune(NEW_WINDOW);
+    !replaced()
+}
+
+/// Островок переехал (обновление, другая папка): поправить путь в записях.
+pub fn refresh() {
+    let (Some(now), Ok(exe)) = (current(), std::env::current_exe()) else { return };
+    if !now.to_lowercase().contains(&exe.to_string_lossy().to_lowercase()) {
+        replace(true);
+    }
+}
+
+// ---------- папку открыли в Windows ----------
+
+const CLASS: PCWSTR = w!("OstrovokFolders");
+static ASKED: Mutex<Option<(EventLoopProxy<Msg>, Sender<()>)>> = Mutex::new(None);
+
+/// Путь из командной строки. У корня диска последняя черта съедает кавычку: `"C:\"` приходит как `C:"`.
+fn clean(arg: &str) -> String {
+    let p = arg.trim().trim_matches('"').replace('/', "\\");
+    match p.trim_end_matches('\\') {
+        d if d.len() == 2 && d.ends_with(':') => format!("{d}\\"),
+        d if d.starts_with("\\\\") || d.len() > 2 => d.to_string(),
+        _ => p,
+    }
+}
+
+/// `--open`: просим островок показать папку. Островок закрыт или занят: открывает Проводник Windows,
+/// без папок человек остаться не должен.
+pub fn open(arg: Option<&str>) {
+    let path = clean(arg.unwrap_or(""));
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        // папку открывают внутри окна самого Проводника: пусть откроет у себя
+        if !path.is_empty() && inside(&path).is_some() {
+            return;
+        }
+        let ask = || {
+            let h = FindWindowExW(Some(HWND_MESSAGE), None, CLASS, None).ok()?;
+            let mut pid = 0;
+            GetWindowThreadProcessId(h, Some(&mut pid));
+            let _ = AllowSetForegroundWindow(pid);
+            (send(h, 1, &path) != 0).then_some(h)
+        };
+        match ask() {
+            None => original(&path),
+            Some(h) if !path.is_empty() => {
+                if let Some(list) = pose::pose(&path) {
+                    send(h, 2, &list.join("\n"));
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Сообщение островку. Ответ 0: он закрыт или занят.
+unsafe fn send(to: HWND, kind: usize, text: &str) -> usize {
+    let text: Vec<u16> = text.encode_utf16().collect();
+    let data = COPYDATASTRUCT { dwData: kind, cbData: text.len() as u32 * 2, lpData: text.as_ptr() as _ };
+    let mut said = 0;
+    SendMessageTimeoutW(to, WM_COPYDATA, WPARAM(0), LPARAM(&data as *const _ as _), SMTO_ABORTIFHUNG, 4000, Some(&mut said));
+    said
+}
+
+/// Впереди окно Проводника Windows: переходим в нём.
+fn inside(path: &str) -> Option<()> {
+    unsafe {
+        let front = GetForegroundWindow();
+        let mut name = [0u16; 32];
+        let n = GetClassNameW(front, &mut name) as usize;
+        if String::from_utf16_lossy(&name[..n]) != "CabinetWClass" {
+            return None;
+        }
+        let all: IShellWindows = CoCreateInstance(&ShellWindows, None, CLSCTX_ALL).ok()?;
+        // у окна может быть несколько вкладок с одним номером окна: видна та, чья страница не спрятана
+        (0..all.Count().ok()?).filter_map(|i| all.Item(&VARIANT::from(i)).ok()?.cast::<IWebBrowser2>().ok()).find_map(|b| {
+            if b.HWND().ok()?.0 != front.0 as isize {
+                return None;
+            }
+            let site: IServiceProvider = b.cast().ok()?;
+            let view: IShellBrowser = site.QueryService(&SID_STopLevelBrowser).ok()?;
+            let shown = IsWindowVisible(view.QueryActiveShellView().ok()?.GetWindow().ok()?).as_bool();
+            shown.then(|| b.Navigate2(&VARIANT::from(path), None, None, None, None).ok())?
+        })
+    }
+}
+
+/// Окна самого Проводника на экране, кроме этого.
+fn others(than: HWND) -> bool {
+    let mut h = HWND::default();
+    while let Ok(next) = unsafe { FindWindowExW(None, Some(h), w!("CabinetWClass"), None) } {
+        if next != than && unsafe { IsWindowVisible(next) }.as_bool() {
+            return true;
+        }
+        h = next;
+    }
+    false
+}
+
+/// Что показывает окно Проводника: путь (пусто для «Главной» и «Этого компьютера») и выделенное.
+/// Err: папка не наша (Корзина, Панель управления). None: окно ещё не готово.
+unsafe fn shows(all: &IShellWindows, h: HWND) -> Option<std::result::Result<(String, Vec<String>), ()>> {
+    let b = (0..all.Count().ok()?).filter_map(|i| all.Item(&VARIANT::from(i)).ok()?.cast::<IWebBrowser2>().ok()).find(|b| b.HWND().is_ok_and(|w| w.0 == h.0 as isize))?;
+    let view: IFolderView = b.cast::<IServiceProvider>().ok()?.QueryService::<IShellBrowser>(&SID_STopLevelBrowser).ok()?.QueryActiveShellView().ok()?.cast().ok()?;
+    let place: IPersistFolder2 = view.GetFolder().ok()?;
+    let id = place.GetCurFolder().ok()?;
+    let name = |id, how| {
+        let t = SHGetNameFromIDList(id, how).ok()?;
+        let s = t.to_string().ok();
+        CoTaskMemFree(Some(t.0 as _));
+        s
+    };
+    let (path, own) = (name(id, SIGDN_FILESYSPATH), name(id, SIGDN_DESKTOPABSOLUTEPARSING).unwrap_or_default().to_lowercase());
+    ILFree(Some(id));
+    // «Главная», быстрый доступ, «Этот компьютер»
+    const HOMES: [&str; 3] = ["::{f874310e-b6b7-47dc-bc84-b9e6b38f5903}", "::{679f85cb-0220-4080-b29b-5540cc05aab6}", "::{20d04fe0-3aea-1069-a2d8-08002b30309d}"];
+    let Some(path) = path.filter(|p| Path::new(p).is_dir() || crate::files::archive(p).is_some()).or(HOMES.contains(&own.as_str()).then(String::new)) else { return Some(Err(())) };
+    let picked = view.Items::<IShellItemArray>(SVGIO_SELECTION).ok().map(|a| {
+        (0..a.GetCount().unwrap_or(0)).filter_map(|i| {
+            let t = a.GetItemAt(i).ok()?.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+            let s = t.to_string().ok();
+            CoTaskMemFree(Some(t.0 as _));
+            s
+        }).collect()
+    });
+    Some(Ok((path, picked.unwrap_or_default())))
+}
+
+/// Новое окно Проводника, пока папки открываем мы: `explorer.exe путь`, `/select`, Win + E. Записи в реестре
+/// на них не действуют, поэтому прячем окно, узнаём, что в нём, и открываем то же у себя.
+unsafe fn swap(p: &EventLoopProxy<Msg>, all: &IShellWindows, h: HWND) {
+    let began = Instant::now();
+    let mut seen: Option<Instant> = None;
+    while began.elapsed() < Duration::from_millis(2500) && IsWindow(Some(h)).as_bool() {
+        match shows(all, h) {
+            Some(Err(())) => break,
+            // выделение появляется чуть позже самой папки
+            Some(Ok((path, picked))) if !picked.is_empty() || path.is_empty() || seen.get_or_insert_with(Instant::now).elapsed() > Duration::from_millis(250) => {
+                let _ = PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0));
+                let _ = p.send_event(Msg::Ipc(json!({"t": "files", "path": path, "tab": true})));
+                if !picked.is_empty() {
+                    let _ = p.send_event(Msg::Ipc(json!({"t": "files", "do": "pick", "paths": picked})));
+                }
+                return;
+            }
+            _ => std::thread::sleep(Duration::from_millis(15)),
+        }
+    }
+    let _ = ShowWindow(h, SW_SHOW);
+    let _ = SetForegroundWindow(h);
+}
+
+/// Открываются ли папки у нас и когда последний раз просили именно Проводник Windows.
+static ON: AtomicBool = AtomicBool::new(false);
+static REAL: Mutex<Option<Instant>> = Mutex::new(None);
+const CAUGHT: u32 = WM_APP + 1;
+
+/// Окна Проводника, которые мы уже видели. Прячем только новое: к прежнему человек просто вернулся.
+static KNOWN: Mutex<Vec<isize>> = Mutex::new(Vec::new());
+
+unsafe extern "system" fn appeared(_: HWINEVENTHOOK, _: u32, h: HWND, object: i32, _: i32, _: u32, _: u32) {
+    let mut name = [0u16; 16];
+    if object != OBJID_WINDOW.0 {
+        return;
+    }
+    let n = GetClassNameW(h, &mut name) as usize;
+    if String::from_utf16_lossy(&name[..n]) != "CabinetWClass" {
+        return;
+    }
+    let mut known = KNOWN.lock().unwrap();
+    known.retain(|w| IsWindow(Some(HWND(*w as _))).as_bool());
+    if known.contains(&(h.0 as isize)) {
+        return;
+    }
+    known.push(h.0 as isize);
+    let asked = REAL.lock().unwrap().is_some_and(|t| t.elapsed() < Duration::from_secs(8));
+    // рядом уже есть окно Проводника: человек работает в нём, не мешаем
+    if ON.load(Ordering::Relaxed) && !asked && !others(h) {
+        let _ = ShowWindow(h, SW_HIDE);
+        let _ = PostThreadMessageW(GetCurrentThreadId(), CAUGHT, WPARAM(h.0 as usize), LPARAM(0));
+    }
+}
+
+/// Ждёт новых окон Проводника. Клавиши при этом никто не слушает.
+pub fn eye(p: EventLoopProxy<Msg>) {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        loop {
+            while !ON.load(Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_millis(1000));
+            }
+            let mut old = HWND::default();
+            while let Ok(next) = FindWindowExW(None, Some(old), w!("CabinetWClass"), None) {
+                KNOWN.lock().unwrap().push(next.0 as isize);
+                old = next;
+            }
+            // окно выходит вперёд: событие редкое, и приходит оно из любого процесса Проводника, а их бывает несколько
+            let hook = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, None, Some(appeared), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+            let timer = SetTimer(None, 0, 3000, None);
+            let mut m = MSG::default();
+            while GetMessageW(&mut m, None, 0, 0).as_bool() {
+                if m.message == CAUGHT {
+                    // список окон спрашиваем каждый раз заново: Проводник могли перезапустить
+                    match CoCreateInstance::<_, IShellWindows>(&ShellWindows, None, CLSCTX_ALL) {
+                        Ok(all) => swap(&p, &all, HWND(m.wParam.0 as _)),
+                        Err(_) => drop(ShowWindow(HWND(m.wParam.0 as _), SW_SHOW)),
+                    }
+                }
+                if m.message == WM_TIMER && !ON.load(Ordering::Relaxed) {
+                    break;
+                }
+                DispatchMessageW(&m);
+            }
+            let _ = KillTimer(None, timer);
+            let _ = UnhookWinEvent(hook);
+        }
+    }
+}
+
+/// Папку просят показать именно в Проводнике Windows: следующее его окно не трогаем.
+pub fn spare() {
+    *REAL.lock().unwrap() = Some(Instant::now());
+}
+
+/// Настоящий Проводник. Своей программой он открывает папку сам, на наши записи не глядя.
+pub fn original(path: &str) {
+    spare();
+    let mut c = Command::new("explorer.exe");
+    if !path.is_empty() {
+        c.raw_arg(format!("\"{path}\""));
+    }
+    let _ = c.spawn();
+}
+
+unsafe extern "system" fn heard(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    if m != WM_COPYDATA {
+        return DefWindowProcW(h, m, w, l);
+    }
+    let d = &*(l.0 as *const COPYDATASTRUCT);
+    let path = if d.cbData == 0 { String::new() } else { String::from_utf16_lossy(std::slice::from_raw_parts(d.lpData as *const u16, d.cbData as usize / 2)) };
+    let (tell, told) = channel();
+    let Some(p) = ({
+        let mut a = ASKED.lock().unwrap();
+        a.as_mut().map(|a| {
+            a.1 = tell;
+            a.0.clone()
+        })
+    }) else { return LRESULT(0) };
+    if d.dwData == 2 {
+        let list: Vec<&str> = path.split('\n').collect();
+        return LRESULT(p.send_event(Msg::Ipc(json!({"t": "files", "do": "pick", "paths": list}))).is_ok() as isize);
+    }
+    let sent = p.send_event(Msg::Ipc(json!({"t": "files", "path": path, "tab": true, "call": true}))).is_ok();
+    LRESULT(if sent { told.recv_timeout(Duration::from_millis(3500)).is_ok() as isize } else { 0 })
+}
+
+/// Наше окно показано: помощник может закрываться.
+pub fn shown() {
+    if let Some(a) = &*ASKED.lock().unwrap() {
+        let _ = a.1.send(());
+    }
+}
+
+/// Ждёт просьб от `--open`.
+pub fn watch(p: EventLoopProxy<Msg>) {
+    refresh();
+    ON.store(replaced(), Ordering::Relaxed);
+    *ASKED.lock().unwrap() = Some((p, channel().0));
+    unsafe {
+        let Ok(module) = GetModuleHandleW(None) else { return };
+        RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(heard), hInstance: module.into(), lpszClassName: CLASS, ..Default::default() });
+        if CreateWindowExW(WINDOW_EX_STYLE(0), CLASS, None, WINDOW_STYLE(0), 0, 0, 0, 0, Some(HWND_MESSAGE), None, Some(module.into()), None).is_err() {
+            return;
+        }
+        let mut m = MSG::default();
+        while GetMessageW(&mut m, None, 0, 0).as_bool() {
+            DispatchMessageW(&m);
+        }
+    }
+}
+
+// ---------- меню Windows ----------
+
+/// Показать меню Windows у курсора: для файлов или, если их нет, для пустого места папки.
+pub fn menu(paths: &[String], dir: &str) {
+    let Ok(exe) = std::env::current_exe() else { return };
+    let Ok(mut child) = Command::new(exe).arg("--menu").stdin(Stdio::piped()).spawn() else { return };
+    unsafe {
+        let _ = AllowSetForegroundWindow(child.id());
+    }
+    if let Some(mut i) = child.stdin.take() {
+        let _ = i.write_all(json!({"paths": paths, "dir": dir}).to_string().as_bytes());
+    }
+}
+
+static MENU: Mutex<Option<isize>> = Mutex::new(None);
+
+/// Вложенные меню («Отправить», «Создать») чужие программы наполняют и рисуют сами.
+unsafe extern "system" fn menu_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    if matches!(m, WM_INITMENUPOPUP | WM_DRAWITEM | WM_MEASUREITEM | WM_MENUCHAR | WM_MENUSELECT) {
+        let raw = MENU.lock().unwrap().unwrap_or(0) as *mut std::ffi::c_void;
+        if let Some(c) = IContextMenu::from_raw_borrowed(&raw) {
+            let mut r = LRESULT(0);
+            if let Ok(c) = c.cast::<IContextMenu3>() {
+                if c.HandleMenuMsg2(m, w, l, Some(&mut r)).is_ok() {
+                    return r;
+                }
+            } else if let Ok(c) = c.cast::<IContextMenu2>() {
+                if c.HandleMenuMsg(m, w, l).is_ok() {
+                    return LRESULT(0);
+                }
+            }
+        }
+    }
+    DefWindowProcW(h, m, w, l)
+}
+
+/// `--menu`: сам показ, в отдельном процессе.
+pub fn show_menu() -> Result<()> {
+    let mut text = String::new();
+    let _ = std::io::stdin().read_to_string(&mut text);
+    let v: Value = serde_json::from_str(&text).unwrap_or_default();
+    unsafe {
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        OleInitialize(None)?;
+        dark();
+        let module = GetModuleHandleW(None)?;
+        RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(menu_proc), hInstance: module.into(), lpszClassName: w!("OstrovokMenu"), ..Default::default() });
+        let mut at = POINT::default();
+        GetCursorPos(&mut at)?;
+        let h = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST, w!("OstrovokMenu"), None, WS_POPUP, at.x, at.y, 1, 1, None, None, Some(module.into()), None)?;
+        // пока жива хоть одна работа чужой программы (окно свойств, архивация), процесс закрывать нельзя
+        let mut busy = 0;
+        let mut alive = None;
+        SHCreateThreadRef(&mut busy, &mut alive)?;
+        SHSetInstanceExplorer(alive.as_ref());
+        let paths = shelf::paths(&v);
+        let c: IContextMenu = if paths.is_empty() {
+            let i: IShellItem = SHCreateItemFromParsingName(&HSTRING::from(v["dir"].as_str().unwrap_or("")), None)?;
+            i.BindToHandler::<_, IShellFolder>(None, &BHID_SFObject)?.CreateViewObject(h)?
+        } else {
+            shelf::items(&paths)?.BindToHandler(None, &BHID_SFUIObject)?
+        };
+        let menu = CreatePopupMenu()?;
+        let more = if windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState(16) < 0 { CMF_EXTENDEDVERBS } else { 0 };
+        c.QueryContextMenu(menu, 0, 1, 0x7FFF, CMF_NORMAL | CMF_EXPLORE | more).ok()?;
+        *MENU.lock().unwrap() = Some(c.as_raw() as isize);
+        let _ = ShowWindow(h, SW_SHOW);
+        let _ = SetForegroundWindow(h);
+        let n = TrackPopupMenuEx(menu, (TPM_RETURNCMD | TPM_RIGHTBUTTON).0, at.x, at.y, h, None).0;
+        *MENU.lock().unwrap() = None;
+        if n > 0 {
+            let dir = HSTRING::from(v["dir"].as_str().unwrap_or(""));
+            let i = CMINVOKECOMMANDINFOEX {
+                cbSize: size_of::<CMINVOKECOMMANDINFOEX>() as u32,
+                fMask: SEE_MASK_UNICODE | CMIC_MASK_PTINVOKE,
+                hwnd: h,
+                lpVerb: windows::core::PCSTR(PSTR((n - 1) as usize as *mut u8).0),
+                lpVerbW: PCWSTR((n - 1) as usize as *const u16),
+                lpDirectoryW: PCWSTR(dir.as_ptr()),
+                nShow: SW_SHOWNORMAL.0,
+                ptInvoke: at,
+                ..Default::default()
+            };
+            let _ = c.InvokeCommand(&i as *const _ as _);
+        }
+        let _ = ShowWindow(h, SW_HIDE);
+        let mut quiet = Instant::now();
+        let mut m = MSG::default();
+        while n > 0 && quiet.elapsed() < Duration::from_secs(2) {
+            while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
+                let _ = TranslateMessage(&m);
+                DispatchMessageW(&m);
+            }
+            if std::ptr::read_volatile(&busy) > 1 || visible() {
+                quiet = Instant::now();
+            }
+            MsgWaitForMultipleObjectsEx(None, 100, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+        }
+        let _ = DestroyMenu(menu);
+    }
+    Ok(())
+}
+
+/// Есть ли у процесса окна на экране: свойства, вопросы, ход архивации.
+fn visible() -> bool {
+    unsafe extern "system" fn look(h: HWND, l: LPARAM) -> windows::core::BOOL {
+        let mut pid = 0;
+        GetWindowThreadProcessId(h, Some(&mut pid));
+        if pid == std::process::id() && IsWindowVisible(h).as_bool() {
+            *(l.0 as *mut bool) = true;
+        }
+        true.into()
+    }
+    let mut any = false;
+    let _ = unsafe { EnumWindows(Some(look), LPARAM(&mut any as *mut _ as _)) };
+    any
+}
+
+/// Тёмное меню под цвет нашего окна. Открытого способа у Windows нет; не вышло, останется светлым.
+unsafe fn dark() {
+    let Ok(lib) = LoadLibraryW(w!("uxtheme.dll")) else { return };
+    let by = |n: usize| GetProcAddress(lib, windows::core::PCSTR(n as *const u8));
+    // SetPreferredAppMode(ForceDark), FlushMenuThemes; есть с Windows 10 1903
+    if GetProcAddress(LoadLibraryW(w!("ntdll.dll")).unwrap_or_default(), s!("RtlGetVersion")).is_some() && build() >= 18362 {
+        if let (Some(mode), Some(flush)) = (by(135), by(136)) {
+            let mode: extern "system" fn(i32) -> i32 = std::mem::transmute(mode);
+            let flush: extern "system" fn() = std::mem::transmute(flush);
+            mode(2);
+            flush();
+        }
+    }
+}
+
+fn build() -> u32 {
+    let mut b = [0u16; 16];
+    let mut n = size_of_val(&b) as u32;
+    let ok = unsafe { RegGetValueW(HKEY_LOCAL_MACHINE, w!("SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion"), w!("CurrentBuildNumber"), RRF_RT_REG_SZ, None, Some(b.as_mut_ptr() as _), Some(&mut n)) };
+    if ok.is_ok() { String::from_utf16_lossy(&b).trim_matches('\0').parse().unwrap_or(0) } else { 0 }
+}
+
+// ---------- мелочи, которых ждут от проводника ----------
+
+/// Терминал в этой папке: новый, если он есть, иначе PowerShell.
+pub fn terminal(dir: &str) {
+    const NEW_CONSOLE: u32 = 0x10;
+    if Command::new("wt.exe").args(["-d", dir]).spawn().is_err() {
+        let _ = Command::new("powershell.exe").arg("-NoLogo").current_dir(dir).creation_flags(NEW_CONSOLE).spawn();
+    }
+}
+
+/// Сколько весит папка: байты и число файлов. `say` отвечает, продолжать ли.
+pub fn weigh(dir: &Path, say: &dyn Fn(u64, u64, bool) -> bool) {
+    use std::os::windows::fs::MetadataExt;
+    use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+    let (mut size, mut n, mut told, mut left) = (0, 0, Instant::now(), vec![dir.to_path_buf()]);
+    while let Some(d) = left.pop() {
+        for f in std::fs::read_dir(&d).into_iter().flatten().flatten() {
+            let Ok(m) = f.metadata() else { continue };
+            // ссылка ведёт в другое место, и её содержимое здесь места не занимает
+            if m.is_dir() {
+                if m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 == 0 {
+                    left.push(f.path());
+                }
+            } else {
+                size += m.len();
+                n += 1;
+            }
+        }
+        if told.elapsed() > Duration::from_millis(250) {
+            told = Instant::now();
+            if !say(size, n, false) {
+                return;
+            }
+        }
+    }
+    say(size, n, true);
+}
+
+/// Особое задание из командной строки.
+pub fn job(word: &str, next: &str) -> Option<bool> {
+    Some(match word {
+        "--open" => {
+            open(Some(next));
+            true
+        }
+        "--menu" => show_menu().is_ok(),
+        "--folders" => replace(next == "on"),
+        _ => return None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn arguments() {
+        for (from, to) in [("C:\"", "C:\\"), ("D:\\", "D:\\"), ("C:\\Папка\\", "C:\\Папка"), ("C:\\Папка", "C:\\Папка"), ("\\\\сервер\\общая\\", "\\\\сервер\\общая"), ("", "")] {
+            assert_eq!(clean(from), to);
+        }
+        assert!(ours("\"C:\\Programs\\Ostrovok\\ostrovok.exe\" --open \"%1\"") && !ours("explorer.exe"));
+    }
+}

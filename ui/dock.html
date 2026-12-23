@@ -229,20 +229,16 @@ function layout(){
   const all = line(), mid = innerWidth / 2;
   // места без увеличения: от них считаем и размер, и то, какая точка панели под курсором
   let total = 0; for (const it of all){ it.w0 = (it.sep ? 15 : wide(it)) * it.a; it.r0 = total; total += it.w0 }
-  const left0 = mid - total / 2, m = eye == null ? null : Math.max(0, Math.min(total, eye - left0));
-  let x = 0, map = 0;
+  const left0 = mid - total / 2, m = eye == null ? 0 : Math.max(0, Math.min(total, eye - left0)), g = eye == null ? 0 : D.grow * wake;
+  /* Растягиваем саму линейку, а не значки по одному: u это место без увеличения, ответ это место с ним (интеграл от cos²).
+     Точка под курсором стоит на месте, а края панели неподвижны, что бы ни было под курсором. Когда размер считался
+     у каждого значка отдельно, разделители не росли, и на каждом из них вся панель сдвигалась. */
+  const at = u => { const d = u - m, c = Math.max(-REACH, Math.min(REACH, d)); return left0 + m + d + g * (c + REACH / Math.PI * Math.sin(Math.PI * c / REACH)) / 2 };
   for (const it of all){
-    const d = m == null ? 9e9 : Math.abs(m - it.r0 - it.w0 / 2);
-    // размер берём сразу, без своей задержки: иначе он отстаёт от положения панели и она дёргается
-    it.s = it.sep || d > REACH ? 1 : 1 + (it.tool === 'clock' ? D.grow * .4 : D.grow) * wake * Math.cos(d / REACH * Math.PI / 2) ** 2;
-    const w = it.w0 * it.s;
-    if (m != null && m >= it.r0 && m <= it.r0 + it.w0 + .01) map = x + (it.w0 ? (m - it.r0) / it.w0 : 0) * w;
-    it.x = x + w / 2; x += w;
+    const a = at(it.r0), b = at(it.r0 + it.w0), s = it.w0 > .01 ? (b - a) / it.w0 : 1;
+    it.w = b - a; it.x = (a + b) / 2; it.s = it.sep ? 1 : it.tool === 'clock' ? 1 + (s - 1) * .4 : s;
   }
-  // точка под курсором остаётся на месте, панель растёт в обе стороны от неё
-  const left = m == null ? mid - x / 2 : (mid - x / 2) * (1 - wake) + (left0 + m - map) * wake;
-  for (const it of all) it.x += left;
-  return { left, width: x, left0, width0: total };
+  const left = at(0); return { left, width: at(total) - left, left0, width0: total };
 }
 // пружина без перелёта: трогается и останавливается мягко, сколько бы раз ни сменилась цель
 function glide(o, k, to, w, dt){
@@ -295,7 +291,7 @@ function area(b){
 }
 function under(){
   if (D.mouse == null || !D.over) return null;
-  return [...items.values()].find(it => !it.gone && !it.sep && Math.abs(D.mouse - it.x) <= wide(it) * it.s / 2) || null;
+  return [...items.values()].find(it => !it.gone && !it.sep && Math.abs(D.mouse - it.x) <= it.w / 2) || null;
 }
 function tip(){
   const it = D.menu || D.quick || D.box || D.drag?.moved ? null : under(), el = $('#tip'); el.classList.toggle('on', !!it);
@@ -455,15 +451,17 @@ function level(kind){
   if (kind === 'vol') $('#q-mute').innerHTML = speaker(Q.vol.mute ? 0 : v); else $('#q-sun').style.display = Q.bright.v == null ? 'none' : '';
 }
 for (const kind of ['vol', 'bright']){
-  const bar = $(`[data-lvl=${kind}]`); let sent = 0;
-  const drag = (e, end) => {
+  const bar = $(`[data-lvl=${kind}]`); let sent = 0, held = false;
+  const drag = e => {
     const r = bar.getBoundingClientRect(), v = Math.round(Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)) * 100);
     Q[kind].v = v; if (kind === 'vol') Q.vol.mute = false; level(kind);
-    if (end || Date.now() - sent > 40){ sent = Date.now(); native({ t: kind === 'vol' ? 'volume' : 'bright', v }) }
+    if (Date.now() - sent > 40){ sent = Date.now(); native({ t: kind === 'vol' ? 'volume' : 'bright', v }) }
   };
-  bar.onpointerdown = e => { bar.setPointerCapture(e.pointerId); Q.busy = kind; drag(e) };
-  bar.onpointermove = e => { if (Q.busy === kind) drag(e) };
-  bar.onpointerup = bar.onpointercancel = e => { if (Q.busy !== kind) return; drag(e, true); setTimeout(() => Q.busy = null, 400) };
+  // Q.busy держится и после отпускания: ответ Windows запаздывает. А мышь слушаем, только пока кнопка нажата
+  const drop = () => { if (!held) return; held = false; const v = Q[kind].v; native({ t: kind === 'vol' ? 'volume' : 'bright', v }); clearTimeout(Q.calm); Q.calm = setTimeout(() => Q.busy = null, 400) };
+  bar.onpointerdown = e => { if (e.button) return; bar.setPointerCapture(e.pointerId); clearTimeout(Q.calm); held = true; Q.busy = kind; drag(e) };
+  bar.onpointermove = e => { if (held) e.buttons & 1 ? drag(e) : drop() };
+  bar.onpointerup = bar.onpointercancel = bar.onlostpointercapture = drop;
 }
 $('#q-mute').onclick = () => { Q.vol.mute = !Q.vol.mute; level('vol'); native({ t:'mute', on: Q.vol.mute }) };
 $('#q-all').onclick = () => { native({ t:'dock', do:'settings' }); quick(false) };

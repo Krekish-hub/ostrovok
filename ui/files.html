@@ -7,12 +7,35 @@
 :root{--ink:#f5f5f7;--dim:#98989f;--fill:#ffffff14;--faint:#ffffff0a;--blue:#6ea8ff;--pick:#6ea8ff33;--warn:#ff5d55;--out:cubic-bezier(.22,1,.36,1)}
 *{box-sizing:border-box;margin:0;padding:0}
 html,body{height:100%;background:#0f0f12;overflow:hidden;user-select:none;cursor:default}
-body{display:grid;grid-template:52px minmax(0,1fr) 30px/196px minmax(0,1fr);font:500 13px/1.3 "Segoe UI Variable Text","Segoe UI",sans-serif;color:var(--ink);-webkit-font-smoothing:antialiased}
+body{display:grid;grid-template:var(--tabs,0px) 52px minmax(0,1fr) 30px/196px minmax(0,1fr);transition:grid-template-rows .42s var(--out);font:500 13px/1.3 "Segoe UI Variable Text","Segoe UI",sans-serif;color:var(--ink);-webkit-font-smoothing:antialiased}
 button,input{font:inherit;color:inherit;background:none;border:0;outline:0}
 button:focus-visible{box-shadow:0 0 0 2px var(--blue)}
 svg{display:block;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
 .num{font-variant-numeric:tabular-nums}
 .scroll{overflow-y:auto;scrollbar-width:thin;scrollbar-color:#ffffff30 transparent}
+/* стекло: под страницей размытый рабочий стол, его рисует Windows. Список чуть плотнее краёв, чтобы текст читался */
+html.glass,.glass body{background:none}
+.glass body{background:linear-gradient(#0f0f141f,#0f0f14a6 92px)}
+.glass{--dim:#aeaeb7}
+.glass #main,.glass #foot{background:#ffffff08}
+.glass #type{background:#24242a}
+.glass #menu{background:#26262ceb;backdrop-filter:blur(24px) saturate(1.4)}
+.glass #toast{background:#2b2b31eb;backdrop-filter:blur(20px)}
+/* вкладки: полоса появляется со второй */
+#tabs{grid-column:1/-1;display:flex;align-items:end;gap:4px;padding:0 16px;overflow:hidden;min-height:0}
+.tab{position:relative;flex:0 1 200px;min-width:52px;height:32px;display:flex;align-items:center;gap:8px;padding:0 6px 0 12px;border-radius:12px;color:var(--dim);transition:background .2s,color .2s}
+.tab:hover{background:var(--faint)}
+.tab.on{background:var(--fill);color:var(--ink)}
+.tab.drop{background:var(--pick);box-shadow:inset 0 0 0 1.500px var(--blue)}
+.tab>svg{flex:none;width:16px;height:16px;color:var(--c,var(--blue))}
+.tab span{flex:1;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.tab button,#plus{flex:none;width:22px;height:22px;border-radius:11px;display:grid;place-items:center;color:var(--dim)}
+.tab button{opacity:0;transition:opacity .15s,background .15s}
+.tab:hover button,.tab.on button{opacity:1}
+.tab button:hover,#plus:hover{background:#ffffff24;color:var(--ink)}
+.tab button svg{width:13px;height:13px}
+#plus{width:32px;height:32px;border-radius:12px}
+#plus svg{width:16px;height:16px}
 /* верх: назад, путь, поиск */
 #top{grid-column:1/-1;display:flex;align-items:center;gap:6px;padding:4px 16px 8px}
 .ib{flex:none;width:32px;height:32px;border-radius:16px;display:grid;place-items:center;color:var(--ink);transition:background .2s,color .2s,transform .4s var(--out)}
@@ -105,7 +128,19 @@ svg{display:block;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:
 .tile .bar{margin-top:8px}
 /* низ */
 #foot{display:flex;align-items:center;gap:16px;padding:0 20px;color:var(--dim);font-size:12px;white-space:nowrap;background:#141418}
-#foot span:last-child{margin-left:auto}
+#foot #f-hint{margin-left:auto}
+#unzip{margin-left:auto;height:26px;padding:0 14px;border-radius:13px;background:var(--blue);color:#fff;transition:filter .15s,transform .35s var(--out)}
+#unzip:hover{filter:brightness(1.12)} #unzip:active{transform:scale(.95)} #unzip[hidden]{display:none}
+#ours{display:flex;align-items:center;gap:10px;margin-left:auto;transition:color .2s}
+#ours[hidden]{display:none}
+#ours:hover{color:var(--ink)}
+#ours i{width:30px;height:18px;border-radius:9px;background:#ffffff26;position:relative;transition:background .25s}
+#ours i::after{content:"";position:absolute;left:2px;top:2px;width:14px;height:14px;border-radius:7px;background:#fff;transition:transform .45s var(--out)}
+#ours.on i{background:var(--blue)}
+#ours.on i::after{transform:translateX(12px)}
+#drop{position:fixed;left:calc(50% + 98px);bottom:46px;z-index:16;padding:9px 16px;border-radius:18px;background:var(--blue);color:#0b1524;font-weight:600;white-space:nowrap;pointer-events:none;opacity:0;transform:translate(-50%,16px);transition:opacity .16s,transform .4s var(--out)}
+#drop.on{opacity:1;transform:translate(-50%,0)}
+#main.drop{box-shadow:inset 0 0 0 1.500px var(--blue)}
 #side,#sidefoot{grid-column:1}
 /* меню */
 #menu{position:fixed;z-index:20;min-width:216px;padding:6px;border-radius:16px;background:#232328;box-shadow:0 14px 44px -8px #000c,inset 0 0 0 1px #ffffff1a;opacity:0;visibility:hidden;transform:scale(.92);transition:opacity .12s,transform .32s var(--out),visibility 0s .12s}
@@ -148,6 +183,7 @@ svg{display:block;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:
 <linearGradient id="g2" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#9cc6ff"/><stop offset="1" stop-color="#6ea8ff"/></linearGradient>
 <symbol id="dir" viewBox="0 0 96 96"><path d="M8 26c0-6 4-10 10-10h17c3 0 5.500 1.200 7.400 3.400l4.600 5.600H78c6 0 10 4 10 10v34H8z" fill="url(#g1)"/><path d="M8 40c0-5 4-9 9-9h62c5 0 9 4 9 9v31c0 6-4 10-10 10H18c-6 0-10-4-10-10z" fill="url(#g2)"/><path d="M8.800 41c0-5 3.700-8.700 8.700-8.700h61c5 0 8.700 3.700 8.700 8.700" fill="none" stroke="#fff" stroke-opacity=".5" stroke-width="1.400"/></symbol>
 </defs></svg>
+<div id="tabs"></div>
 <div id="top">
   <button class="ib" id="back" title="Назад (Alt + ←)" aria-label="Назад"><svg viewBox="0 0 24 24"><path d="m14.500 6-6 6 6 6"/></svg></button>
   <button class="ib" id="fwd" title="Вперёд (Alt + →)" aria-label="Вперёд"><svg viewBox="0 0 24 24"><path d="m9.500 6 6 6-6 6"/></svg></button>
@@ -160,9 +196,9 @@ svg{display:block;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:
 <div id="side" class="scroll"></div>
 <div id="main"><div id="head"><button data-by="n">Название</button><button data-by="t">Изменён</button><button data-by="s">Размер</button></div><div id="none"><svg><use href="#dir"/></svg><span></span><button></button></div></div>
 <div id="sidefoot"></div>
-<div id="foot"><span id="f-count"></span><span id="f-sel"></span><span id="f-hint">Пробел: быстрый просмотр</span></div>
+<div id="foot"><span id="f-count"></span><span id="f-sel"></span><span id="f-hint">Пробел: быстрый просмотр</span><button id="unzip" hidden>Извлечь всё</button><button id="ours" role="switch" hidden>Открывать папки здесь, а не в Проводнике Windows<i></i></button></div>
 <div id="look"><div id="card"><header><div><b></b><small></small></div><button class="go">Открыть</button><button class="ib" id="shut" aria-label="Закрыть"><svg viewBox="0 0 24 24"><path d="m7 7 10 10M17 7 7 17"/></svg></button></header><div id="view"></div></div></div>
-<div id="menu"></div><div id="ghost"></div><div id="toast"></div>
+<div id="menu"></div><div id="ghost"></div><div id="drop"></div><div id="toast"></div>
 <script>
 const $ = s => document.querySelector(s), $$ = s => [...document.querySelectorAll(s)];
 const native = (d, m = {}) => window.ipc && window.ipc.postMessage(JSON.stringify({ t:'files', do:d, ...m }));
@@ -202,9 +238,9 @@ const byExt = {};
 // у файлов одного вида значок общий: адрес тот же, и браузер берёт его из памяти
 function picture(i, side){
   const px = Math.min(256, Math.ceil(side * devicePixelRatio / 32) * 32), e = ext(i.n), img = new Image(); img.draggable = false; img.decoding = 'async';
-  const plain = () => { const p = OWN.has(e) ? i.p : byExt[e] ||= i.p; img.className = ''; img.onerror = () => { img.onerror = null; if (p !== i.p){ byExt[e] = i.p; img.src = url('icon', i.p, '&side=' + px) } }; img.src = url('icon', p, '&side=' + px) };
+  const plain = () => { const p = OWN.has(e) || F.zip ? i.p : byExt[e] ||= i.p; img.className = ''; img.onerror = () => { img.onerror = null; if (p !== i.p){ byExt[e] = i.p; img.src = url('icon', i.p, '&side=' + px) } }; img.src = url('icon', p, '&side=' + px) };
   img.onload = () => img.classList.add('ok');
-  if (PIC.has(e) && !(i.f & 4)){ img.className = 'th'; img.onerror = plain; img.src = url('thumb', i.p, `&side=${px}&m=${i.t}`) } else plain();
+  if (PIC.has(e) && !(i.f & 4) && !F.zip){ img.className = 'th'; img.onerror = plain; img.src = url('thumb', i.p, `&side=${px}&m=${i.t}`) } else plain();
   return img;
 }
 const drive = d => (d.name || (d.kind === 2 ? 'Съёмный диск' : d.kind === 4 ? 'Сетевой диск' : 'Локальный диск')) + ` (${d.path.slice(0, 2)})`;
@@ -231,12 +267,47 @@ function page(cls){
   turn = 0; layer.onscroll = () => { rollT ||= requestAnimationFrame(() => { rollT = 0; show() }) };
 }
 let rollT = 0;
-function arrived(path){
+function arrived(path, zip){
+  F.zip = zip || null; $('#unzip').hidden = !zip;
   clearTimeout(waitT); $('#load').classList.remove('on'); F.path = path; F.next = F.after = null; F.ready = true; F.sel.clear(); F.at = F.from = null; F.deep = [];
   $('#back').disabled = !F.back.length; $('#fwd').disabled = !F.fwd.length; $('#up').disabled = !path;
-  crumbs(); side(); native('title', { text: path ? (F.drives.find(d => d.path === path) ? drive(F.drives.find(d => d.path === path)) : base(path)) : 'Проводник' });
+  crumbs(); side(); tabs(); native('title', { text: path ? called(path) : 'Проводник' });
   $('#find').placeholder = path ? 'Найти в папке' : 'Найти везде';
 }
+const called = p => { if (!p) return 'Главная'; const d = F.drives.find(d => d.path === p), k = F.places.find(x => x.path.toLowerCase() === p.toLowerCase()); return d ? drive(d) : k ? NAME[k.k] : base(p) };
+
+/* ---------- вкладки: у каждой свои путь, история и место прокрутки ---------- */
+const T = { list:[{ id:0, path:'', back:[], fwd:[] }], on:0, els:new Map(), closed:[], n:0 };
+const cross = '<svg viewBox="0 0 24 24"><path d="m7 7 10 10M17 7 7 17"/></svg>';
+const stash = () => Object.assign(T.list[T.on], { path: F.next ?? F.path, back: F.back, fwd: F.fwd, y: layer?.scrollTop || 0, pick: F.at });
+function load(i, dir){ T.on = i; const t = T.list[i]; F.back = t.back; F.fwd = t.fwd; go(t.path, { dir, push:false, pick: t.pick }); F.y = t.y; tabs() }
+function tab(i){ i = (i + T.list.length) % T.list.length; if (i === T.on) return; const dir = i > T.on ? 1 : -1; stash(); load(i, dir) }
+function fresh(path, quiet){ stash(); T.list.splice(T.on + 1, 0, { id: ++T.n, path, back:[], fwd:[] }); quiet ? tabs() : load(T.on + 1, 1) }
+function drop(i){
+  if (T.list.length < 2) return native('close'); if (i === T.on) stash(); const [t] = T.list.splice(i, 1); T.closed.push(t.path);
+  if (i === T.on) load(Math.min(i, T.list.length - 1), -1); else { if (i < T.on) T.on--; tabs() }
+}
+// папку открыли из Windows: такая уже есть, показываем её; пустая главная уступает место
+function called_in(path){
+  const now = F.next ?? F.path, i = T.list.findIndex((t, n) => (n === T.on ? now : t.path).toLowerCase() === path.toLowerCase());
+  if (i >= 0) return tab(i); if (now === '' && !F.back.length && !F.find) return go(path, { push:false }); fresh(path);
+}
+function tabs(){
+  const box = $('#tabs'), many = T.list.length > 1, was = new Map([...T.els].map(([id, e]) => [id, e.offsetLeft])); document.body.style.setProperty('--tabs', many ? '40px' : '0px');
+  T.list.forEach((t, i) => {
+    let e = T.els.get(t.id); const path = i === T.on ? F.path : t.path;
+    if (!e){ e = make('div', 'tab'); e.innerHTML = '<svg viewBox="0 0 24 24"></svg><span></span><button aria-label="Закрыть вкладку" title="Закрыть (Ctrl + W)">' + cross + '</button>'; T.els.set(t.id, e); const at = () => T.list.findIndex(x => x.id === t.id);
+      e.onpointerdown = k => { if (!k.button && !k.target.closest('button')) tab(at()) }; e.onauxclick = k => { if (k.button === 1){ k.stopPropagation(); drop(at()) } }; e.lastChild.onclick = () => drop(at()) }
+    const k = F.places.find(x => x.path === path), d = F.drives.find(x => x.path === path); e.firstChild.innerHTML = ICON[!path ? 'home' : k ? k.k : d ? d.kind === 2 ? 'usb' : 'drive' : 'folder']; e.style.setProperty('--c', COLOR[k?.k] || ''); if (!COLOR[k?.k]) e.style.removeProperty('--c');
+    e.children[1].textContent = called(path); e.title = path || 'Главная'; e.dataset.to = path; e.classList.toggle('on', i === T.on); if (box.children[i] !== e) box.insertBefore(e, box.children[i] || null);
+  });
+  for (const [id, e] of T.els) if (!T.list.some(t => t.id === id)){ e.remove(); T.els.delete(id) }
+  let p = $('#plus'); if (!p){ p = make('button'); p.id = 'plus'; p.title = 'Новая вкладка (Ctrl + T)'; p.ariaLabel = 'Новая вкладка'; p.innerHTML = '<svg viewBox="0 0 24 24"><path d="M12 5.500v13M5.500 12h13"/></svg>'; p.onclick = () => fresh('') } box.append(p);
+  if (!calm.matches && many) for (const [id, e] of T.els){ const x = was.get(id); if (x == null) e.animate([{ opacity:0, transform:'translateY(10px) scale(.94)' }, { opacity:1, transform:'none' }], { duration:360, easing:'cubic-bezier(.22,1,.36,1)' }); else if (x !== e.offsetLeft) e.animate([{ transform:`translateX(${x - e.offsetLeft}px)` }, { transform:'none' }], { duration:360, easing:'cubic-bezier(.22,1,.36,1)' }) }
+}
+addEventListener('mousedown', e => { if (e.button === 1) e.preventDefault() });
+addEventListener('auxclick', e => { if (e.button !== 1) return; const it = under(e), to = it ? it.dir && it.p : e.target.closest('[data-to]')?.dataset.to; if (to != null && to !== false) fresh(to, true) });
+
 function crumbs(){
   const box = $('#crumbs'), out = [['Главная', '']]; let p = '';
   const home = F.places.find(x => x.k === 'home')?.path, known = p => F.places.find(x => x.path.toLowerCase() === p.toLowerCase());
@@ -296,8 +367,8 @@ function refresh(){
   layer.classList.toggle('where', !!words && !F.grid); show(); status();
   if (!l.length && (!words || !F.busy)) none(words ? 'Ничего не нашлось' : F.all.length ? 'Здесь только скрытые файлы' : 'Папка пуста'); else none();
 }
-function files_(list, path, y){
-  arrived(path); mode = 'files'; page('files ' + (F.grid ? 'grid' : 'list')); room = make('div', 'room'); layer.append(room); $('#head').style.opacity = F.grid ? 0 : 1; $('#head').style.pointerEvents = F.grid ? 'none' : ''; heads();
+function files_(list, path, y, zip){
+  arrived(path, zip); mode = 'files'; page('files ' + (F.grid ? 'grid' : 'list')); room = make('div', 'room'); layer.append(room); $('#head').style.opacity = F.grid ? 0 : 1; $('#head').style.pointerEvents = F.grid ? 'none' : ''; heads();
   F.all = list; refresh(); if (want) pickOne(want, true); if (y) layer.scrollTop = y; F.y = 0; layer.focus({ preventScroll:true }); show();
 }
 // видно не больше сотни строк, поэтому в страницу попадают только они
@@ -339,8 +410,14 @@ function heads(){ $$('#head button').forEach(b => { b.classList.toggle('on', b.d
 function status(){
   const s = F.items.filter(i => F.sel.has(i.p)), sum = s.reduce((a, i) => a + (i.dir ? 0 : i.s), 0), on = mode === 'files';
   $('#f-count').textContent = !on ? '' : F.find ? (F.busy ? 'Ищу… ' : '') + 'нашлось: ' + F.items.length + (F.full ? ', показаны первые' : '') : things(F.items.length);
-  $('#f-sel').textContent = s.length ? `выбрано: ${s.length}${sum ? ', ' + size(sum) : ''}` : ''; $('#f-hint').style.opacity = on && s.length ? 1 : 0;
+  $('#f-sel').textContent = s.length ? `выбрано: ${s.length}${sum ? ', ' + size(sum) : ''}` : ''; $('#f-hint').style.opacity = on && s.length ? 1 : 0; $('#f-hint').hidden = !on || !!F.zip; $('#ours').hidden = on || F.ours == null;
+  // вес папки считаем, когда на ней остановились
+  const one = s.length === 1 && s[0].dir && !F.zip ? s[0].p : ''; if (one !== W.path){ W.path = one; clearTimeout(W.t); if (W.id) native('weigh', { path:'', id: W.id = 0 }); if (one) W.t = setTimeout(() => { W.id = ++W.n; native('weigh', { path: one, id: W.id }) }, 350) }
 }
+const W = { path:'', id:0, n:1 };
+function ours(m){ F.ours = m.on; const b = $('#ours'); b.classList.toggle('on', m.on); b.ariaChecked = m.on; status(); if (m.asked != null) toast(m.asked !== m.on ? 'Windows не дала это изменить' : m.on ? 'Готово: папки открываются здесь' : 'Папки снова открывает Проводник Windows') }
+$('#unzip').onclick = () => act.unzip();
+$('#ours').onclick = () => native('ours', { on: !F.ours });
 $('#head').onclick = e => { const b = e.target.dataset.by; if (b) sortBy(b) };
 function sortBy(b){ F.up = F.by === b ? !F.up : b === 'n'; F.by = b; keep('by', b); keep('up', F.up); heads(); refresh() }
 function view(grid){
@@ -404,25 +481,58 @@ let ghost = null;
 function lift(e){ const l = chosen(), g = $('#ghost'), src = els.get(press.it.p)?.querySelector('.pic').firstChild; g.innerHTML = '<div class="pic"></div><span></span><small></small>'; if (src) g.firstChild.append(src.cloneNode(true)); g.children[1].textContent = l.length > 1 ? things(l.length) : press.it.n.length > 34 ? press.it.n.slice(0, 32) + '…' : press.it.n; ghost = { list: l, set: new Set(l.map(i => i.p)), to: null }; g.style.opacity = 1; if (!calm.matches) g.animate([{ scale:'.7' }, { scale:'1' }], { duration:300, easing:'cubic-bezier(.22,1,.36,1)' }) }
 function carry(e){
   if (!ghost) return; const out = e.clientX < 2 || e.clientY < 2 || e.clientX > innerWidth - 2 || e.clientY > innerHeight - 2;
-  if (out){ const paths = ghost.list.map(i => i.p); press = null; unlift(); return native('drag', { paths }) }
+  if (out){ const paths = ghost.list.map(i => i.p); press = null; unlift(); F.out = paths; return native('drag', { paths }) }
   $('#ghost').style.transform = `translate(${e.clientX + 12}px,${e.clientY + 8}px)`;
-  const el = document.elementFromPoint(e.clientX, e.clientY), spot = el?.closest('.f,[data-to],[data-bin]'), it = spot?._i, to = spot?.dataset.bin ? 'bin' : it ? it.dir && !ghost.set.has(it.p) && it.p : spot?.dataset.to;
-  const el2 = to && to !== F.path && !ghost.list.some(i => i.dir && (to + '\\').toLowerCase().startsWith((i.p + '\\').toLowerCase())) ? spot : null;
-  if (ghost.el !== el2){ ghost.el?.classList.remove('drop'); el2?.classList.add('drop'); ghost.el = el2; ghost.to = el2 ? to : null }
-  $('#ghost').lastChild.textContent = !ghost.to ? '' : ghost.to === 'bin' ? 'в корзину' : (e.ctrlKey ? 'копия' : 'перенести');
+  const a = target(e, ghost.list.map(i => i.p)); linger(a.el);
+  if (ghost.el !== a.el){ ghost.el?.classList.remove('drop'); a.el?.classList.add('drop'); ghost.el = a.el; ghost.to = a.to }
+  $('#ghost').lastChild.textContent = !ghost.to ? '' : ghost.to === 'bin' ? 'в корзину' : (F.zip ? 'извлечь' : e.ctrlKey ? 'копия' : 'перенести');
   if (mode === 'files'){ const r = layer.getBoundingClientRect(); if (e.clientX > r.left){ if (e.clientY > r.bottom - 26) layer.scrollTop += 10; else if (e.clientY < r.top + 26) layer.scrollTop -= 10 } }
 }
-function unlift(){ if (!ghost) return; ghost.el?.classList.remove('drop'); ghost = null; $('#ghost').style.opacity = 0 }
-function land(e){ if (!ghost) return; const { to, list } = ghost, paths = list.map(i => i.p); unlift(); if (to === 'bin') native('delete', { paths }); else if (to) native('move', { paths, to, keep: e.ctrlKey }) }
+// куда попадёт то, что несут: папка, место сбоку, вкладка. В саму себя папку не положить
+function target(e, paths){
+  const spot = document.elementFromPoint(e.clientX, e.clientY)?.closest('.f,[data-to],[data-bin]'), it = spot?._i, to = spot?.dataset.bin ? 'bin' : it ? it.dir && !paths.includes(it.p) && it.p : spot?.dataset.to;
+  return to && to !== F.path && !(F.zip && (to === 'bin' || (to + '\\').startsWith(F.zip + '\\'))) && !paths.some(p => (to + '\\').toLowerCase().startsWith((p + '\\').toLowerCase())) ? { el: spot, to } : { el:null, to:null };
+}
+// задержались над вкладкой или папкой: открываем её, не выпуская файлов из рук
+let lingT, ling = null;
+function linger(el){ if (el === ling) return; ling = el; clearTimeout(lingT); const i = el?.classList.contains('tab') ? T.list.findIndex(t => T.els.get(t.id) === el) : -1; if (i >= 0) lingT = setTimeout(() => { if (ling === el) tab(i) }, 650); else if (el?.classList.contains('f')) lingT = setTimeout(() => { if (ling === el) go(el._i.p) }, 1100) }
+
+/* ---------- файлы из других программ ---------- */
+const O = { el:null, to:null, t:0 };
+const carried = e => [...(e.dataTransfer?.types || [])].includes('Files');
+addEventListener('dragenter', e => { if (carried(e)) e.preventDefault() });
+addEventListener('dragover', e => {
+  if (!carried(e)) return; e.preventDefault(); const own = F.out, a = target(e, own || []), here = !a.to && mode === 'files' && !F.find && F.path && !F.zip && $('#main').contains(e.target) ? F.path : null, same = own && here && !e.ctrlKey && above(own[0]).toLowerCase() === here.toLowerCase();
+  const to = same ? null : a.to || here, el = same ? null : a.el || (here && $('#main')); if (O.el !== el){ O.el?.classList.remove('drop'); el?.classList.add('drop'); O.el = el } linger(a.el);
+  // источнику всегда отвечаем «копия»: переносим мы сами через Windows, иначе он удалил бы свои файлы ещё раз
+  O.to = to; O.move = to === 'bin' || (own ? !e.ctrlKey : e.shiftKey); e.dataTransfer.dropEffect = to ? 'copy' : 'none';
+  const d = $('#drop'); d.classList.toggle('on', !!to); if (to) d.textContent = to === 'bin' ? 'Убрать в корзину' : `${O.move ? 'Перенести' : 'Скопировать'} в «${called(to)}»${own || O.move ? '' : '  ·  Shift: перенести'}`;
+  clearTimeout(O.t); O.t = setTimeout(outdone, 400);
+});
+function outdone(){ O.el?.classList.remove('drop'); O.el = O.to = null; $('#drop').classList.remove('on'); linger(null) }
+addEventListener('dragleave', e => { if (!e.relatedTarget) outdone() });
+addEventListener('drop', e => {
+  if (!carried(e)) return; e.preventDefault(); const { to, move } = O; clearTimeout(O.t); outdone(); if (!to) return;
+  if (F.out) return to === 'bin' ? native('delete', { paths: F.out }) : native('move', { paths: F.out, to, keep: !move });
+  if (to === 'bin') return toast('В корзину можно убрать только то, что открыто здесь');
+  try { chrome.webview.postMessageWithAdditionalObjects(JSON.stringify({ t:'files', do:'dropped', to, keep: !move }), e.dataTransfer.files) } catch { toast('Не получилось принять файлы') }
+});
+
+function unlift(){ if (!ghost) return; linger(null); ghost.el?.classList.remove('drop'); ghost = null; $('#ghost').style.opacity = 0 }
+function land(e){ if (!ghost) return; const { to, list } = ghost, paths = list.map(i => i.p); unlift(); if (to === 'bin') native('delete', { paths }); else if (to) native('move', { paths, to, keep: e.ctrlKey || !!F.zip }) }
 
 /* ---------- действия ---------- */
 const need = () => { const l = chosen(); return l.length ? l : null };
+const ARC = new Set('zip 7z rar tar tgz gz bz2 xz zst'.split(' '));
+const shutZip = () => F.zip && (toast('Внутри архива менять нельзя', 'Извлечь всё', () => act.unzip()), true);
 const act = {
-  copy: cut => { const l = need(); if (!l) return; F.cut = new Set(cut ? l.map(i => i.p) : []); marks(); native('copy', { paths: l.map(i => i.p), cut }) },
-  paste: () => F.path && !F.find && native('paste', { to: F.path }),
-  drop: () => { const l = need(); if (l) native('delete', { paths: l.map(i => i.p) }) },
-  folder: () => F.path && !F.find && native('new', { to: F.path }),
-  rename: () => { const l = need(); if (l) rename(l.find(i => i.p === F.at) || l[0]) },
+  unzip: p => { toast('Извлекаю…'); native('extract', { path: p || F.zip }) },
+  copy: cut => { const l = need(); if (!l || (cut && shutZip())) return; F.cut = new Set(cut ? l.map(i => i.p) : []); marks(); native('copy', { paths: l.map(i => i.p), cut }) },
+  paste: () => !shutZip() && F.path && !F.find && native('paste', { to: F.path }),
+  drop: () => { const l = need(); if (l && !shutZip()) native('delete', { paths: l.map(i => i.p) }) },
+  folder: () => !shutZip() && F.path && !F.find && native('new', { to: F.path }), file: () => !shutZip() && F.path && !F.find && native('new', { to: F.path, file:true }),
+  windows: () => { const l = chosen(), dirs = new Set(l.map(i => above(i.p))); if (dirs.size > 1) return toast('Меню Windows показывается для файлов из одной папки'); native('menu', { paths: l.map(i => i.p), path: l.length ? [...dirs][0] : F.path }) },
+  rename: () => { const l = need(); if (l && !shutZip()) rename(l.find(i => i.p === F.at) || l[0]) },
   undo: () => native('undo'),
 };
 function rename(it){
@@ -432,6 +542,7 @@ function rename(it){
 }
 function done(m){
   if (m.err != null || !m.n){ if (m.err) toast(m.err); if (m.what === 'rename') for (const [, e] of els) label(e, e._i); return }
+  if (m.what === 'extract'){ toast('Извлечено в «' + base(m.paths[0]) + '»', 'Отменить', act.undo); return go(m.paths[0]) }
   F.cut.clear(); const one = m.paths?.[0], n = m.n, here = one && above(one).toLowerCase() === F.path.toLowerCase();
   if (here){ F.after = { list: m.paths, edit: m.what === 'new' }; settle() }
   const text = { delete: `В корзине: ${things(n)}`, move: n === 1 ? 'Перенесено' : 'Перенесено: ' + things(n), copy: n === 1 ? 'Скопировано' : 'Скопировано: ' + things(n), rename: 'Переименовано', undo: 'Возвращено' }[m.what]; if (text) toast(text, m.undo && 'Отменить', act.undo);
@@ -441,6 +552,8 @@ function settle(){
   const a = F.after; if (!a) return; const want = new Set(a.list.map(p => p.toLowerCase())), l = F.items.filter(i => want.has(i.p.toLowerCase())); if (!l.length) return;
   F.after = null; pickOne(l[0].p, true); if (a.edit) return rename(l[0]); F.sel = new Set(l.map(i => i.p)); marks();
 }
+// «Показать в папке» из другой программы: выделяем, как только папка открылась
+function grant(){ if (F.wish && F.next == null && mode === 'files' && above(F.wish[0]).toLowerCase() === F.path.replace(/(.)\\$/, (a, b) => b === ':' ? a : b).toLowerCase()){ F.after = { list: F.wish }; F.wish = null; settle() } }
 let toastT; function toast(text, name, run){ const t = $('#toast'); t.textContent = text; t.classList.add('on'); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('on'), name ? 7000 : 3200); if (name){ const b = make('button', '', name); b.onclick = () => { t.classList.remove('on'); run() }; t.append(b) } }
 
 /* ---------- меню ---------- */
@@ -449,16 +562,19 @@ function menu(e, list){
   const w = m.offsetWidth, h = m.offsetHeight, x = Math.min(e.clientX, innerWidth - w - 8), y = e.clientY + h > innerHeight - 8 ? Math.max(8, e.clientY - h) : e.clientY; m.style.left = x + 'px'; m.style.top = y + 'px'; m.style.transformOrigin = `${e.clientX - x}px ${e.clientY - y}px`; m.classList.add('on');
 }
 const hide = () => $('#menu').classList.remove('on');
-const outside = path => native('windows', { path, select:false });
+const outside = path => native('windows', { path, select:false }), RUN = new Set('exe msi bat cmd lnk ps1 msc'.split(' '));
 addEventListener('contextmenu', e => {
-  if (e.target.closest('input')) return; e.preventDefault(); hide(); const to = e.target.closest('.pl,.tile')?.dataset.to; if (to) return menu(e, [['Открыть', () => go(to)], !F.places.some(p => p.path === to) && !F.drives.some(d => d.path === to) && [F.pins.includes(to) ? 'Убрать сбоку' : 'Закрепить сбоку', () => pin(to)], '-', ['Открыть в Проводнике Windows', () => outside(to)], ['Свойства', () => native('info', { path: to })]]);
+  if (e.target.closest('input')) return; e.preventDefault(); hide(); const to = e.target.closest('.pl,.tile')?.dataset.to; if (e.target.closest('.tab')) return; if (to) return menu(e, [['Открыть', () => go(to)], ['Открыть в новой вкладке', () => fresh(to)], !F.places.some(p => p.path === to) && !F.drives.some(d => d.path === to) && [F.pins.includes(to) ? 'Убрать сбоку' : 'Закрепить сбоку', () => pin(to)], '-', ['Открыть в Проводнике Windows', () => outside(to)], ['Свойства', () => native('info', { path: to })]]);
   if (mode !== 'files' || !layer.contains(e.target)) return; const it = under(e);
-  if (!it){ if (F.find) return; F.sel.clear(); marks(); return menu(e, [['Новая папка', act.folder, 'Ctrl + Shift + N'], ['Вставить', act.paste, 'Ctrl + V'], ['Отменить последнее', act.undo, 'Ctrl + Z'], '-', ...looks(), '-', ['Открыть в Проводнике Windows', () => outside(F.path)], ['Свойства папки', () => native('info', { path: F.path })]]) }
-  if (!F.sel.has(it.p)){ F.sel = new Set([it.p]); F.at = F.from = it.p; marks() } const l = chosen(), one = l.length === 1;
-  menu(e, [['Открыть', () => open(l), 'Enter'], one && !it.dir && ['Открыть с помощью…', () => native('with', { path: it.p })], one && ['Быстрый просмотр', look, 'Пробел'], F.find && one && ['Перейти к файлу', () => go(above(it.p), { pick: it.p })], '-', ['Копировать', () => act.copy(false), 'Ctrl + C'], ['Вырезать', () => act.copy(true), 'Ctrl + X'], one && ['Переименовать', act.rename, 'F2'], ['Скопировать путь', () => navigator.clipboard.writeText(l.map(i => i.p).join('\n')).then(() => toast('Путь скопирован'), () => toast('Не получилось скопировать'))], '-', one && it.dir && [F.pins.includes(it.p) ? 'Убрать сбоку' : 'Закрепить сбоку', () => pin(it.p)], ['Показать в Проводнике Windows', () => native('windows', { path: it.p, select:true })], one && ['Свойства', () => native('info', { path: it.p })], '-', ['В корзину', act.drop, 'Delete', 'bad']]);
+  if (!it && F.zip) return menu(e, [['Извлечь всё', () => act.unzip()], '-', ...looks(), '-', ['Показать архив в папке', () => go(above(F.zip), { dir:-1, pick: F.zip })], ['Открыть в Проводнике Windows', () => outside(F.path)]]);
+  if (!it){ if (F.find) return; F.sel.clear(); marks(); if (e.shiftKey) return act.windows(); return menu(e, [['Новая папка', act.folder, 'Ctrl + Shift + N'], ['Новый текстовый файл', act.file], ['Вставить', act.paste, 'Ctrl + V'], ['Отменить последнее', act.undo, 'Ctrl + Z'], '-', ...looks(), '-', ['Открыть в терминале', () => native('terminal', { path: F.path })], ['Открыть в Проводнике Windows', () => outside(F.path)], ['Свойства папки', () => native('info', { path: F.path })], ['Меню Windows…', act.windows]]) }
+  if (!F.sel.has(it.p)){ F.sel = new Set([it.p]); F.at = F.from = it.p; marks() } const l = chosen(), one = l.length === 1; if (e.shiftKey) return act.windows();
+  if (F.zip) return menu(e, [['Открыть', () => open(l), 'Enter'], '-', ['Копировать', () => act.copy(false), 'Ctrl + C'], ['Извлечь весь архив', () => act.unzip()]]);
+  const arc = one && !it.dir && ARC.has(ext(it.n));
+  menu(e, [['Открыть', () => open(l), 'Enter'], arc && ['Посмотреть, что внутри', () => go(it.p)], arc && ['Извлечь в папку рядом', () => act.unzip(it.p)], one && it.dir && ['Открыть в новой вкладке', () => fresh(it.p)], one && RUN.has(ext(it.n)) && !it.dir && ['Запуск от имени администратора', () => native('admin', { path: it.p })], one && !it.dir && ['Открыть с помощью…', () => native('with', { path: it.p })], one && ['Быстрый просмотр', look, 'Пробел'], F.find && one && ['Перейти к файлу', () => go(above(it.p), { pick: it.p })], '-', ['Копировать', () => act.copy(false), 'Ctrl + C'], ['Вырезать', () => act.copy(true), 'Ctrl + X'], one && ['Переименовать', act.rename, 'F2'], ['Скопировать путь', () => navigator.clipboard.writeText(l.map(i => i.p).join('\n')).then(() => toast('Путь скопирован'), () => toast('Не получилось скопировать'))], '-', one && it.dir && [F.pins.includes(it.p) ? 'Убрать сбоку' : 'Закрепить сбоку', () => pin(it.p)], ['Показать в Проводнике Windows', () => native('windows', { path: it.p, select:true })], one && ['Свойства', () => native('info', { path: it.p })], ['Меню Windows…', act.windows], '-', ['В корзину', act.drop, 'Delete', 'bad']]);
 });
 const looks = () => [[F.grid ? 'Показать списком' : 'Показать плитками', () => view(!F.grid)], [F.hidden ? 'Не показывать скрытые' : 'Показывать скрытые', () => { F.hidden = !F.hidden; keep('hidden', F.hidden); if (mode === 'files') refresh() }]];
-$('#more').onclick = e => { e.stopPropagation(); const r = e.currentTarget.getBoundingClientRect(), s = (b, n) => [(F.by === b ? '✓ ' : '') + n, () => sortBy(b)]; menu({ clientX: r.right, clientY: r.bottom + 6 }, [...(mode === 'files' && !F.find ? [s('n', 'По названию'), s('t', 'По дате'), s('s', 'По размеру'), '-'] : []), ...looks(), F.path && '-', F.path && ['Новая папка', act.folder, 'Ctrl + Shift + N'], F.path && ['Открыть в Проводнике Windows', () => outside(F.path)]]) };
+$('#more').onclick = e => { e.stopPropagation(); const r = e.currentTarget.getBoundingClientRect(), s = (b, n) => [(F.by === b ? '✓ ' : '') + n, () => sortBy(b)]; menu({ clientX: r.right, clientY: r.bottom + 6 }, [['Новая вкладка', () => fresh(''), 'Ctrl + T'], T.closed.length && ['Вернуть закрытую', () => fresh(T.closed.pop()), 'Ctrl + Shift + T'], '-', ...(mode === 'files' && !F.find ? [s('n', 'По названию'), s('t', 'По дате'), s('s', 'По размеру'), '-'] : []), ...looks(), F.path && '-', F.path && ['Новая папка', act.folder, 'Ctrl + Shift + N'], F.path && ['Открыть в терминале', () => native('terminal', { path: F.path })], '-', [(F.ours ? '✓ ' : '') + 'Открывать папки здесь', () => $('#ours').click()], [F.path ? 'Открыть в Проводнике Windows' : 'Проводник Windows', () => outside(F.path)]]) };
 addEventListener('pointerdown', e => { if (!e.target.closest('#menu,#more')) hide() }, true);
 $('#find').addEventListener('transitionend', e => { if (e.propertyName === 'width') crumbs() });
 addEventListener('blur', hide);
@@ -489,6 +605,7 @@ addEventListener('keydown', e => {
   if (k === 'Escape'){ if ($('#menu').classList.contains('on')) return hide(); if (L) return shut(); if (F.find){ $('#find').value = ''; return $('#find').oninput({ target: $('#find') }) } if (F.cut.size){ F.cut.clear(); return marks() } F.sel.clear(); return marks() }
   if (k === ' ' && !e.target.closest('button')) return stop(() => L ? shut() : look());
   if (e.altKey) return k === 'ArrowLeft' ? stop(back) : k === 'ArrowRight' ? stop(fwd) : k === 'ArrowUp' ? stop(up) : k === 'Enter' && chosen().length === 1 ? stop(() => native('info', { path: chosen()[0].p })) : null;
+  if (c && code === 'KeyT') return stop(() => e.shiftKey ? T.closed.length && fresh(T.closed.pop()) : fresh('')); if (c && code === 'KeyW') return stop(() => drop(T.on)); if (c && k === 'Tab') return stop(() => tab(T.on + (e.shiftKey ? -1 : 1))); if (c && /^Digit[1-9]$/.test(code)) return stop(() => { const i = code === 'Digit9' ? T.list.length - 1 : +code[5] - 1; if (i < T.list.length) tab(i) });
   if (k === 'Backspace') return stop(back); if (k === 'F5') return stop(() => go(F.path, { dir:0, push:false }));
   if (c && code === 'KeyF' || k === 'F3') return stop(() => { $('#find').focus(); $('#find').select() }); if (c && code === 'KeyL') return stop(edit); if (c && code === 'KeyZ') return stop(act.undo);
   if (mode !== 'files') return type(e);
@@ -498,19 +615,24 @@ addEventListener('keydown', e => {
   if (to != null && n) return stop(() => { const i = at < 0 ? 0 : k === 'ArrowDown' && to >= n && Math.floor(at / G.n) === Math.floor((n - 1) / G.n) ? at : Math.max(0, Math.min(n - 1, k === 'ArrowUp' && to < 0 ? at : to)), p = F.items[i].p; e.shiftKey ? range(p) : pickOne(p) }); type(e);
 });
 function type(e){ if (e.key.length === 1 && !e.ctrlKey && !e.altKey && e.key !== ' ' && !L){ $('#find').focus() } }
+new ResizeObserver(() => { if (mode === 'files') show() }).observe($('#main'));
 addEventListener('resize', () => { crumbs(); if (mode === 'files'){ for (const e of els.values()) e.style.transition = 'none'; show(); requestAnimationFrame(() => { for (const e of els.values()) e.style.transition = '' }) } });
 
 /* ---------- ответы Windows ---------- */
 window.fromNative = m => {
-  if (m.t === 'start') return go(m.path || '', { dir:0, push:false });
-  if (m.t === 'go') return go(m.path);
+  if (m.t === 'start'){ document.documentElement.classList.toggle('glass', !!m.glass); native('ours'); F.wish = m.pick; return go(m.path || '', { dir:0, push:false }) }
+  if (m.t === 'pick'){ F.wish = m.paths; return grant() }
+  if (m.t === 'go') return m.tab ? called_in(m.path) : go(m.path);
+  if (m.t === 'ours') return ours(m);
+  if (m.t === 'weight'){ if (m.id === W.id && W.path) $('#f-sel').textContent = `выбрано: 1, ${size(m.s)}, ${files(m.n)}${m.end ? '' : '…'}`; return }
+  if (m.t === 'dragged'){ setTimeout(() => F.out = null, 300); return }
   if (m.t === 'home'){ F.places = m.places; F.drives = m.drives; if (m.id !== F.id) return side(); if (F.next === '') home(); else side() }
   if (m.t === 'recent' && m.id === F.id && mode === 'home') recent(m.list);
   if (m.t === 'found' && m.id === F.fid && F.find){ F.deep.push(...m.list.map(r => row(r, ''))); if (m.end){ F.busy = false; F.full = m.full } refresh() }
   if (m.t === 'list' && m.id === F.id){
-    if (m.err){ const p = m.path; if (F.next != null){ files_([], p); } F.all = []; F.items = []; show(); status(); return none({ denied:'Windows не пускает в эту папку', gone:'Такой папки нет', error:'Папка не открывается' }[m.err], m.err === 'denied' ? 'Открыть в Проводнике Windows' : '', () => outside(p)) }
-    const l = m.list.map(r => row(r, m.path)); if (F.next != null) files_(l, m.path, F.y); else { F.all = l; F.fresh = true; if (F.find) return refresh(); refresh() }
-    settle();
+    if (m.err){ const p = m.path; if (F.next != null){ files_([], p); } F.all = []; F.items = []; show(); status(); return none({ denied:'Windows не пускает в эту папку', gone:'Такой папки нет', error:'Папка не открывается', zip:'Архив не читается: повреждён или защищён' }[m.err], m.err === 'denied' ? 'Открыть в Проводнике Windows' : m.err === 'zip' ? 'Открыть с помощью…' : '', () => m.err === 'zip' ? native('with', { path: p }) : outside(p)) }
+    const l = m.list.map(r => row(r, m.path)); if (F.next != null) files_(l, m.path, F.y, m.zip); else { F.all = l; F.fresh = true; if (F.find) return refresh(); refresh() }
+    grant(); settle();
   }
   if (m.t === 'done') done(m);
   if (m.t === 'copied' ){ if (!m.ok) toast('Не получилось скопировать'); else toast((m.cut ? 'Вырезано: ' : 'Скопировано: ') + things(m.n) + '. Вставить: Ctrl + V') }

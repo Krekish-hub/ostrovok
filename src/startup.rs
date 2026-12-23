@@ -295,7 +295,7 @@ pub fn job() -> Option<i32> {
             instead();
             true
         }
-        _ => return None,
+        other => return crate::folders::job(other, word(1)).map(|ok| !ok as i32),
     };
     Some(!done as i32)
 }
