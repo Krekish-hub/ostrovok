@@ -339,8 +339,8 @@ pub struct View {
     page: Page,
     old: Option<(Page, Instant, f32)>,
     came: Instant,
-    /// Когда нарисован первый кадр.
-    first: Option<Instant>,
+    /// Содержимое уже нарисовано: окно можно показывать.
+    whole: bool,
     /// Видеокарта ещё просыпается.
     card: Option<std::sync::mpsc::Receiver<windows::core::Result<crate::paint::Card>>>,
     /// Для проверок: сколько прошло между кадрами и сколько занял сам кадр, мс.
@@ -613,7 +613,7 @@ impl View {
         let keep = Keep::load();
         let mut v = View {
             h, p: None, glass, calm, w, tall, scale, out, tabs: Vec::new(), on: 0, closed: Vec::new(), n: 0, strip: Glide::at(0.0), page: Page { home: true, ..Default::default() },
-            old: None, came: now, first: None, card: None, #[cfg(debug_assertions)] paces: Vec::new(), turn: 0.0, slide: 0.0, band_soon: false, next: None, asked: now, id, want: None, want_y: 0.0, places: Vec::new(), drives: Vec::new(), find: Field::default(), typed: String::new(),
+            old: None, came: now, whole: false, card: None, #[cfg(debug_assertions)] paces: Vec::new(), turn: 0.0, slide: 0.0, band_soon: false, next: None, asked: now, id, want: None, want_y: 0.0, places: Vec::new(), drives: Vec::new(), find: Field::default(), typed: String::new(),
             find_at: None, find_id: id, busy: false, full: false, deep: Vec::new(), path: Field::default(), name: Field::default(), edit: None, focus: Focus::List, find_w: Glide::at(200.0),
             sel: HashSet::new(), at: None, from: None, cut: HashSet::new(), after: None, wish: pick, hits: Vec::new(), hot: None, hot_at: now, warm: HashMap::new(), firm: HashMap::new(),
             mouse: (-1.0, -1.0), press: None, menu: None, toast: None, look: None, over: None, drop_k: Glide::at(0.0), drop_text: String::new(), pics: HashMap::new(), samples: HashMap::new(), wants: Vec::new(),

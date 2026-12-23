@@ -142,12 +142,6 @@ impl View {
         self.hits.clear();
         self.wants.clear();
         p.begin();
-        // стекло окна Windows показала раньше первого кадра: темнеет оно плавно
-        let k = (now - *self.first.get_or_insert(now)).as_secs_f32() / 0.2;
-        if k < 1.0 && self.glass && !self.calm {
-            p.veil(0.15 + 0.85 * ease(k));
-            self.live = true;
-        }
         if self.glass {
             let _ = p.fade(r(0.0, 0.0, self.w, self.tall), 0x0f0f141f, 0x0f0f14a6, 92.0);
         } else {
@@ -460,7 +454,7 @@ impl View {
             }
         }
         let mut page = std::mem::take(&mut self.page);
-        let come = if self.calm || self.old.is_none() && (now - self.came).as_secs_f32() > 0.5 { 1.0 } else { ease((now - self.came).as_secs_f32() / 0.42) };
+        let come = if self.calm || !self.whole || self.old.is_none() && (now - self.came).as_secs_f32() > 0.5 { 1.0 } else { ease((now - self.came).as_secs_f32() / 0.42) };
         let by = if come < 1.0 { self.slide * 34.0 * (1.0 - come) } else { 0.0 };
         self.live |= come < 1.0;
         p.alpha = come;
@@ -469,6 +463,7 @@ impl View {
         p.pop();
         p.alpha = 1.0;
         self.page = page;
+        self.whole |= self.next.is_none() && self.page.shown;
         self.scrollbar(p, a, dt, now);
         p.unclip();
     }
@@ -547,7 +542,7 @@ impl View {
             let (x, y, w, h) = (g.x(n), g.y(n), if page.grid { g.w - 6.0 } else { g.w }, if page.grid { g.h - 4.0 } else { g.h });
             let s = page.spots.entry(i.p.clone()).or_insert_with(|| {
                 let line = ((y - page.scroll.x) / g.h).max(0.0);
-                Spot { x: Glide::at(x), y: Glide::at(y), w: Glide::at(w), h: Glide::at(h), side: Glide::at(g.side), px: Glide::at(g.px), py: Glide::at(g.py), lit: Glide::at(0.0), born: now, wait: if first && line < 26.0 { line * 0.009 } else { 0.0 }, pop: !first, seen: frame }
+                Spot { x: Glide::at(x), y: Glide::at(y), w: Glide::at(w), h: Glide::at(h), side: Glide::at(g.side), px: Glide::at(g.px), py: Glide::at(g.py), lit: Glide::at(0.0), born: now, wait: if !self.whole { -1.0 } else if first && line < 26.0 { line * 0.009 } else { 0.0 }, pop: !first, seen: frame }
             });
             // вернулась на экран после прокрутки: проявляться заново незачем
             if s.seen != frame && frame.wrapping_sub(s.seen) > 1 && live {

@@ -582,18 +582,12 @@ pub fn run(path: &str, begin: impl FnOnce(isize)) -> Result<()> {
         let target: IDropTarget = Target { h, image: CoCreateInstance(&CLSID_DragDropHelper, None, CLSCTX_ALL).ok() }.into();
         let _ = RegisterDragDrop(h, &target);
         begin(h.0 as isize);
-        // стекло видно сразу, а содержимое появится, пока окно раскрывается. Без стекла окно было бы дырой: ждём кадр
-        while !glass && with(|v| {
-            v.turn_over();
-            v.p.is_none()
-        }).unwrap_or(false) {
-            std::thread::sleep(Duration::from_millis(2));
-        }
         if quiet() {
             let _ = SetWindowPos(h, None, -4000, 100, 1076, 739, SWP_NOZORDER | SWP_NOACTIVATE);
         }
-        let _ = ShowWindow(h, if quiet() { SW_SHOWNOACTIVATE } else if full { SW_SHOWMAXIMIZED } else { SW_SHOW });
-        front(h);
+        // Окно показываем уже с содержимым. Пустое стекло со своим заголовком выглядело чужим окном,
+        // которое сменяется нашим. Папка отвечает долго (сеть, уснувший диск): дальше ждать нельзя
+        let (mut shown, limit) = (false, Instant::now() + Duration::from_millis(if glass { 700 } else { 3000 }));
         let (mut m, mut moving) = (MSG::default(), true);
         loop {
             // сначала дождаться экрана, потом разобрать мышь: кадр получается по самому свежему её месту
@@ -619,8 +613,15 @@ pub fn run(path: &str, begin: impl FnOnce(isize)) -> Result<()> {
                     Later::Title(t) => drop(SetWindowTextW(h, &HSTRING::from(t))),
                 }
             }
+            if !shown && (Instant::now() >= limit || with(|v| v.whole).unwrap_or(true)) {
+                shown = true;
+                with(|v| v.whole = true);
+                let _ = ShowWindow(h, if quiet() { SW_SHOWNOACTIVATE } else if full { SW_SHOWMAXIMIZED } else { SW_SHOW });
+                front(h);
+            }
             moving = live;
             if !live {
+                let wake = if shown { wake } else { Some(wake.map_or(limit, |t| t.min(limit))) };
                 let ms = wake.map_or(u32::MAX, |t| t.saturating_duration_since(Instant::now()).as_millis() as u32 + 1);
                 MsgWaitForMultipleObjectsEx(None, ms, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
             }

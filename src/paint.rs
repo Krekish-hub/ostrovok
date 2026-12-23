@@ -150,7 +150,6 @@ pub struct Paint {
     /// Общая прозрачность того, что рисуется сейчас.
     pub alpha: f32,
     pub frame: u32,
-    veiled: bool,
     /// Экран уже ждёт кадр.
     free: std::cell::Cell<bool>,
     size: (u32, u32),
@@ -237,7 +236,7 @@ impl Paint {
             let fluent = fluent.as_bool();
             let ready = swap.GetFrameLatencyWaitableObject();
             let mut me = Paint {
-                scale, alpha: 1.0, frame: 0, veiled: false, free: Default::default(), size, d2, dc, swap, ready, _hold: (screen, target, visual), brush, round, write, fluent,
+                scale, alpha: 1.0, frame: 0, free: Default::default(), size, d2, dc, swap, ready, _hold: (screen, target, visual), brush, round, write, fluent,
                 family: if fluent { "Segoe UI Variable Text" } else { "Segoe UI" }.into(),
                 formats: HashMap::new(), words: HashMap::new(), shapes: HashMap::new(), folders: HashMap::new(), moved: Vec::new(),
             };
@@ -293,19 +292,10 @@ impl Paint {
         }
     }
 
-    /// Всё, что рисуется дальше, проявлено только на эту долю. Нужно окну в первые мгновения.
-    pub fn veil(&mut self, k: f32) {
-        self.veiled = true;
-        let all = D2D_RECT_F { left: 0.0, top: 0.0, right: 1e5, bottom: 1e5 };
-        let how = D2D1_LAYER_PARAMETERS1 { contentBounds: all, maskTransform: Matrix3x2::identity(), opacity: k, ..Default::default() };
-        unsafe { self.dc.PushLayer(&how, None) };
-    }
 
     pub fn end(&mut self) -> Result<()> {
         unsafe {
-            if std::mem::take(&mut self.veiled) {
-                self.dc.PopLayer();
-            }
+
             self.dc.EndDraw(None, None)?;
 
             self.swap.Present(1, DXGI_PRESENT(0)).ok()?;
