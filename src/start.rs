@@ -68,18 +68,23 @@ pub fn icon(item: &IShellItem, side: i32) -> Option<String> {
                 (0..3).for_each(|i| p[i] = (p[i] as u32 * 255 / a).min(255) as u8);
             }
         }
-        // заголовок V4: только в нём есть маска прозрачности
-        let mut file = Vec::with_capacity(122 + px.len());
-        let mut put = |n: u32| file.extend(n.to_le_bytes());
-        [108, side as u32, (-side) as u32, 1 | 32 << 16, 3, px.len() as u32, 0, 0, 0, 0, 0xFF0000, 0xFF00, 0xFF, 0xFF000000, 0x73524742].into_iter().for_each(&mut put);
-        (0..12).for_each(|_| put(0));
-        let mut all = b"BM".to_vec();
-        [122 + px.len() as u32, 0, 122].into_iter().for_each(|n| all.extend(n.to_le_bytes()));
-        all.extend(file);
-        all.extend(px);
-        let text = CryptographicBuffer::EncodeToBase64String(&CryptographicBuffer::CreateFromByteArray(&all).ok()?).ok()?;
-        Some(format!("data:image/bmp;base64,{text}"))
+        picture(&px, side)
     }
+}
+
+/// Точки BGRA как картинка для интерфейса.
+pub fn picture(px: &[u8], side: i32) -> Option<String> {
+    // заголовок V4: только в нём есть маска прозрачности
+    let mut file = Vec::with_capacity(122 + px.len());
+    let mut put = |n: u32| file.extend(n.to_le_bytes());
+    [108, side as u32, (-side) as u32, 1 | 32 << 16, 3, px.len() as u32, 0, 0, 0, 0, 0xFF0000, 0xFF00, 0xFF, 0xFF000000, 0x73524742].into_iter().for_each(&mut put);
+    (0..12).for_each(|_| put(0));
+    let mut all = b"BM".to_vec();
+    [122 + px.len() as u32, 0, 122].into_iter().for_each(|n| all.extend(n.to_le_bytes()));
+    all.extend(file);
+    all.extend(px);
+    let text = CryptographicBuffer::EncodeToBase64String(&CryptographicBuffer::CreateFromByteArray(&all).ok()?).ok()?;
+    Some(format!("data:image/bmp;base64,{text}"))
 }
 
 /// Тот же список, что в «Пуске» Windows: (идентификатор, название, сам элемент).
@@ -218,12 +223,19 @@ pub fn watch(p: EventLoopProxy<Msg>, commands: Receiver<Cmd>) {
     let say = |v: Value| p.send_event(Msg::ToUi(v)).is_ok();
     let mut known: Vec<(String, String)> = Vec::new();
     let mut icons: HashMap<String, Option<String>> = HashMap::new();
-    // первый список готовим заранее, но не мешаем запуску
-    let mut wait = Duration::from_secs(8);
+    // первый список готовим заранее, но не мешаем запуску: позже и в последнюю очередь
+    let mut wait = Duration::from_secs(12);
+    let speed = |p| unsafe {
+        let _ = SetThreadPriority(GetCurrentThread(), p);
+    };
     loop {
+        speed(THREAD_PRIORITY_NORMAL);
         let cmd = match commands.recv_timeout(wait) {
             Ok(c) => c,
-            Err(RecvTimeoutError::Timeout) if known.is_empty() => Cmd::Open,
+            Err(RecvTimeoutError::Timeout) if known.is_empty() => {
+                speed(THREAD_PRIORITY_LOWEST);
+                Cmd::Open
+            }
             Err(RecvTimeoutError::Timeout) => continue,
             Err(RecvTimeoutError::Disconnected) => return,
         };

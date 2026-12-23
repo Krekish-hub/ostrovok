@@ -1,5 +1,6 @@
 //! Нижняя панель вместо панели задач: какие окна открыты, какой программе они принадлежат,
 //! место внизу экрана (его по нашей заявке выделяет сама Windows) и область мыши.
+use crate::sys::Pace;
 use crate::{start, Hit, Msg};
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
@@ -20,6 +21,8 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 pub enum Cmd {
     /// Страница панели готова: прислать всё заново.
     Ready,
+    /// Панель показалась: сверить окна сразу, а не в следующий раз.
+    Look,
     Off,
     Icons(Vec<String>),
     Show(isize),
@@ -38,6 +41,8 @@ pub static HIDDEN: AtomicBool = AtomicBool::new(false);
 pub static HIDE: AtomicBool = AtomicBool::new(true);
 /// Размер панели в процентах.
 pub static SIZE: AtomicI32 = AtomicI32::new(80);
+/// Панель сейчас на виду, а не спрятана за краем.
+pub static SHOWN: AtomicBool = AtomicBool::new(false);
 /// Нижний край экрана: курсор, задержавшийся здесь, выдвигает спрятанную панель.
 pub static EDGE: Mutex<Hit> = Mutex::new(Hit { left: 0, top: 0, right: 0, bottom: 0 });
 
@@ -45,10 +50,11 @@ pub static EDGE: Mutex<Hit> = Mutex::new(Hit { left: 0, top: 0, right: 0, bottom
 pub fn watch_cursor(p: EventLoopProxy<Msg>) {
     let mut inside = false;
     let mut down: Option<Instant> = None;
+    let mut pace = Pace::default();
     loop {
         if !ON.load(Ordering::Relaxed) || HIDDEN.load(Ordering::Relaxed) {
             inside = false;
-            sleep(Duration::from_millis(300));
+            sleep(Duration::from_millis(600));
             continue;
         }
         let mut c = POINT::default();
@@ -66,7 +72,11 @@ pub fn watch_cursor(p: EventLoopProxy<Msg>) {
                 }
             }
         }
-        sleep(Duration::from_millis(20));
+        if down.is_some() {
+            sleep(Duration::from_millis(20)); // курсор ждёт у края
+        } else {
+            pace.rest(c, 20);
+        }
     }
 }
 
@@ -151,7 +161,11 @@ fn owner(h: HWND, apps: &Apps) -> (String, String) {
         return (id.clone(), apps.items.get(id).map(|a| a.0.clone()).unwrap_or_default());
     }
     let name = exe.rsplit('\\').next().unwrap_or("").trim_end_matches(".exe").to_string();
-    (exe, name)
+    // ярлык Discord и похожих ведёт на программу обновления, поэтому остаётся сверить название
+    match apps.items.iter().find(|(_, a)| !name.is_empty() && a.0.eq_ignore_ascii_case(&name)) {
+        Some((id, a)) => (id.clone(), a.0.clone()),
+        None => (exe, name),
+    }
 }
 
 pub fn watch(p: EventLoopProxy<Msg>, commands: Receiver<Cmd>) {
@@ -166,7 +180,9 @@ pub fn watch(p: EventLoopProxy<Msg>, commands: Receiver<Cmd>) {
     let mut last = Value::Null;
     let mut before = 0isize; // последнее обычное окно впереди
     loop {
-        let cmd = if on { commands.recv_timeout(Duration::from_millis(300)) } else { commands.recv().map_err(|_| RecvTimeoutError::Disconnected) };
+        // спрятанной панели достаточно знать, не опустел ли рабочий стол
+        let pace = Duration::from_millis(if SHOWN.load(Ordering::Relaxed) { 300 } else { 700 });
+        let cmd = if on { commands.recv_timeout(pace) } else { commands.recv().map_err(|_| RecvTimeoutError::Disconnected) };
         let valid = |h: isize| start::windows().into_iter().map(|w| w.0).find(|w| w.0 as isize == h);
         match cmd {
             Ok(Cmd::Ready) => {
@@ -217,8 +233,7 @@ pub fn watch(p: EventLoopProxy<Msg>, commands: Receiver<Cmd>) {
                 with_win(VK_SPACE);
                 sleep(Duration::from_millis(120));
             }
-
-            Err(RecvTimeoutError::Timeout) => {}
+            Ok(Cmd::Look) | Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return,
         }
         if !on || HIDDEN.load(Ordering::Relaxed) {
@@ -227,7 +242,7 @@ pub fn watch(p: EventLoopProxy<Msg>, commands: Receiver<Cmd>) {
         let list = start::windows();
         known.retain(|h, _| list.iter().any(|w| w.0 .0 as isize == *h));
         // новая программа могла быть только что установлена
-        let fresh = list.iter().any(|w| !known.contains_key(&(w.0 .0 as isize)) && !apps.by.contains_key(&owner(w.0, &apps).0.to_lowercase()));
+        let fresh = list.iter().any(|w| !known.contains_key(&(w.0 .0 as isize)) && !apps.items.contains_key(&owner(w.0, &apps).0));
         if fresh && loaded.elapsed() > Duration::from_secs(300) {
             let _ = p.send_event(Msg::DockReady);
             continue;

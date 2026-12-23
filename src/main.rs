@@ -13,13 +13,14 @@ mod start;
 mod sys;
 mod taskbar;
 mod tasks;
+mod tray;
 mod update;
 
 use serde_json::{json, Value};
 use std::borrow::Cow;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tao::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
 use tao::event::{Event, StartCause, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
@@ -28,7 +29,7 @@ use tao::platform::windows::{WindowBuilderExtWindows, WindowExtWindows};
 use tao::monitor::MonitorHandle;
 use tao::window::{Window, WindowBuilder};
 use windows::Win32::Foundation::RECT;
-use wry::{WebContext, WebView, WebViewBuilder, WebViewBuilderExtWindows};
+use wry::{MemoryUsageLevel, WebContext, WebView, WebViewBuilder, WebViewBuilderExtWindows, WebViewExtWindows};
 
 const HTML: &str = include_str!("../ui/index.html");
 /// Окно всегда одного размера, меняется только островок внутри: так анимация не дёргается.
@@ -169,6 +170,38 @@ struct Dock {
     room: Option<(i32, i32, i32, i32)>,
     /// Где панель внутри окна: слева, сверху, ширина.
     rect: (f64, f64, f64),
+    thumbs: Vec<isize>,
+    rest: Rest,
+}
+
+/// Страница, на которую давно не смотрят, отдаёт память: браузерный движок чистит кэш рисования и скриптов.
+#[derive(Default)]
+struct Rest {
+    since: Option<Instant>,
+    low: bool,
+}
+
+impl Rest {
+    fn level(&mut self, view: &WebView, low: bool) {
+        if self.low != low {
+            self.low = low;
+            let _ = view.set_memory_usage_level(if low { MemoryUsageLevel::Low } else { MemoryUsageLevel::Normal });
+        }
+    }
+    fn touch(&mut self, view: &WebView, used: bool) {
+        if used {
+            self.level(view, false);
+            self.since = None;
+        } else {
+            self.since = self.since.or(Some(Instant::now()));
+        }
+    }
+    /// Зовётся раз в секунду.
+    fn tick(&mut self, view: &WebView) {
+        if self.since.is_some_and(|t| t.elapsed() > Duration::from_secs(20)) {
+            self.level(view, true);
+        }
+    }
 }
 
 impl Dock {
@@ -207,9 +240,53 @@ impl Dock {
             .with_url("island://localhost/dock")
             .build(&window)
             .ok()?;
-        let mut dock = Dock { webview, window, room: None, rect: (0.0, 0.0, 0.0) };
+        let mut dock = Dock { webview, window, room: None, rect: (0.0, 0.0, 0.0), thumbs: Vec::new(), rest: Rest::default() };
         dock.place();
+        tray::WANT.store(true, Ordering::Relaxed);
+        spawn(proxy, "tray", tray::watch);
         Some(dock)
+    }
+
+    /// Живые миниатюры окон рисует сама Windows поверх нашего окна: (окно, место в точках страницы).
+    fn thumbs(&mut self, list: &[(isize, [f64; 4])]) {
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::Graphics::Dwm::*;
+        for t in self.thumbs.drain(..) {
+            let _ = unsafe { DwmUnregisterThumbnail(t) };
+        }
+        let s = self.window.scale_factor() * self.zoom();
+        let mut ready = Vec::new();
+        for (h, [x, y, w, tall]) in list {
+            unsafe {
+                let Ok(t) = DwmRegisterThumbnail(HWND(self.window.hwnd() as _), HWND(*h as _)) else { continue };
+                let own = DwmQueryThumbnailSourceSize(t).unwrap_or_default();
+                // окно целиком, без искажений и не крупнее настоящего
+                let k = (w * s / own.cx.max(1) as f64).min(tall * s / own.cy.max(1) as f64).min(1.0);
+                let (rw, rh) = (own.cx as f64 * k, own.cy as f64 * k);
+                let (left, top) = ((x * s + (w * s - rw) / 2.0) as i32, (y * s + (tall * s - rh) / 2.0) as i32);
+                let p = DWM_THUMBNAIL_PROPERTIES {
+                    dwFlags: DWM_TNP_RECTDESTINATION | DWM_TNP_VISIBLE | DWM_TNP_OPACITY,
+                    rcDestination: RECT { left, top, right: left + rw as i32, bottom: top + rh as i32 },
+                    fVisible: true.into(),
+                    opacity: 0,
+                    ..Default::default()
+                };
+                let _ = DwmUpdateThumbnailProperties(t, &p);
+                self.thumbs.push(t);
+                ready.push(t);
+            }
+        }
+        // проявляются плавно
+        if !ready.is_empty() {
+            std::thread::spawn(move || {
+                for step in 1..=12u32 {
+                    std::thread::sleep(Duration::from_millis(12));
+                    let p = DWM_THUMBNAIL_PROPERTIES { dwFlags: DWM_TNP_OPACITY, opacity: (255 * step / 12) as u8, ..Default::default() };
+                    // миниатюру уже убрали: ошибка здесь безвредна
+                    ready.retain(|t| unsafe { DwmUpdateThumbnailProperties(*t, &p) }.is_ok());
+                }
+            });
+        }
     }
 
     /// Низ главного экрана по центру. Зовётся раз в секунду и трогает окно, только если место сбилось.
@@ -312,7 +389,7 @@ impl Tasks {
             .ok()?;
         let (to, commands) = std::sync::mpsc::channel();
         let h = window.hwnd();
-        spawn(proxy, move |p| tasks::watch(p, commands, h));
+        spawn(proxy, "tasks", move |p| tasks::watch(p, commands, h));
         Some(Tasks { webview, window, to })
     }
 }
@@ -326,7 +403,9 @@ impl Drop for Tasks {
 impl Drop for Dock {
     fn drop(&mut self) {
         dock::ON.store(false, Ordering::Relaxed);
+        self.thumbs(&[]);
         dock::release(self.window.hwnd());
+        tray::stop();
     }
 }
 
@@ -344,14 +423,19 @@ fn hit_area(window: &Window, (w, h, extra): (f64, f64, f64)) -> Hit {
     }
 }
 
-fn spawn(proxy: &EventLoopProxy<Msg>, f: impl FnOnce(EventLoopProxy<Msg>) + Send + 'static) {
+/// Имя потока видно в любом измерителе: сразу понятно, кто из них тратит процессор.
+fn spawn(proxy: &EventLoopProxy<Msg>, name: &str, f: impl FnOnce(EventLoopProxy<Msg>) + Send + 'static) {
     let proxy = proxy.clone();
-    std::thread::spawn(move || f(proxy));
+    let _ = std::thread::Builder::new().name(name.into()).spawn(move || f(proxy));
 }
 
 fn main() {
     if std::env::args().any(|a| a == "--selftest") {
         sys::selftest();
+        return;
+    }
+    if std::env::args().any(|a| a == "--sense") {
+        sensors::serve();
         return;
     }
     if !sys::single_instance() {
@@ -429,6 +513,7 @@ fn main() {
     let mut levels = [Value::Null, Value::Null];
     let mut quick = false;
     let mut started = false;
+    let mut rest = Rest { since: Some(Instant::now()), low: false };
 
     event_loop.run(move |event, target, flow| {
         // контекст WebView живёт до конца программы и общий для островка и панели
@@ -485,10 +570,12 @@ fn main() {
                 if on != fullscreen {
                     fullscreen = on;
                     window.set_visible(!on);
-                    sys::METER.store(meter && !on, Ordering::Relaxed);
+                    sys::METER.set(meter && !on);
                 }
                 *hit.lock().unwrap() = hit_area(&window, size);
+                rest.tick(&webview);
                 if let Some(d) = &mut dock {
+                    d.rest.tick(&d.webview);
                     let was = dock::HIDDEN.load(Ordering::Relaxed);
                     d.place();
                     let on = dock::HIDDEN.load(Ordering::Relaxed);
@@ -528,30 +615,31 @@ fn main() {
                     if !started {
                         started = true;
                         let area = hit.clone();
-                        spawn(&proxy, move |p| sys::watch_cursor(p, area));
-                        spawn(&proxy, sys::watch_system);
-                        spawn(&proxy, sys::watch_volume);
-                        spawn(&proxy, audio::watch);
-                        spawn(&proxy, mouse::watch);
-                        spawn(&proxy, sensors::watch);
-                        spawn(&proxy, sys::watch_meter);
-                        spawn(&proxy, start::watch_hotkey);
-                        spawn(&proxy, dock::watch_cursor);
+                        spawn(&proxy, "sys watch_cursor", move |p| sys::watch_cursor(p, area));
+                        spawn(&proxy, "sys watch_system", sys::watch_system);
+                        spawn(&proxy, "sys watch_volume", sys::watch_volume);
+                        spawn(&proxy, "audio watch", audio::watch);
+                        spawn(&proxy, "mouse watch", mouse::watch);
+                        spawn(&proxy, "sensors watch", sensors::watch);
+                        spawn(&proxy, "sys watch_meter", sys::watch_meter);
+                        spawn(&proxy, "start watch_hotkey", start::watch_hotkey);
+                        spawn(&proxy, "dock watch_cursor", dock::watch_cursor);
                         if let Some((wanted, commands, files, updates, starts, hides, docks)) = queues.take() {
-                            spawn(&proxy, move |p| dock::watch(p, docks));
-                            spawn(&proxy, move |p| taskbar::watch(p, hides));
-                            spawn(&proxy, move |p| start::watch(p, starts));
-                            spawn(&proxy, move |p| update::watch(p, updates));
-                            spawn(&proxy, move |p| shelf::watch(p, files));
-                            spawn(&proxy, move |p| bright::watch(p, wanted));
-                            spawn(&proxy, move |p| media::watch(p, commands));
+                            spawn(&proxy, "dock", move |p| dock::watch(p, docks));
+                            spawn(&proxy, "taskbar", move |p| taskbar::watch(p, hides));
+                            spawn(&proxy, "start", move |p| start::watch(p, starts));
+                            spawn(&proxy, "update", move |p| update::watch(p, updates));
+                            spawn(&proxy, "shelf", move |p| shelf::watch(p, files));
+                            spawn(&proxy, "bright", move |p| bright::watch(p, wanted));
+                            spawn(&proxy, "media", move |p| media::watch(p, commands));
                         }
-                        spawn(&proxy, sys::watch_notifications);
-                        spawn(&proxy, shelf::watch_drops);
+                        spawn(&proxy, "sys watch_notifications", sys::watch_notifications);
+                        spawn(&proxy, "shelf watch_drops", shelf::watch_drops);
                     }
                 }
                 "rect" => {
                     OPEN.store(v["open"] == true, Ordering::Relaxed);
+                    rest.touch(&webview, v["open"] == true);
                     size = (v["w"].as_f64().unwrap_or(124.0), v["h"].as_f64().unwrap_or(34.0), v["right"].as_f64().unwrap_or(0.0));
                     *hit.lock().unwrap() = hit_area(&window, size);
                 }
@@ -599,9 +687,9 @@ fn main() {
                 },
                 "meter" => {
                     meter = v["on"].as_bool().unwrap_or(false);
-                    sys::METER.store(meter && !fullscreen, Ordering::Relaxed);
+                    sys::METER.set(meter && !fullscreen);
                 }
-                "sense" => sensors::WANTED.store(v["on"].as_bool().unwrap_or(false), Ordering::Relaxed),
+                "sense" => sensors::WANTED.set(v["on"] == true),
                 "mute" => sys::set_mute(v["on"].as_bool().unwrap_or(false)),
                 "autostart" => {
                     sys::set_autostart(v["on"].as_bool().unwrap_or(false));
@@ -671,8 +759,13 @@ fn main() {
                                 let n = |k: &str| v[k].as_f64().unwrap_or(0.0);
                                 d.rect = (n("x"), n("y"), n("w"));
                                 d.area();
+                                d.rest.touch(&d.webview, d.rect.2 > 0.0);
                             }
-                            return;
+                            let shown = v["w"].as_f64().unwrap_or(0.0) > 0.0;
+                            if dock::SHOWN.swap(shown, Ordering::Relaxed) || !shown {
+                                return;
+                            }
+                            dock::Cmd::Look
                         }
                         "icons" => dock::Cmd::Icons(v["ids"].as_array().into_iter().flatten().filter_map(|i| i.as_str().map(String::from)).collect()),
                         "show" => dock::Cmd::Show(h()),
@@ -718,10 +811,23 @@ fn main() {
                                 _ => "ms-settings:",
                             })
                         }
-                        "tray" => {
+                        "thumbs" => {
+                            if let Some(d) = &mut dock {
+                                let list: Vec<_> = v["list"].as_array().into_iter().flatten().filter_map(|t| Some((t[0].as_i64()? as isize, [t[1].as_f64()?, t[2].as_f64()?, t[3].as_f64()?, t[4].as_f64()?]))).collect();
+                                d.thumbs(&list);
+                            }
+                            return;
+                        }
+                        "tray" => return tray::send(tray::Cmd::Open(v["on"] == true)),
+                        "icon" => {
+                            return tray::send(tray::Cmd::Click { id: v["id"].as_u64().unwrap_or(0) as u32, button: v["button"].as_u64().unwrap_or(0) as u8, double: v["double"] == true })
+                        }
+                        // панель Windows ненадолго: если какой-то значок к нам не попал
+                        "windows" => {
                             let _ = hider.send(taskbar::Cmd::Peek);
                             return;
                         }
+                        "center" => return sys::open("ms-actioncenter:"),
                         _ => return,
                     });
                 }

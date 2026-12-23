@@ -73,6 +73,52 @@ svg{display:block;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:
 #quick .foot{display:flex;justify-content:flex-end;margin-top:.300em}
 #quick .foot button{height:2em;padding:0 .850em;border-radius:1em;color:var(--dim);transition:color .2s,background .2s}
 #quick .foot button:hover{color:var(--ink);background:var(--fill)}
+/* значки у часов, календарь и миниатюры: такие же карточки, как быстрые настройки */
+.box{position:absolute;left:0;bottom:84px;font-size:calc(13px*var(--u,1));padding:.920em;border-radius:1.700em;background:#0f0f12fa;box-shadow:0 1em 2.800em -.8em #000c,inset 0 0 0 1px #ffffff1c;opacity:0;visibility:hidden;transform:translateY(12px) scale(.94);transform-origin:50% 100%;transition:opacity .16s,transform .3s var(--out),visibility 0s .2s}
+.box.on{opacity:1;visibility:visible;transform:none;transition:opacity .16s,transform .45s var(--out),left .35s var(--out)}
+.box .foot{display:flex;justify-content:space-between;align-items:center;gap:.6em;margin-top:.5em;color:var(--dim)}
+.box .foot button{height:2em;padding:0 .850em;border-radius:1em;color:var(--dim);white-space:nowrap;transition:color .2s,background .2s}
+.box .foot button:hover{color:var(--ink);background:var(--fill)}
+#tray .grid{display:grid;grid-template-columns:repeat(var(--n,5),3.1em);gap:.3em;justify-content:center;min-height:3.1em}
+#tray .grid button{height:3.1em;border-radius:.9em;display:grid;place-items:center;transition:background .2s,transform .35s var(--out)}
+#tray .grid button:hover{background:var(--fill)}
+#tray .grid button:active{transform:scale(.9)}
+#tray img{width:1.700em;height:1.700em;-webkit-user-drag:none}
+#tray .foot span{flex:1;min-width:0;padding-left:.4em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#tray{min-width:19.500em;max-width:24em}
+#cal{width:22em}
+#cal .now{display:flex;align-items:baseline;justify-content:space-between;padding:0 .5em .6em}
+#cal .now b{font-size:2.300em;font-weight:600;letter-spacing:-.02em;font-variant-numeric:tabular-nums}
+#cal .now span{color:var(--dim);text-align:right}
+#cal .head{display:flex;align-items:center;gap:.2em;padding-left:.5em}
+#cal .head b{flex:1;font-weight:600;text-align:left}
+#cal .head b::first-letter{text-transform:uppercase}
+#cal .head button{width:2.200em;height:2.200em;border-radius:1.100em;display:grid;place-items:center;color:var(--dim);transition:color .2s,background .2s}
+#cal .head button:hover{color:var(--ink);background:var(--fill)}
+#cal .head svg{width:1.300em;height:1.300em}
+#cal .week,#cal .days{display:grid;grid-template-columns:repeat(7,1fr);text-align:center}
+#cal .week{color:var(--dim);font-size:.850em;padding:.5em 0 .3em}
+#cal .days i{font-style:normal;height:2.300em;display:grid;place-items:center;font-variant-numeric:tabular-nums}
+#cal .days i.off{color:#ffffff45}
+#cal .days i.free:not(.off){color:#ff9d97}
+#cal .days i.today{color:#fff;position:relative;z-index:0}
+#cal .days i.today::before{content:"";position:absolute;z-index:-1;width:2.150em;height:2.150em;border-radius:50%;background:#3b82f6}
+#peek{display:flex;gap:.6em;padding:.6em;border-radius:1.400em}
+.shot{width:var(--w,16em);border-radius:1em;padding:.5em;transition:background .2s,opacity .2s}
+.shot:hover{background:var(--fill)}
+.shot .cap{display:flex;align-items:center;gap:.4em;height:1.900em;padding:0 0 .3em .4em}
+.shot .cap span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:.920em}
+.shot .cap button{flex:none;width:1.700em;height:1.700em;border-radius:.6em;display:grid;place-items:center;opacity:0;transition:opacity .15s,background .15s}
+.shot:hover .cap button{opacity:.8}
+.shot .cap button:hover{opacity:1;background:var(--warn)}
+.shot .cap svg{width:1em;height:1em}
+.shot .pane{height:calc(var(--w,16em)*.56);border-radius:.6em;background:#ffffff0a;display:grid;place-items:center}
+.shot .pane img{width:2.600em;height:2.600em;opacity:.35}
+.it.clock{width:68px}
+.it.clock .pic{width:68px}
+.it.clock .tool{width:68px;font-size:14px;line-height:1.15;text-align:center;font-variant-numeric:tabular-nums}
+.it.clock small{display:block;font-size:11px;font-weight:500;color:var(--dim)}
+@media (prefers-reduced-motion:reduce){.box,#menu,#quick{transition-duration:.01s!important}}
 </style>
 </head>
 <body>
@@ -87,7 +133,13 @@ svg{display:block;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:
   <div class="list" id="outs"><div><div></div></div></div>
   <div class="line" id="q-sun"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 3v1.500M12 19.500V21M3 12h1.500M19.500 12H21M5.600 5.600l1.100 1.100M17.300 17.300l1.100 1.100M5.600 18.400l1.100-1.100M17.300 6.700l1.100-1.100"/></svg><div class="bar" data-lvl="bright"><i><em></em></i></div><span class="num"></span><span class="more"></span></div>
   <div class="foot"><button id="q-all">Все параметры</button></div>
-</div></div>
+</div>
+<div class="box" id="tray"><div class="grid"></div><div class="foot"><span></span><button id="t-win" title="Если какого-то значка здесь нет">Панель Windows</button></div></div>
+<div class="box" id="cal"><div class="now"><b></b><span></span></div>
+  <div class="head"><b></b><button data-go="-1" aria-label="Прошлый месяц"><svg viewBox="0 0 24 24"><path d="M14.500 6 8.500 12l6 6"/></svg></button><button data-go="0" aria-label="Сегодня"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.500"/></svg></button><button data-go="1" aria-label="Следующий месяц"><svg viewBox="0 0 24 24"><path d="m9.500 6 6 6-6 6"/></svg></button></div>
+  <div class="week"></div><div class="days"></div><div class="foot"><span></span><button id="c-note">Уведомления Windows</button></div></div>
+<div class="box" id="peek"></div>
+</div>
 <script>
 const $ = s => document.querySelector(s);
 const native = m => window.ipc && window.ipc.postMessage(JSON.stringify(m));
@@ -103,12 +155,13 @@ function look(){
 // спрятанная панель выезжает к курсору у нижнего края и на пустом рабочем столе
 let downT, up = false;
 function reveal(){
-  const need = !D.hide || D.over || D.menu || D.quick || D.drag || D.early || !D.front;
+  const need = !D.hide || D.over || D.menu || D.quick || D.box || D.drag || D.early || !D.front;
   clearTimeout(downT);
   const set = on => { if (up === on) return; up = on; $('#dock').classList.toggle('up', on); kick() };
   if (need) set(D.ready); else downT = setTimeout(() => set(false), 420);
 }
 const ICON = 44, SLOT = 54, GROW = .62, REACH = 135;
+const wide = it => it.tool === 'clock' ? 80 : SLOT, half = it => it.tool === 'clock' ? 34 : ICON / 2;
 
 /* ---------- из чего состоит панель ---------- */
 const svg = p => `<svg width="22" height="22" viewBox="0 0 24 24">${p}</svg>`;
@@ -117,7 +170,8 @@ const tools = {
   lang:{ name:'Сменить раскладку', html:'' },
   quick:{ name:'Сеть, звук и Bluetooth', html: svg('<path d="M3.500 9.500a12.500 12.500 0 0 1 17 0M6.500 13a8 8 0 0 1 11 0M9.500 16.300a3.700 3.700 0 0 1 5 0"/><circle cx="12" cy="19" r=".6"/>') },
   tasks:{ name:'Диспетчер задач', html: svg('<path d="M3.500 12.500h4l2.500-7 4 13 2.500-6h4"/>') },
-  tray:{ name:'Значки у часов', html: svg('<path d="M12 4v8M8.500 7.500 12 4l3.500 3.500"/><rect x="3.500" y="15.500" width="17" height="5" rx="2"/>') },
+  tray:{ name:'Значки у часов', html: svg('<path d="M6 14.500 12 8.500l6 6"/>') },
+  clock:{ name:'Календарь', html:'<div><span></span><small></small></div>' },
 };
 const items = new Map();                                 // ключ -> элемент со своим размером и местом
 let order = [];
@@ -126,7 +180,7 @@ function wanted(){
   const pins = D.pins.filter(id => D.names[id]), run = [...new Set(D.run.map(w => w.key))].filter(k => !pins.includes(k));
   // новые программы встают в конец и потом места не меняют
   run.sort((a, b) => (items.get(a)?.born ?? Infinity) - (items.get(b)?.born ?? Infinity));
-  return ['#start', '|1', ...pins, ...(run.length ? ['|2', ...run] : []), '|3', '#tasks', '#lang', '#quick', '#tray'];
+  return ['#start', '|1', ...pins, ...(run.length ? ['|2', ...run] : []), '|3', '#tasks', '#tray', '#lang', '#quick', '#clock'];
 }
 let born = 0;
 function make(key){
@@ -135,7 +189,7 @@ function make(key){
   if (!it.sep){
     el.innerHTML = '<div class="pic"></div><i class="dot"></i>'; it.pic = el.firstChild;
     const tool = tools[key.slice(1)];
-    if (key[0] === '#' && tool){ it.name = tool.name; it.tool = key.slice(1); it.pic.innerHTML = `<div class="tool">${tool.html}</div>`; el.classList.add(it.tool) }
+    if (key[0] === '#' && tool){ it.name = tool.name; it.tool = key.slice(1); it.pic.innerHTML = `<div class="tool">${tool.html}</div>`; el.classList.add(it.tool); if (it.tool === 'clock') setTimeout(tick) }
   }
   $('#items').append(el); items.set(key, it); return it;
 }
@@ -168,12 +222,12 @@ const place = it => { const n = order.indexOf(it.key); return n < 0 ? (it.at ?? 
 function layout(){
   const all = line(), mid = innerWidth / 2;
   // места без увеличения: от них считаем и размер, и то, какая точка панели под курсором
-  let total = 0; for (const it of all){ it.w0 = (it.sep ? 15 : SLOT) * it.a; it.r0 = total; total += it.w0 }
+  let total = 0; for (const it of all){ it.w0 = (it.sep ? 15 : wide(it)) * it.a; it.r0 = total; total += it.w0 }
   const left0 = mid - total / 2, m = D.mouse == null ? null : Math.max(0, Math.min(total, D.mouse - left0));
   let x = 0, map = 0;
   for (const it of all){
     const d = m == null ? 9e9 : Math.abs(m - it.r0 - it.w0 / 2);
-    it.goal = it.sep || d > REACH ? 1 : 1 + GROW * wake * Math.cos(d / REACH * Math.PI / 2) ** 2;
+    it.goal = it.sep || d > REACH ? 1 : 1 + (it.tool === 'clock' ? .25 : GROW) * wake * Math.cos(d / REACH * Math.PI / 2) ** 2;
     const w = it.w0 * it.s;
     if (m != null && m >= it.r0 && m <= it.r0 + it.w0 + .01) map = x + (it.w0 ? (m - it.r0) / it.w0 : 0) * w;
     it.x = x + w / 2; x += w;
@@ -186,7 +240,7 @@ function layout(){
 function frame(now){
   const dt = Math.min(.05, (now - last) / 1000); last = now; let busy = false;
   const near = (v, to, speed) => { const n = to + (v - to) * Math.exp(-dt * speed); if (Math.abs(n - to) < .001) return to; busy = true; return n };
-  wake = near(wake, D.over && !D.menu && !D.quick && up ? 1 : 0, 14); if (!wake && !D.over) D.mouse = null;
+  wake = near(wake, D.over && !D.menu && !D.quick && (!D.box || D.box === 'peek') && up ? 1 : 0, 14); if (!wake && !D.over) D.mouse = null;
   for (const [k, it] of items){
     it.a = near(it.a, it.gone ? 0 : 1, 11); it.off = near(it.off, 0, 14);
     if (it.gone && it.a < .01){ it.el.remove(); items.delete(k) }
@@ -203,7 +257,7 @@ function frame(now){
     }
     const held = D.drag?.moved && D.drag.it === it && D.mouse != null;      // взятый значок едет за курсором
     it.lift = near(it.lift || 0, held ? 1 : 0, 18); y += it.lift * 9;
-    it.el.style.transform = `translateX(${(held ? D.mouse : it.x + it.off) - ICON / 2}px)`; it.el.style.opacity = it.a;
+    it.el.style.transform = `translateX(${(held ? D.mouse : it.x + it.off) - half(it)}px)`; it.el.style.opacity = it.a;
     if (it.pic) it.pic.style.transform = `translateY(${-y}px) scale(${it.s * (.4 + .6 * it.a)})`;
   }
   tip(); area(b);
@@ -212,17 +266,17 @@ function frame(now){
 function kick(){ if (!raf){ last = performance.now(); raf = requestAnimationFrame(frame) } }
 // где панель ловит мышь; остальное окно прозрачно и для нажатий
 function area(b){
-  const pop = D.menu ? $('#menu') : D.quick ? $('#quick') : null, m = pop && { left: pop.offsetLeft, right: pop.offsetLeft + pop.offsetWidth };
+  const pop = D.menu ? $('#menu') : D.quick ? $('#quick') : D.box ? $('#' + D.box) : null, m = pop && { left: pop.offsetLeft, right: pop.offsetLeft + pop.offsetWidth };
   const l = Math.round(m ? Math.min(b.left - 9, m.left) : b.left - 9), r = Math.round(m ? Math.max(b.left + b.width + 9, m.right) : b.left + b.width + 9);
   const v = up ? [l, m ? Math.round(innerHeight - 84 - pop.offsetHeight) : innerHeight - (wake > .3 ? 92 : 70), r - l] : [0, innerHeight, 0];
   if (v.join() !== rect){ rect = v.join(); native({ t:'dock', do:'rect', x: v[0], y: v[1], w: v[2] }) }
 }
 function under(){
   if (D.mouse == null || !D.over) return null;
-  return [...items.values()].find(it => !it.gone && !it.sep && Math.abs(D.mouse - it.x) <= SLOT * it.s / 2) || null;
+  return [...items.values()].find(it => !it.gone && !it.sep && Math.abs(D.mouse - it.x) <= wide(it) * it.s / 2) || null;
 }
 function tip(){
-  const it = D.menu || D.quick || D.drag?.moved ? null : under(), el = $('#tip'); el.classList.toggle('on', !!it);
+  const it = D.menu || D.quick || D.box || D.drag?.moved ? null : under(), el = $('#tip'); el.classList.toggle('on', !!it);
   if (!it) return;
   if (el.textContent !== it.name){ el.textContent = it.name; el._w = el.offsetWidth }
   const x = Math.max(4, Math.min(innerWidth - el._w - 4, it.x - el._w / 2));
@@ -232,6 +286,7 @@ function tip(){
 /* ---------- мышь ---------- */
 function press(it){
   if (it.tool === 'quick') return quick(!D.quick, it);
+  if (it.tool === 'tray' || it.tool === 'clock'){ const id = it.tool === 'tray' ? 'tray' : 'cal'; return box(D.box === id ? null : id, it) }
   if (it.tool === 'tasks') return native({ t:'tasks' });
   if (it.tool){ native({ t:'dock', do: it.tool }); if (!calm.matches && it.tool === 'start'){ it.hop = performance.now(); it.n = 0; kick() } return }
   const w = wins(it.key);
@@ -242,6 +297,7 @@ function press(it){
   else native({ t:'dock', do:'show', h: w[w.length - 1].h });      // по кругу: самое давнее из окон
 }
 function menu(it){
+  if (it) box(null);
   D.menu = it; const el = $('#menu'), w = it ? wins(it.key) : []; el.classList.toggle('on', !!it);
   if (it){
     const add = (text, act, cls) => { const b = document.createElement('button'); b.textContent = text; b.className = cls || ''; b.onclick = () => { act(); menu(null) }; el.append(b) };
@@ -259,6 +315,96 @@ function menu(it){
   reveal(); kick();
 }
 
+/* ---------- карточки над панелью: значки, календарь, миниатюры ---------- */
+let calT;
+const fit = (el, it) => { el.style.left = Math.max(6, Math.min(innerWidth - el.offsetWidth - 6, (it?.x ?? innerWidth / 2) - el.offsetWidth / 2)) + 'px' };
+function box(id, it){
+  const was = D.box; if (was === id && id !== 'peek') return; D.box = id; clearTimeout(peekT); peekT = 0;
+  if (was && was !== id) $('#' + was).classList.remove('on');
+  if (was === 'tray' && id !== 'tray') native({ t:'dock', do:'tray', on:false });
+  if (was === 'peek'){ native({ t:'dock', do:'thumbs', list:[] }); clearTimeout(shotT); D.peek = null }
+  clearInterval(calT);
+  if (id){
+    if (D.menu) menu(null); if (D.quick) quick(false); const el = $('#' + id); D.at = it;
+    if (id === 'tray') native({ t:'dock', do:'tray', on:true });
+    if (id === 'cal'){ C.shift = 0; month(0); clock(); calT = setInterval(clock, 1000) }
+    if (id === 'peek') shots(it);
+    fit(el, it); el.classList.add('on');
+  }
+  reveal(); kick();
+}
+// значки программ: нажатия передаём им самим, вместе с правой кнопкой и двойным щелчком
+const T = { els: new Map() };
+function tray(list){
+  const grid = $('#tray .grid'); $('#tray').style.setProperty('--n', Math.min(6, Math.max(4, Math.ceil(Math.sqrt(list.length * 1.8)))));
+  for (const [id, b] of T.els) if (!list.some(i => i.id === id)){ b.remove(); T.els.delete(id) }
+  for (const i of list){
+    let b = T.els.get(i.id);
+    if (!b){
+      b = document.createElement('button'); b.append(new Image()); b.firstChild.draggable = false; T.els.set(i.id, b); grid.append(b);
+      const tell = (button, e) => native({ t:'dock', do:'icon', id: i.id, button, double: e.detail > 1 && e.detail % 2 === 0 });
+      b.onclick = e => tell(0, e); b.onauxclick = e => { if (e.button === 1) tell(1, e) }; b.oncontextmenu = e => { e.preventDefault(); e.stopPropagation(); tell(2, e) };
+      b.onpointerenter = () => $('#tray .foot span').textContent = b._tip; b.onpointerleave = () => $('#tray .foot span').textContent = '';
+    }
+    b._tip = i.tip; b.ariaLabel = i.tip; if (b.matches(':hover')) $('#tray .foot span').textContent = i.tip;
+    const url = i.url || ''; if (b._url !== url){ b._url = url; b.firstChild.src = url }
+  }
+  if (!list.length) $('#tray .foot span').textContent = 'Пока пусто';
+  if (D.box === 'tray'){ fit($('#tray'), D.at); kick() }
+}
+$('#t-win').onclick = () => { native({ t:'dock', do:'windows' }); box(null) };
+// часы: просыпаемся ровно со сменой минуты
+let tickT;
+function tick(){
+  const it = items.get('#clock'); clearTimeout(tickT); if (!it) return; const d = new Date();
+  it.pic.querySelector('span').textContent = d.toLocaleTimeString('ru', { hour:'2-digit', minute:'2-digit' });
+  it.pic.querySelector('small').textContent = d.toLocaleDateString('ru', { day:'numeric', month:'short' }).replace('.', '');
+  it.name = d.toLocaleDateString('ru', { weekday:'long', day:'numeric', month:'long' });
+  tickT = setTimeout(tick, 60000 - d % 60000 + 15);
+}
+const C = { shift:0 };
+$('#cal .week').innerHTML = ['пн','вт','ср','чт','пт','сб','вс'].map(d => `<i style="font-style:normal">${d}</i>`).join('');
+function clock(){
+  const d = new Date(); $('#cal .now b').textContent = d.toLocaleTimeString('ru'); $('#cal .now span').textContent = d.toLocaleDateString('ru', { weekday:'long', day:'numeric', month:'long' });
+  if (C.day !== d.getDate()){ C.day = d.getDate(); month(0) }
+}
+function month(go){
+  C.shift = go ? C.shift + go : 0; const now = new Date(), first = new Date(now.getFullYear(), now.getMonth() + C.shift, 1), lead = (first.getDay() + 6) % 7, days = $('#cal .days'); C.day = now.getDate();
+  $('#cal .head b').textContent = first.toLocaleDateString('ru', { month:'long', year:'numeric' }).replace(' г.', '');
+  days.replaceChildren(...Array.from({ length:42 }, (_, n) => {
+    const d = new Date(first.getFullYear(), first.getMonth(), n - lead + 1), i = document.createElement('i'); i.textContent = d.getDate();
+    i.className = (d.getMonth() !== first.getMonth() ? 'off ' : '') + (d.getDay() % 6 ? '' : 'free ') + (d.toDateString() === now.toDateString() ? 'today' : ''); return i;
+  }));
+  if (go && !calm.matches) days.animate([{ transform:`translateX(${go * 26}px)`, opacity:0 }, { transform:'none', opacity:1 }], { duration:320, easing:'cubic-bezier(.22,1,.36,1)' });
+}
+document.querySelectorAll('[data-go]').forEach(b => b.onclick = () => { if (+b.dataset.go || C.shift) month(+b.dataset.go) });
+$('#cal').addEventListener('wheel', e => { const now = Date.now(); if (now - (C.at || 0) > 160){ C.at = now; month(Math.sign(e.deltaY)) } });
+$('#c-note').onclick = () => { native({ t:'dock', do:'center' }); box(null) };
+// миниатюры: карточки рисуем мы, а живую картинку поверх них сама Windows
+let peekT = 0, peekWant, shotT;
+function shots(it){
+  D.peek = it; const list = wins(it.key), el = $('#peek'), room = (innerWidth - 60) / list.length - 24;
+  el.style.setProperty('--w', Math.min(208 * (parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--u')) || 1), room) + 'px');
+  el.replaceChildren(...list.map(w => {
+    const s = document.createElement('div'), cap = document.createElement('div'), name = document.createElement('span'), x = document.createElement('button'), pane = document.createElement('div');
+    s.className = 'shot'; cap.className = 'cap'; pane.className = 'pane'; name.textContent = w.title; x.ariaLabel = 'Закрыть окно'; x.innerHTML = '<svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg>';
+    if (D.icons[it.key]){ const i = new Image(); i.src = D.icons[it.key]; pane.append(i) }
+    const close = () => native({ t:'dock', do:'close', h: w.h });
+    x.onclick = e => { e.stopPropagation(); close() }; s.onclick = () => { native({ t:'dock', do:'show', h: w.h }); box(null) }; s.onauxclick = e => { if (e.button === 1) close() };
+    cap.append(name, x); s.append(cap, pane); s._h = w.h; return s;
+  }));
+  clearTimeout(shotT); native({ t:'dock', do:'thumbs', list:[] });
+  // место картинки известно, когда карточка доехала
+  shotT = setTimeout(() => { if (D.peek === it) native({ t:'dock', do:'thumbs', list: [...el.children].map(s => { const r = s.lastChild.getBoundingClientRect(); return [s._h, r.x, r.y, r.width, r.height] }) }) }, 330);
+}
+function aim(e){
+  if (e.target.closest?.('#peek')){ clearTimeout(peekT); peekT = 0; return }
+  const it = innerHeight - e.clientY < 96 ? under() : null, can = it && !it.tool && !D.menu && !D.quick && !D.drag && (!D.box || D.box === 'peek') && wins(it.key).length ? it : null;
+  if (can === D.peek || !can && !D.peek){ clearTimeout(peekT); peekT = 0; return }
+  if (peekT && peekWant === can) return;
+  clearTimeout(peekT); peekWant = can; peekT = setTimeout(() => { peekT = 0; can ? box('peek', can) : box(null) }, D.peek ? can ? 90 : 240 : 420);
+}
+
 /* ---------- быстрые настройки ---------- */
 const Q = { vol:{ v:0 }, bright:{ v:null }, busy:null, poll:0, st:null };
 const speaker = v => `<svg viewBox="0 0 24 24"><path d="M4 9.500v5h3.500L12 18.500v-13L7.500 9.500z"/>${v ? '<path d="M15.500 9a4.200 4.200 0 0 1 0 6"/>' + (v > 45 ? '<path d="M18 6.500a7.800 7.800 0 0 1 0 11"/>' : '') : '<path d="M16 9.500l5 5M21 9.500l-5 5"/>'}</svg>`;
@@ -267,7 +413,7 @@ function quick(on, it){
   if (D.quick === on) return; D.quick = on; const el = $('#quick'); el.classList.toggle('on', on);
   native({ t:'dock', do:'quick', on }); clearInterval(Q.poll);
   if (on){
-    menu(null); el.style.left = Math.max(6, Math.min(innerWidth - el.offsetWidth - 6, (it?.x ?? innerWidth / 2) - el.offsetWidth / 2)) + 'px';
+    menu(null); box(null); fit(el, it);
     Q.poll = setInterval(() => native({ t:'dock', do:'quick', on:true }), 3000);
   } else document.querySelectorAll('#quick .list.on, #quick .more.on').forEach(e => e.classList.remove('on'));
   reveal(); kick();
@@ -320,7 +466,9 @@ function nets(m){
 }
 new ResizeObserver(kick).observe($('#quick'));
 addEventListener('pointermove', e => {
-  D.mouse = e.clientX; if (!window.ipc) { const o = innerHeight - e.clientY < 92 || !!D.menu || D.quick; if (o !== D.over) window.fromNative({ t:'hover', on:o }) }
+  // над миниатюрами значок внизу остаётся крупным
+  if (!(D.peek && e.target.closest('#peek'))) D.mouse = e.clientX;
+  aim(e); if (!window.ipc) { const o = innerHeight - e.clientY < 92 || !!D.menu || D.quick; if (o !== D.over) window.fromNative({ t:'hover', on:o }) }
   const g = D.drag;
   if (g && (g.moved || Math.abs(e.clientX - g.x) > 7)){
     if (g.it.tool){ D.drag = null; return kick() }
@@ -339,9 +487,11 @@ addEventListener('pointermove', e => {
   kick();
 });
 addEventListener('pointerdown', e => {
-  if (e.target.closest('#menu,#quick')) return;
+  if (e.target.closest('#menu,#quick,.box')) return;
   if (D.menu){ menu(null); return }
   if (D.quick){ quick(false); return }
+  if (D.box === 'tray' || D.box === 'cal'){ box(null); return }
+  clearTimeout(peekT); peekT = 0; if (D.peek) box(null);
   const it = under(); if (it && !e.button) D.drag = { it, x: e.clientX };
 });
 addEventListener('pointerup', e => {
@@ -349,8 +499,8 @@ addEventListener('pointerup', e => {
   if (g.moved){ store.set('pins', D.pins); if (D.mouse != null) g.it.off = D.mouse - g.it.x; g.it.el.classList.remove('held') } else if (under() === g.it) press(g.it);
   kick();
 });
-addEventListener('auxclick', e => { const it = under(); if (e.button === 1 && it && !it.tool && D.names[it.key]) native({ t:'dock', do:'launch', id: it.key }) });
-addEventListener('contextmenu', e => { e.preventDefault(); const it = under(); if (it && !it.tool) menu(it) });
+addEventListener('auxclick', e => { if (e.target.closest('.box')) return; const it = under(); if (e.button === 1 && it && !it.tool && D.names[it.key]) native({ t:'dock', do:'launch', id: it.key }) });
+addEventListener('contextmenu', e => { e.preventDefault(); if (e.target.closest('.box')) return; const it = under(); if (it && !it.tool) menu(it) });
 addEventListener('wheel', e => e.preventDefault(), { passive:false });
 addEventListener('storage', e => { if (e.key === 'dock'){ look(); D.early = true; reveal(); clearTimeout(earlyT); earlyT = setTimeout(() => { D.early = false; reveal() }, 1800) } });
 addEventListener('storage', e => { if (e.key === 'pins' && !D.drag){ D.pins = store.get('pins', []); draw() } });
@@ -361,17 +511,19 @@ let leaveT, earlyT;
 window.fromNative = m => {
   if (m.t === 'hover'){
     clearTimeout(leaveT); D.over = m.on; if (m.x != null) D.mouse = m.x;
-    if (!m.on){ if (D.drag?.moved) D.drag.it.el.classList.remove('held'); D.drag = null; if (D.menu || D.quick) leaveT = setTimeout(() => { menu(null); quick(false) }, D.quick ? 700 : 350) }
+    if (!m.on){ if (D.drag?.moved) D.drag.it.el.classList.remove('held'); D.drag = null; clearTimeout(peekT); peekT = 0; if (D.menu || D.quick || D.box) leaveT = setTimeout(() => { menu(null); quick(false); box(null) }, D.peek ? 220 : D.menu ? 350 : 700) } else tick();
     reveal(); kick();
   }
   if (m.t === 'vol' && Q.busy !== 'vol'){ Q.vol = { v: m.v, mute: m.mute }; level('vol') }
   if (m.t === 'bright' && Q.busy !== 'bright'){ Q.bright = { v: m.v }; level('bright') }
   if (m.t === 'quick') state(m);
+  if (m.t === 'tray') tray(m.list);
   if (m.t === 'nets') nets(m);
   if (m.t === 'join') setTimeout(() => { if (D.quick) native({ t:'dock', do:'nets' }) }, 2500);
   if (m.t === 'names'){ D.names = m.map; draw() }
   if (m.t === 'icons'){ Object.assign(D.icons, m.map); draw() }
-  if (m.t === 'run'){ D.run = m.list; D.front = m.front; D.lang = m.lang; draw(); if (!D.ready){ D.ready = true; earlyT = setTimeout(() => { D.early = false; reveal() }, 2600) } reveal() }
+  if (m.t === 'run'){ D.run = m.list; D.front = m.front; D.lang = m.lang; draw();
+    if (D.peek){ const now = wins(D.peek.key).map(w => w.h).join(); if (!now) box(null); else if (now !== [...$('#peek').children].map(s => s._h).join()) box('peek', D.peek) } if (!D.ready){ D.ready = true; earlyT = setTimeout(() => { D.early = false; reveal() }, 2600) } reveal() }
 };
 look(); level('bright'); draw(); native({ t:'dock', do:'ready' });
 </script>

@@ -121,7 +121,7 @@ fn path(pid: u32) -> Option<String> {
 }
 
 /// Название из свойств файла: «Google Chrome», а не «chrome.exe».
-fn describe(path: &str) -> Option<String> {
+pub fn describe(path: &str) -> Option<String> {
     let file = HSTRING::from(path);
     unsafe {
         let size = GetFileVersionInfoSizeW(&file, None);
@@ -140,7 +140,8 @@ fn describe(path: &str) -> Option<String> {
             return None;
         }
         let text = String::from_utf16_lossy(std::slice::from_raw_parts(p as *const u16, n as usize));
-        Some(text.trim_end_matches('\0').trim().to_string()).filter(|t| !t.is_empty())
+        // длина в файле бывает больше самой строки, дальше идут уже другие поля
+        Some(text.split('\0').next().unwrap_or("").trim().to_string()).filter(|t| !t.is_empty())
     }
 }
 
@@ -269,7 +270,7 @@ pub fn watch(p: EventLoopProxy<Msg>, commands: Receiver<Cmd>, window: isize) {
     }
     let say = |v: Value| p.send_event(Msg::ToTasks(v)).is_ok();
     let windir = std::env::var("SystemRoot").unwrap_or("C:\\Windows".into()).to_lowercase() + "\\";
-    let card = sensors::card();
+    let mut gpu = sensors::Gpu::new();
     let drive = unsafe { CreateFileW(w!("\\\\.\\PhysicalDrive0"), 0, FILE_SHARE_READ | FILE_SHARE_WRITE, None, OPEN_EXISTING, FILE_FLAGS_AND_ATTRIBUTES(0), None) }.ok();
     let cores = std::thread::available_parallelism().map_or(1, |n| n.get()) as f64;
     let mut names: HashMap<String, String> = HashMap::new();
@@ -384,7 +385,7 @@ pub fn watch(p: EventLoopProxy<Msg>, commands: Receiver<Cmd>, window: isize) {
             "cpu": 100.0 - (idle as f64 * 1000.0 / passed as f64).round() / 10.0,
             "ram": [mem.ullTotalPhys - mem.ullAvailPhys, mem.ullTotalPhys], "disk": disk,
             "net": [rate(now.net.0, before.net.0), rate(now.net.1, before.net.1)],
-            "gpu": card.as_ref().map(|c| sensors::read(Some(c))),
+            "gpu": gpu.as_mut().map(|g| sensors::read(Some(g))),
             "count": all.len(), "threads": all.iter().map(|p| p.threads as u64).sum::<u64>(), "up": unsafe { GetTickCount64() } / 1000,
         });
         last = all.iter().map(|p| ((p.pid, p.created), (p.time, p.io))).collect();

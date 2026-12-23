@@ -679,7 +679,7 @@ function blink(){
   clearTimeout(blinkT); if (pet.classList.contains('zz') || !S.pet) return;
   blinkT = setTimeout(() => {
     if (petAt.on && !calm.matches){
-      $('#pet .open').animate([{ transform:'none' }, { transform:'scaleY(.08)' }, { transform:'none' }], { duration: 190, iterations: Math.random() < .25 ? 2 : 1 });
+      $('#pet .open').animate([{ transform:'none', easing:'steps(4)' }, { transform:'scaleY(.08)', easing:'steps(4)' }, { transform:'none' }], { duration: 190, easing:'linear', iterations: Math.random() < .25 ? 2 : 1 });
       if (!S.hover && Math.random() < .4) look(Math.random() < .5 ? -1.8 : 1.8, 0, 900);
     }
     blink();
@@ -687,6 +687,8 @@ function blink(){
 }
 let lookT;
 function look(x, y, back){
+  // за курсором взгляд идёт плавно, а сам по себе в несколько шагов: на 240 Гц это в десять раз меньше кадров
+  petEyes.style.transitionTimingFunction = S.hover ? '' : 'steps(5)';
   petEyes.style.transform = x || y ? `translate(${x.toFixed(1)}px,${y.toFixed(1)}px)` : '';
   clearTimeout(lookT); if (back) lookT = setTimeout(() => look(0, 0), back);
 }
@@ -723,7 +725,7 @@ function closePopup(){ clearTimeout(popT); S.popup = null; render() }
 
 let leaveT;
 function hover(on){
-  if (S.hover === on) return; S.hover = on; clearTimeout(leaveT);
+  if (S.hover === on) return; S.hover = on; clearTimeout(leaveT); if (on && S.sys.seen) system();
   if (!on){ document.body.classList.remove('lit'); look(0, 0) }
   // «Пуск» с клавиатурой держится, пока не нажмут Esc или другое окно
   if (!on && S.open) leaveT = setTimeout(() => { if (A.held && document.hasFocus() && window.ipc) return; S.open = false; render() }, 450);
@@ -931,6 +933,14 @@ $('#d-stop').onclick = closePopup;
 $('#d-more').onclick = () => startTimer(1);
 
 /* ---------- система ---------- */
+// В свёрнутом островке видно только главное кольцо, его и двигаем. Число в скрытом виде рядом с размытием
+// стоило бы процессору больше, чем вся остальная программа: догоним, когда подведут курсор.
+let sysShown = 0;
+function calmSystem(){
+  if (S.hover || S.open || !vals.cpu || S.sys.batt !== (vals.batt?.v ?? null)) return system();
+  const id = mainId(), v = S.sys[id];
+  if (id !== 'batt' && v != null && Math.abs(v - sysShown) > 2){ sysShown = v; ring('main', v, gauges[id].color(v)) }
+}
 function system(){
   const { cpu, ram, batt, ac } = S.sys;
   gauge('cpu', cpu); gauge('ram', ram);
@@ -1388,7 +1398,7 @@ window.fromNative = m => {
   if (m.t === 'place'){ S.shift = m.x; S.screen = m.screen; store.set('shift', m.x); store.set('screen', m.screen) }
   shelfEvent(m); startEvent(m);
   if (m.t === 'sys'){
-    const was = S.sys, first = was.seen === undefined; S.sys = { ...m, seen:1 }; system();
+    const was = S.sys, first = was.seen === undefined; S.sys = { ...m, seen:1 }; calmSystem();
     if (!first && m.batt != null){
       if (m.ac !== was.ac) power(m.ac ? 'Заряжается' : 'От батареи');
       else if (!m.ac && m.batt <= 20 && was.batt > 20) power('Низкий заряд');

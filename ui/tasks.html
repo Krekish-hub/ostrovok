@@ -45,7 +45,7 @@ svg{display:block;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:
 /* строки стоят по своим местам и переезжают плавно */
 #list{flex:1;overflow-y:auto;padding:0 16px;position:relative;scrollbar-width:thin;scrollbar-color:#ffffff30 transparent}
 #rows{position:relative}
-.row{position:absolute;left:0;right:0;top:0;height:var(--row);padding:0 10px;border-radius:12px;transition:transform .5s var(--out),opacity .25s,background .15s;will-change:transform}
+.row{position:absolute;left:0;right:0;top:0;height:var(--row);padding:0 10px;border-radius:12px;transition:transform .5s var(--out),opacity .25s,background .15s}
 .row:hover{background:var(--fill)}
 .row.new{opacity:0}
 .row.gone{opacity:0;pointer-events:none}
@@ -59,7 +59,7 @@ svg{display:block;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:
 .row .many:hover{color:var(--ink)}
 .row .many svg{width:12px;height:12px;transition:transform .35s var(--out)}
 .row.open .many svg{transform:rotate(180deg)}
-.row .num{justify-self:end;padding:3px 10px;border-radius:8px;background:color-mix(in srgb,var(--h,transparent) var(--a,0%),transparent);transition:background .4s}
+.row .num{justify-self:end;padding:3px 10px;border-radius:8px;background:color-mix(in srgb,var(--h,transparent) var(--a,0%),transparent)}
 .row .zero{color:#ffffff50}
 .row .end{justify-self:end;height:26px;padding:0 11px;border-radius:13px;background:#ffffff1c;font-size:12px;opacity:0;transition:opacity .15s,background .2s,color .2s}
 .row:hover .end,.row .end.sure,.row .end:focus-visible{opacity:1}
@@ -100,7 +100,7 @@ $('#cards').innerHTML = Object.entries(cards).map(([k, c]) => `<button class="ca
 for (const [k, c] of Object.entries(cards)){ c.data = []; c.el = $(`[data-card=${k}]`); c.el.onclick = () => { T.big = T.big === k ? null : k; $$('.card').forEach(e => e.classList.toggle('on', e.dataset.card === T.big)); $('#big').classList.toggle('on', !!T.big); if (T.big){ facts(); plot($('#big canvas'), cards[T.big], 190, true) } } }
 // новая точка рисуется за правым краем, а холст коротко съезжает на шаг. Непрерывное движение стоило трети ядра
 function plot(cv, c, h, big){
-  const w = cv.parentNode.clientWidth, dpr = devicePixelRatio, step = w / (N - 2), full = w + step;
+  const w = cv.parentNode.clientWidth, dpr = devicePixelRatio, step = w / (N - 2), full = big ? w + step : w;
   cv.width = Math.round(full * dpr); cv.height = h * dpr; cv.style.width = full + 'px';
   const g = cv.getContext('2d'), top = c.scale ? Math.max(131072, ...c.data) * 1.15 : 100, d = c.data; g.scale(dpr, dpr);
   if (big){ g.strokeStyle = '#ffffff0d'; g.lineWidth = 1; for (let i = 1; i < 4; i++){ g.beginPath(); g.moveTo(0, h * i / 4); g.lineTo(full, h * i / 4); g.stroke() } }
@@ -111,7 +111,8 @@ function plot(cv, c, h, big){
   const area = new Path2D(line); area.lineTo(full, h); area.lineTo(X(0), h); area.closePath();
   const f = g.createLinearGradient(0, 0, 0, h); f.addColorStop(0, c.color + '55'); f.addColorStop(1, c.color + '05'); g.fillStyle = f; g.fill(area);
   g.strokeStyle = c.color; g.lineWidth = big ? 2 : 1.6; g.stroke(line);
-  if (!calm.matches){ cv._a?.cancel(); cv._a = cv.animate([{ transform:'none' }, { transform:`translateX(${-step}px)` }], { duration:420, easing:"cubic-bezier(.22,1,.36,1)", fill:"forwards" }) }
+  // маленькие графики сдвигаются на точку-другую, это не видно и без анимации
+  if (big && !calm.matches){ cv._a?.cancel(); cv._a = cv.animate([{ transform:'none' }, { transform:`translateX(${-step}px)` }], { duration:420, easing:"cubic-bezier(.22,1,.36,1)", fill:"forwards" }) }
 }
 function facts(){
   const m = T.m; if (!m || !T.big) return; const g = m.gpu, out = {
@@ -159,15 +160,19 @@ function fill(e, name, c, m, d, list, vital){
 function rank(){
   const by = T.by, text = T.find.toLowerCase();
   const ok = T.rows.filter(r => r.k && (T.kind === 'all' || kindOf(r) === T.kind) && (!text || r.n.toLowerCase().includes(text) || r.p.some(p => p[2].toLowerCase().includes(text) || String(p[0]) === text)));
-  const at = new Map(T.order.map((k, n) => [k, n])), sort = by === 'n' ? (a, b) => a.n.localeCompare(b.n) : (a, b) => b[by] - a[by] || b.m - a.m;
+  const at = new Map(T.order.map((k, n) => [k, n])), sort = by === 'n' ? (a, b) => a.n.localeCompare(b.n) : (a, b) => (b[by + 's'] ?? b[by]) - (a[by + 's'] ?? a[by]) || b.m - a.m;
   // под курсором строки не прыгают: иначе завершили бы не то, что хотели
   ok.sort(T.hold ? (a, b) => (at.get(a.k) ?? 1e9) - (at.get(b.k) ?? 1e9) || sort(a, b) : sort);
   const kinds = ['app', 'back', 'win']; ok.sort((a, b) => kinds.indexOf(kindOf(a)) - kinds.indexOf(kindOf(b)));
   T.order = ok.map(r => r.k); return ok;
 }
 function draw(){
-  const live = new Set(); let y = 0, kind = null; const need = [];
-  const put = (id, e) => { live.add(id); e.classList.remove('gone'); if (e._y !== y){ e._y = y; e.style.transform = `translateY(${y}px)` } };
+  const live = new Set(), l = $('#list'), box = [l.scrollTop - 120, l.scrollTop + l.clientHeight + 120]; let y = 0, kind = null; const need = [];
+  const put = (id, e) => {
+    live.add(id); e.classList.remove('gone'); if (e._y === y) return;
+    // строка, которой не видно ни до, ни после, переезжает сразу
+    const away = v => v == null || v < box[0] || v > box[1]; e.style.transition = away(e._y) && away(y) ? 'none' : ''; e._y = y; e.style.transform = `translateY(${y}px)`;
+  };
   const list = rank();
   for (const r of list){
     const k = kindOf(r);
@@ -176,6 +181,8 @@ function draw(){
       if (!e){ e = document.createElement('div'); e.className = 'title'; $('#rows').append(e); els.set('#' + k, e) }
       e.textContent = `${titles[k]}, ${list.filter(x => kindOf(x) === k).length}`; put('#' + k, e); y += 34;
     }
+    // за пределами окна обновлять нечего: строка дождётся, пока до неё докрутят
+    const far = y < box[0] || y > box[1]; if (far && els.has(r.k) && !(T.open.has(r.k) && r.p.length > 1)){ put(r.k, els.get(r.k)); y += 40; continue }
     const e = els.get(r.k) || make(r.k), open = T.open.has(r.k) && r.p.length > 1;
     fill(e, r.n, r.c, r.m, r.d, r.p, r.v); e.classList.toggle('open', open);
     e._.many.hidden = r.p.length < 2; if (e._cnt !== r.p.length){ e._cnt = r.p.length; e._.many.innerHTML = r.p.length + chevron }
@@ -200,6 +207,7 @@ function ask(e){
 }
 function toast(text){ const t = $('#toast'); t.textContent = text; t.classList.add('on'); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('on'), 3200) }
 
+let rollT; $('#list').onscroll = () => { rollT ||= requestAnimationFrame(() => { rollT = 0; draw() }) };
 $('#list').onpointerenter = () => T.hold = true;
 $('#list').onpointerleave = () => { T.hold = false; draw() };
 $('#tools').onclick = e => { const k = e.target.dataset.kind; if (!k) return; T.kind = k; $$('#tools button').forEach(b => b.classList.toggle('on', b.dataset.kind === k)); $('#list').scrollTop = 0; draw() };
@@ -215,7 +223,12 @@ addEventListener('resize', () => { if (T.m) for (const c of Object.values(cards)
 window.fromNative = m => {
   if (m.t === 'about') T.about = m;
   if (m.t === 'icons'){ Object.assign(T.icons, m.map); draw() }
-  if (m.t === 'list'){ T.m = m; T.rows = m.rows; load(m); draw() }
+  if (m.t === 'list'){
+    // порядок строим по сглаженной нагрузке: от каждого всплеска строки не скачут
+    const old = new Map(T.rows.map(r => [r.k, r]));
+    for (const r of m.rows) for (const f of ['c', 'd']){ const o = old.get(r.k)?.[f + 's'], v = (o ?? r[f]) * .7 + r[f] * .3; r[f + 's'] = v < (f === 'c' ? .05 : 1024) ? 0 : v }
+    T.m = m; T.rows = m.rows; load(m); draw();
+  }
   if (m.t === 'end') toast(m.denied && !m.done ? 'Windows не разрешает: нужны права администратора' : m.denied ? 'Завершено не всё: часть процессов защищена' : 'Завершено');
 };
 native({ t:'tasks', do:'ready' });

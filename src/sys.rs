@@ -1,19 +1,20 @@
 //! Всё, что берём из Windows: курсор, батарея, нагрузка, громкость, уведомления, автозапуск.
-use crate::{shelf, Hit, Msg};
+use crate::{audio, shelf, Hit, Msg};
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::Ordering;
+use std::sync::mpsc::Sender;
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread::sleep;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 use tao::event_loop::EventLoopProxy;
-use windows::core::{w, Interface, Result, HSTRING, PCWSTR};
+use windows::core::{implement, w, Interface, Result, HSTRING, PCWSTR};
 use windows::Foundation::Size;
 use windows::Storage::Streams::{DataReader, IRandomAccessStreamWithContentType};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST};
-use windows::Win32::Media::Audio::Endpoints::{IAudioEndpointVolume, IAudioMeterInformation};
+use windows::Win32::Media::Audio::Endpoints::*;
 use windows::Win32::Media::Audio::*;
 use windows::Win32::System::Com::*;
 use windows::Win32::System::Power::*;
@@ -78,6 +79,7 @@ pub fn watch_cursor(p: Proxy, area: Arc<Mutex<Hit>>) {
     // вкладка стала ниже прошлой: курсор остаётся «внутри», пока не выйдет за прежние границы
     let mut last = Hit::default();
     let mut held: Option<Hit> = None;
+    let mut pace = Pace::default();
     loop {
         let mut c = POINT::default();
         if !shelf::DRAGGING.load(Ordering::Relaxed) && unsafe { GetCursorPos(&mut c) }.is_ok() {
@@ -124,11 +126,50 @@ pub fn watch_cursor(p: Proxy, area: Arc<Mutex<Hit>>) {
                 }
             }
         }
-        sleep(Duration::from_millis(25));
+        pace.rest(c, 25);
+    }
+}
+
+/// Пока мышь лежит, спрашивать её часто незачем.
+#[derive(Default)]
+pub struct Pace {
+    last: POINT,
+    still: u32,
+}
+
+impl Pace {
+    pub fn rest(&mut self, c: POINT, ms: u64) {
+        self.still = if c == self.last { self.still + 1 } else { 0 };
+        self.last = c;
+        sleep(Duration::from_millis(if self.still > 40 { 70 } else { ms }));
     }
 }
 
 // ---------- система ----------
+
+/// Выключатель, которого можно дождаться: пока он выключен, поток спит и не просыпается вхолостую.
+pub struct Flag(Mutex<bool>, Condvar);
+
+impl Flag {
+    pub const fn new() -> Flag {
+        Flag(Mutex::new(false), Condvar::new())
+    }
+    pub fn set(&self, on: bool) {
+        *self.0.lock().unwrap() = on;
+        self.1.notify_all();
+    }
+    pub fn get(&self) -> bool {
+        *self.0.lock().unwrap()
+    }
+    /// Дождаться включения. Ответ «нет»: время вышло.
+    pub fn wait(&self, most: Option<Duration>) -> bool {
+        let on = self.0.lock().unwrap();
+        match most {
+            Some(t) => *self.1.wait_timeout_while(on, t, |on| !*on).unwrap().0,
+            None => *self.1.wait_while(on, |on| !*on).unwrap(),
+        }
+    }
+}
 
 fn cpu_times() -> (u64, u64) {
     let (mut idle, mut kernel, mut user) = Default::default();
@@ -268,18 +309,30 @@ pub fn set_mute(on: bool) {
     }
 }
 
+/// Windows сама сообщает, что громкость сменилась: отвечаем сразу и ничего не опрашиваем.
+#[implement(IAudioEndpointVolumeCallback)]
+struct Volume(Sender<audio::Change>);
+
+#[allow(non_snake_case)]
+impl IAudioEndpointVolumeCallback_Impl for Volume_Impl {
+    fn OnNotify(&self, _: *mut AUDIO_VOLUME_NOTIFICATION_DATA) -> Result<()> {
+        let _ = self.0.send(audio::Change::Volume);
+        Ok(())
+    }
+}
+
 pub fn watch_volume(p: Proxy) {
     let mut last = None;
-    let mut device: Option<IAudioEndpointVolume> = endpoint().ok();
-    let mut checked = Instant::now();
+    let (tx, changes) = std::sync::mpsc::channel();
+    let heard: IAudioEndpointVolumeCallback = Volume(tx.clone()).into();
+    let listen = || {
+        let d: Option<IAudioEndpointVolume> = endpoint().ok();
+        d.filter(|d| unsafe { d.RegisterControlChangeNotify(&heard) }.is_ok())
+    };
+    let mut device = listen();
+    let _devices = audio::listen(tx.clone());
     let mut quiet = true;
     loop {
-        // раз в 2 секунды заново спрашиваем устройство: могли подключить наушники
-        if checked.elapsed() > Duration::from_secs(2) {
-            device = endpoint().ok();
-            checked = Instant::now();
-            quiet = true;
-        }
         if let Some(now) = device.as_ref().and_then(|e| read_volume(e).ok()) {
             if last != Some(now) {
                 ui(&p, json!({"t": "vol", "v": now.0, "mute": now.1, "quiet": last.is_none() || quiet}));
@@ -287,12 +340,21 @@ pub fn watch_volume(p: Proxy) {
             }
             quiet = false;
         }
-        sleep(Duration::from_millis(80));
+        // раз в 10 секунд сверяемся на случай, если сообщение потерялось
+        let first = changes.recv_timeout(Duration::from_secs(10)).ok();
+        let moved = first.into_iter().chain(changes.try_iter()).any(|c| matches!(c, audio::Change::Device));
+        if moved || device.is_none() {
+            if let Some(d) = &device {
+                let _ = unsafe { d.UnregisterControlChangeNotify(&heard) };
+            }
+            device = listen();
+            quiet = true;
+        }
     }
 }
 
 /// Нужен ли сейчас уровень звука: полоски музыки видны на экране.
-pub static METER: AtomicBool = AtomicBool::new(false);
+pub static METER: Flag = Flag::new();
 
 /// Уровень звука для полосок музыки, 30 раз в секунду и только пока их видно.
 pub fn watch_meter(p: Proxy) {
@@ -300,10 +362,9 @@ pub fn watch_meter(p: Proxy) {
     let mut checked = Instant::now();
     let mut last = -1;
     loop {
-        if !METER.load(Ordering::Relaxed) {
+        if !METER.get() {
             device = None;
-            sleep(Duration::from_millis(200));
-            continue;
+            METER.wait(None);
         }
         if device.is_none() || checked.elapsed() > Duration::from_secs(2) {
             device = endpoint().ok();
@@ -373,10 +434,20 @@ fn describe(n: &UserNotification) -> Result<Value> {
     }))
 }
 
+/// Отметка журнала, куда Windows пишет уведомления. Сами записи не читаем: нужно лишь знать, что он изменился.
+fn journal() -> Option<(u64, SystemTime)> {
+    let dir = std::env::var_os("LOCALAPPDATA")?;
+    let f = std::fs::File::open(std::path::Path::new(&dir).join("Microsoft\\Windows\\Notifications\\wpndatabase.db-wal")).ok()?;
+    let m = f.metadata().ok()?;
+    Some((m.len(), m.modified().ok()?))
+}
+
 pub fn watch_notifications(p: Proxy) {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
     }
+    let mut mark = None;
+    let mut asked = Instant::now();
     let mut seen: Option<HashSet<u32>> = None; // None: первый проход, старые уведомления не показываем
     let mut allowed = None;
     loop {
@@ -408,7 +479,17 @@ pub fn watch_notifications(p: Proxy) {
             }
         }
         seen = Some(ids);
-        sleep(Duration::from_millis(700));
+        // список уведомлений Windows собирает долго, поэтому спрашиваем его, когда в журнале что-то появилось
+        loop {
+            sleep(Duration::from_millis(500));
+            let now = journal();
+            let late = if now.is_some() { 15_000 } else { 700 };
+            if now != mark || asked.elapsed() > Duration::from_millis(late) {
+                mark = now;
+                asked = Instant::now();
+                break;
+            }
+        }
     }
 }
 

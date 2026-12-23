@@ -1,7 +1,7 @@
 //! Панель задач, спрятанная целиком. Уезжает и выезжает её сама Windows (режим автоскрытия),
 //! а мы убираем окно, когда оно уже за краем: иначе внизу остаётся полоска.
 //! Прежний режим лежит в файле, пока панель спрятана: по нему вернём всё и после сбоя.
-use crate::{start, sys, Msg};
+use crate::{start, sys, tray, Msg};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
@@ -30,8 +30,18 @@ fn note() -> PathBuf {
     sys::data_dir().join("taskbar")
 }
 
-fn main_bar() -> Option<HWND> {
-    unsafe { FindWindowW(w!("Shell_TrayWnd"), None).ok() }
+/// Панель Проводника. Окно такого же класса есть и у нас (`tray.rs`), его пропускаем.
+pub fn main_bar() -> Option<HWND> {
+    let mut last = None;
+    while let Ok(h) = unsafe { FindWindowExW(None, last, w!("Shell_TrayWnd"), None) } {
+        let mut pid = 0;
+        unsafe { GetWindowThreadProcessId(h, Some(&mut pid)) };
+        if pid != std::process::id() {
+            return Some(h);
+        }
+        last = Some(h);
+    }
+    None
 }
 
 /// Панели на всех мониторах.
@@ -51,6 +61,17 @@ fn mode() -> u32 {
 }
 
 fn set_mode(state: u32) {
+    // пока Проводник занят или меняются окна панели, просьба может потеряться: убеждаемся, что она дошла
+    for _ in 0..20 {
+        ask_mode(state);
+        if mode() & ABS_AUTOHIDE == state & ABS_AUTOHIDE {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+fn ask_mode(state: u32) {
     let mut d = APPBARDATA { cbSize: size_of::<APPBARDATA>() as u32, hWnd: main_bar().unwrap_or_default(), lParam: LPARAM(state as isize), ..Default::default() };
     unsafe { SHAppBarMessage(ABM_SETSTATE, &mut d) };
 }
@@ -70,8 +91,19 @@ pub fn restore() {
     let mut hiding = HIDING.lock().unwrap_or_else(|e| e.into_inner());
     *hiding = false;
     if let Ok(was) = std::fs::read_to_string(note()) {
+        tray::stop(); // просьбы к панели идут через первое окно её класса, а это могло быть наше
         show(true);
         set_mode(was.trim().parse().unwrap_or(0));
+        // прошлая просьба спрятать панель могла ещё не выполниться и сработать уже после нашей
+        let mut seen = 0;
+        for _ in 0..20 {
+            std::thread::sleep(Duration::from_millis(50));
+            seen = if bars().iter().all(|&h| unsafe { IsWindowVisible(h) }.as_bool()) { seen + 1 } else { 0 };
+            if seen == 3 {
+                break;
+            }
+            show(true);
+        }
         let _ = std::fs::remove_file(note());
     }
 }
@@ -128,9 +160,12 @@ pub fn watch(_: EventLoopProxy<Msg>, commands: Receiver<Cmd>) {
     let mut peek: Option<Instant> = None; // до какого времени показываем
     let mut slide = Instant::now(); // даём анимации доиграть
     let mut edge = 0;
+    let mut calm = false; // панель спрятана, и за краем экрана следить не нужно
     loop {
         // выключено: просто ждём и ничего не тратим
-        let cmd = if on { commands.recv_timeout(Duration::from_millis(80)) } else { commands.recv().map_err(|_| RecvTimeoutError::Disconnected) };
+        let pace = Duration::from_millis(if calm { 400 } else { 80 });
+        let cmd = if on { commands.recv_timeout(pace) } else { commands.recv().map_err(|_| RecvTimeoutError::Disconnected) };
+        calm = false;
         match cmd {
             Ok(Cmd::Hide(true)) => {
                 on = hide();
@@ -192,6 +227,7 @@ pub fn watch(_: EventLoopProxy<Msg>, commands: Receiver<Cmd>) {
             continue;
         }
         let gone = bars.iter().all(|&h| on_screen(h).is_none());
+        calm = !EDGE.load(Ordering::Relaxed) && bars.iter().all(|&h| !unsafe { IsWindowVisible(h) }.as_bool());
         if !over && !flyout() && (gone || slide.elapsed() > Duration::from_millis(1500)) {
             show(false);
         }

@@ -2,9 +2,10 @@
 use crate::Msg;
 use serde_json::{json, Value};
 use std::collections::HashSet;
+use std::sync::mpsc::Sender;
 use std::time::Duration;
 use tao::event_loop::EventLoopProxy;
-use windows::core::{w, Result, BSTR, GUID, HRESULT, PCWSTR, PWSTR};
+use windows::core::{implement, w, Result, BSTR, GUID, HRESULT, PCWSTR, PWSTR};
 use windows::Win32::Devices::DeviceAndDriverInstallation::*;
 use windows::Win32::Devices::FunctionDiscovery::{PKEY_DeviceInterface_FriendlyName, PKEY_Device_ContainerId, PKEY_Device_FriendlyName};
 use windows::Win32::Devices::Properties::{DEVPKEY_Device_ContainerId, DEVPROPTYPE};
@@ -135,9 +136,54 @@ pub fn mouse_battery() -> Option<u8> {
     })
 }
 
+pub enum Change {
+    /// Устройство подключили, отключили или выбрали другое.
+    Device,
+    Volume,
+}
+
+#[implement(IMMNotificationClient)]
+struct Devices(Sender<Change>);
+
+impl Devices_Impl {
+    fn tell(&self) -> Result<()> {
+        let _ = self.0.send(Change::Device);
+        Ok(())
+    }
+}
+
+#[allow(non_snake_case)]
+impl IMMNotificationClient_Impl for Devices_Impl {
+    fn OnDeviceStateChanged(&self, _: &PCWSTR, _: DEVICE_STATE) -> Result<()> {
+        self.tell()
+    }
+    fn OnDeviceAdded(&self, _: &PCWSTR) -> Result<()> {
+        self.tell()
+    }
+    fn OnDeviceRemoved(&self, _: &PCWSTR) -> Result<()> {
+        self.tell()
+    }
+    fn OnDefaultDeviceChanged(&self, _: EDataFlow, _: ERole, _: &PCWSTR) -> Result<()> {
+        self.tell()
+    }
+    fn OnPropertyValueChanged(&self, _: &PCWSTR, _: &PROPERTYKEY) -> Result<()> {
+        Ok(())
+    }
+}
+
+/// Сообщать о смене устройств, пока жив ответ.
+pub fn listen(to: Sender<Change>) -> Option<(IMMDeviceEnumerator, IMMNotificationClient)> {
+    let all = enumerator().ok()?;
+    let client: IMMNotificationClient = Devices(to).into();
+    unsafe { all.RegisterEndpointNotificationCallback(&client) }.ok()?;
+    Some((all, client))
+}
+
 pub fn watch(p: EventLoopProxy<Msg>) {
     let ui = |v: Value| p.send_event(Msg::ToUi(v)).is_ok();
     let Ok(all) = enumerator() else { return };
+    let (tx, changes) = std::sync::mpsc::channel();
+    let _devices = listen(tx.clone());
     let mut last: Option<String> = None;
     let mut known: Option<HashSet<String>> = None;
     let mut ask = None; // у кого ещё спросить заряд и сколько раз
@@ -166,7 +212,12 @@ pub fn watch(p: EventLoopProxy<Msg>) {
             }
         }
         known = Some(now);
-        std::thread::sleep(Duration::from_millis(800));
+        // заряд ждём недолго, остальное Windows сообщит сама; раз в 30 секунд сверяемся на всякий случай
+        if changes.recv_timeout(Duration::from_millis(if ask.is_some() { 800 } else { 30_000 })).is_ok() {
+            // подключение и переход звука приходят порознь: даём им собраться, иначе не понять, что устройство новое
+            std::thread::sleep(Duration::from_millis(400));
+            changes.try_iter().for_each(drop);
+        }
     }
 }
 
