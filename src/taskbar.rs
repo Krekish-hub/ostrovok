@@ -3,6 +3,7 @@
 //! Прежний режим лежит в файле, пока панель спрятана: по нему вернём всё и после сбоя.
 use crate::{start, sys, Msg};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -22,6 +23,8 @@ pub enum Cmd {
 
 /// Панель сейчас прячем мы. Замок не даёт спрятать её снова, пока программа закрывается.
 static HIDING: Mutex<bool> = Mutex::new(false);
+/// Показывать панель, если задержать курсор у нижнего края. Со своей нижней панелью это только мешает.
+pub static EDGE: AtomicBool = AtomicBool::new(true);
 
 fn note() -> PathBuf {
     sys::data_dir().join("taskbar")
@@ -182,7 +185,7 @@ pub fn watch(_: EventLoopProxy<Msg>, commands: Receiver<Cmd>) {
         // курсор задержался у самого нижнего края
         let pressed = unsafe { GetAsyncKeyState(VK_LBUTTON.0 as i32) } < 0;
         edge = if c.y >= monitor(c).bottom - 1 && !pressed { edge + 1 } else { 0 };
-        if edge >= 4 && !sys::fullscreen() {
+        if edge >= 4 && EDGE.load(Ordering::Relaxed) && !sys::fullscreen() {
             edge = 0;
             peek = Some(Instant::now() + Duration::from_millis(1500));
             show(true);

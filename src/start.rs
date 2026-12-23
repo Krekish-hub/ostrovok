@@ -17,6 +17,7 @@ use windows::Win32::System::Com::StructuredStorage::PropVariantToStringAlloc;
 use windows::Win32::System::Com::*;
 use windows::Win32::System::Power::SetSuspendState;
 use windows::Win32::System::Shutdown::LockWorkStation;
+use windows::Win32::Storage::Packaging::Appx::GetApplicationUserModelId;
 use windows::Win32::System::Threading::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::Foundation::PROPERTYKEY;
@@ -45,17 +46,17 @@ fn take(name: Result<PWSTR>) -> Option<String> {
 }
 
 /// Значок как картинка BMP с прозрачностью: её понимает интерфейс, а отдельный кодировщик не нужен.
-fn icon(item: &IShellItem) -> Option<String> {
+pub fn icon(item: &IShellItem, side: i32) -> Option<String> {
     unsafe {
-        let bmp = item.cast::<IShellItemImageFactory>().ok()?.GetImage(SIZE { cx: SIDE, cy: SIDE }, SIIGBF_ICONONLY).ok()?;
+        let bmp = item.cast::<IShellItemImageFactory>().ok()?.GetImage(SIZE { cx: side, cy: side }, SIIGBF_ICONONLY).ok()?;
         let mut info = BITMAPINFO::default();
-        info.bmiHeader = BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: SIDE, biHeight: -SIDE, biPlanes: 1, biBitCount: 32, ..Default::default() };
-        let mut px = vec![0u8; (SIDE * SIDE * 4) as usize];
+        info.bmiHeader = BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: side, biHeight: -side, biPlanes: 1, biBitCount: 32, ..Default::default() };
+        let mut px = vec![0u8; (side * side * 4) as usize];
         let dc = GetDC(None);
-        let lines = GetDIBits(dc, bmp, 0, SIDE as u32, Some(px.as_mut_ptr() as _), &mut info, DIB_RGB_COLORS);
+        let lines = GetDIBits(dc, bmp, 0, side as u32, Some(px.as_mut_ptr() as _), &mut info, DIB_RGB_COLORS);
         ReleaseDC(None, dc);
         let _ = DeleteObject(bmp.into());
-        if lines != SIDE {
+        if lines != side {
             return None;
         }
         let blank = px.chunks_exact(4).all(|p| p[3] == 0); // старые значки без прозрачности
@@ -70,7 +71,7 @@ fn icon(item: &IShellItem) -> Option<String> {
         // заголовок V4: только в нём есть маска прозрачности
         let mut file = Vec::with_capacity(122 + px.len());
         let mut put = |n: u32| file.extend(n.to_le_bytes());
-        [108, SIDE as u32, (-SIDE) as u32, 1 | 32 << 16, 3, px.len() as u32, 0, 0, 0, 0, 0xFF0000, 0xFF00, 0xFF, 0xFF000000, 0x73524742].into_iter().for_each(&mut put);
+        [108, side as u32, (-side) as u32, 1 | 32 << 16, 3, px.len() as u32, 0, 0, 0, 0, 0xFF0000, 0xFF00, 0xFF, 0xFF000000, 0x73524742].into_iter().for_each(&mut put);
         (0..12).for_each(|_| put(0));
         let mut all = b"BM".to_vec();
         [122 + px.len() as u32, 0, 122].into_iter().for_each(|n| all.extend(n.to_le_bytes()));
@@ -82,7 +83,7 @@ fn icon(item: &IShellItem) -> Option<String> {
 }
 
 /// Тот же список, что в «Пуске» Windows: (идентификатор, название, сам элемент).
-fn apps() -> Result<Vec<(String, String, IShellItem)>> {
+pub fn apps() -> Result<Vec<(String, String, IShellItem)>> {
     unsafe {
         let folder: IShellItem = SHGetKnownFolderItem(&FOLDERID_AppsFolder, KF_FLAG_DEFAULT, None)?;
         let all: IEnumShellItems = folder.BindToHandler(None, &BHID_EnumItems)?;
@@ -101,11 +102,25 @@ fn apps() -> Result<Vec<(String, String, IShellItem)>> {
 }
 
 /// Идентификатор приложения, который задан самому окну (все приложения из магазина и многие обычные).
-fn window_app(h: HWND) -> Option<String> {
+pub fn window_app(h: HWND) -> Option<String> {
     const KEY: PROPERTYKEY = PROPERTYKEY { fmtid: GUID::from_u128(0x9F4C2855_9F79_4B39_A8D0_E1D42DE1D5F3), pid: 5 };
     unsafe {
         let store: IPropertyStore = SHGetPropertyStoreForWindow(h).ok()?;
         take(PropVariantToStringAlloc(&store.GetValue(&KEY).ok()?)).filter(|s| !s.is_empty())
+    }
+}
+
+/// То же для программ из пакетов (Claude, Терминал): имя хранит сам процесс.
+pub fn package_app(h: HWND) -> Option<String> {
+    unsafe {
+        let mut pid = 0;
+        GetWindowThreadProcessId(h, Some(&mut pid));
+        let p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let mut name = [0u16; 256];
+        let mut n = name.len() as u32;
+        let ok = GetApplicationUserModelId(p, &mut n, Some(PWSTR(name.as_mut_ptr()))).is_ok();
+        let _ = CloseHandle(p);
+        (ok && n > 1).then(|| String::from_utf16_lossy(&name[..n as usize - 1]))
     }
 }
 
@@ -128,7 +143,7 @@ unsafe extern "system" fn each(h: HWND, out: LPARAM) -> BOOL {
 }
 
 /// Окна, которые есть и на панели задач, от последнего к давним.
-fn windows() -> Vec<(HWND, String)> {
+pub fn windows() -> Vec<(HWND, String)> {
     unsafe {
         let mut all: Vec<HWND> = Vec::new();
         let _ = EnumWindows(Some(each), LPARAM(&mut all as *mut _ as isize));
@@ -153,10 +168,10 @@ fn windows() -> Vec<(HWND, String)> {
 
 /// Вернуть клавиатуру последнему обычному окну.
 pub fn front() {
-    if let Some((h, _)) = windows().into_iter().find(|(h, _)| !unsafe { IsIconic(*h) }.as_bool()) {
-        unsafe {
-            let _ = SetForegroundWindow(h);
-        }
+    unsafe {
+        // все окна свёрнуты: отдаём рабочему столу
+        let h = windows().into_iter().map(|(h, _)| h).find(|h| !IsIconic(*h).as_bool()).unwrap_or_else(|| GetShellWindow());
+        let _ = SetForegroundWindow(h);
     }
 }
 
@@ -234,7 +249,7 @@ pub fn watch(p: EventLoopProxy<Msg>, commands: Receiver<Cmd>) {
                 let list: Vec<_> = windows().into_iter().take(10).map(|(h, title)| {
                     let app = window_app(h).map(|a| format!("shell:AppsFolder\\{a}"));
                     let url = [app, window_exe(h)].into_iter().flatten().find_map(|key| {
-                        icons.entry(key.clone()).or_insert_with(|| unsafe { SHCreateItemFromParsingName::<_, _, IShellItem>(&HSTRING::from(&key), None).ok().and_then(|i| icon(&i)) }).clone()
+                        icons.entry(key.clone()).or_insert_with(|| unsafe { SHCreateItemFromParsingName::<_, _, IShellItem>(&HSTRING::from(&key), None).ok().and_then(|i| icon(&i, SIDE)) }).clone()
                     });
                     json!({"h": h.0 as i64, "title": title, "url": url})
                 }).collect();
@@ -249,7 +264,7 @@ pub fn watch(p: EventLoopProxy<Msg>, commands: Receiver<Cmd>) {
                 let fresh: Vec<_> = all.iter().filter(|(id, ..)| !known.iter().any(|(k, _)| k == id)).collect();
                 say(json!({"t": "apps", "list": names.iter().map(|(id, name)| json!({"id": id, "name": name})).collect::<Vec<_>>()}));
                 for part in fresh.chunks(8) {
-                    let list: Vec<_> = part.iter().filter_map(|(id, _, item)| Some(json!({"id": id, "url": icon(item)?}))).collect();
+                    let list: Vec<_> = part.iter().filter_map(|(id, _, item)| Some(json!({"id": id, "url": icon(item, SIDE)?}))).collect();
                     if !say(json!({"t": "icons", "list": list})) {
                         return;
                     }
@@ -335,7 +350,7 @@ pub fn probe() -> String {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
     }
     let all = apps().unwrap_or_default();
-    let pictures = all.iter().filter(|(_, _, i)| icon(i).is_some()).count();
+    let pictures = all.iter().filter(|(_, _, i)| icon(i, SIDE).is_some()).count();
     format!("{} apps, {pictures} icons, {} windows", all.len(), windows().len())
 }
 

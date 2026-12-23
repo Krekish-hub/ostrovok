@@ -1,0 +1,235 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Панель островка</title>
+<style>
+:root{--ink:#f5f5f7;--dim:#98989f;--fill:#ffffff1c;--blue:#6ea8ff;--warn:#ff5d55;--out:cubic-bezier(.22,1,.36,1)}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%;background:transparent;overflow:hidden;user-select:none;cursor:default}
+body{font:500 13px/1.3 "Segoe UI Variable Text","Segoe UI",sans-serif;color:var(--ink);-webkit-font-smoothing:antialiased}
+button{font:inherit;color:inherit;background:none;border:0;outline:0}
+svg{display:block;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+#dock{position:absolute;inset:0;transform:translateY(100px);transition:transform .6s var(--out)}
+#dock.up{transform:none}
+#bar{position:absolute;left:0;bottom:8px;height:62px;border-radius:22px;background:linear-gradient(#17171bf2,#060608f2);
+  box-shadow:0 0 0 .5px #000a,0 10px 30px -8px #000b,inset 0 0 0 1px #ffffff1a,inset 0 1px 0 #ffffff1f;will-change:transform,width}
+.it{position:absolute;left:0;bottom:8px;width:44px;height:62px;transform-origin:50% 100%}
+.pic{position:absolute;left:0;bottom:11px;width:44px;height:44px;transform-origin:50% 100%;display:grid;place-items:center;will-change:transform}
+.pic img{width:44px;height:44px;-webkit-user-drag:none;transition:filter .15s}
+.it:active .pic img,.it:active .tool{filter:brightness(.7)}
+.stub,.tool{width:40px;height:40px;border-radius:12px;background:var(--fill);display:grid;place-items:center;font-size:17px;font-weight:600}
+.tool{color:var(--ink);transition:background .2s,filter .15s}
+.it:hover .tool{background:#ffffff2e}
+.it.lang .tool{font-size:14px}
+.dot{position:absolute;left:50%;bottom:4px;width:4px;height:4px;margin-left:-2px;border-radius:2px;background:#ffffffa0;transform:scale(0);transition:transform .35s var(--out),width .35s var(--out),margin .35s var(--out),background .25s}
+.run .dot{transform:none}
+.front .dot{width:14px;margin-left:-7px;background:var(--blue)}
+.sep::before{content:"";position:absolute;left:21.500px;bottom:15px;width:1px;height:32px;background:#ffffff26}
+#tip{position:absolute;left:0;bottom:0;padding:5px 11px;border-radius:11px;background:#0b0b0ef5;box-shadow:0 4px 16px -4px #000a,inset 0 0 0 1px #ffffff1a;white-space:nowrap;max-width:300px;overflow:hidden;text-overflow:ellipsis;font-size:12.500px;opacity:0;pointer-events:none;transition:opacity .14s}
+#tip.on{opacity:1}
+#menu{position:absolute;left:0;bottom:84px;width:230px;padding:6px;border-radius:16px;background:#0f0f12fa;box-shadow:0 12px 34px -8px #000c,inset 0 0 0 1px #ffffff1c;opacity:0;visibility:hidden;transform:translateY(8px) scale(.94);transform-origin:50% 100%;transition:opacity .14s,transform .3s var(--out),visibility 0s .2s}
+#menu.on{opacity:1;visibility:visible;transform:none;transition:opacity .14s,transform .35s var(--out)}
+#menu button{display:block;width:100%;height:30px;padding:0 10px;border-radius:10px;text-align:left;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#menu button:hover{background:var(--fill)}
+#menu button.bad:hover{background:var(--warn)}
+#menu hr{border:0;height:1px;background:#ffffff1a;margin:5px 8px}
+</style>
+</head>
+<body>
+<div id="dock"><div id="bar"></div><div id="items"></div><div id="tip"></div><div id="menu"></div></div>
+<script>
+const $ = s => document.querySelector(s);
+const native = m => window.ipc && window.ipc.postMessage(JSON.stringify(m));
+const store = { get(k, d){ try{ return JSON.parse(localStorage[k]) ?? d }catch{ return d } }, set(k, v){ try{ localStorage[k] = JSON.stringify(v) }catch{} } };
+const calm = matchMedia('(prefers-reduced-motion:reduce)');
+const D = { names:{}, icons:{}, asked:new Set(), run:[], front:0, lang:'', pins: store.get('pins', []), mouse:null, over:false, menu:null, drag:null };
+const ICON = 44, SLOT = 54, GROW = .62, REACH = 135;
+
+/* ---------- из чего состоит панель ---------- */
+const svg = p => `<svg width="22" height="22" viewBox="0 0 24 24">${p}</svg>`;
+const tools = {
+  start:{ name:'Пуск', html: svg('<rect x="4" y="4" width="6.500" height="6.500" rx="2"/><rect x="13.500" y="4" width="6.500" height="6.500" rx="2"/><rect x="4" y="13.500" width="6.500" height="6.500" rx="2"/><rect x="13.500" y="13.500" width="6.500" height="6.500" rx="2"/>') },
+  lang:{ name:'Сменить раскладку', html:'' },
+  quick:{ name:'Сеть, звук и Bluetooth', html: svg('<path d="M3.500 9.500a12.500 12.500 0 0 1 17 0M6.500 13a8 8 0 0 1 11 0M9.500 16.300a3.700 3.700 0 0 1 5 0"/><circle cx="12" cy="19" r=".6"/>') },
+  tray:{ name:'Значки у часов', html: svg('<path d="M12 4v8M8.500 7.500 12 4l3.500 3.500"/><rect x="3.500" y="15.500" width="17" height="5" rx="2"/>') },
+};
+const items = new Map();                                 // ключ -> элемент со своим размером и местом
+let order = [];
+const wins = key => D.run.filter(w => w.key === key);
+function wanted(){
+  const pins = D.pins.filter(id => D.names[id]), run = [...new Set(D.run.map(w => w.key))].filter(k => !pins.includes(k));
+  // новые программы встают в конец и потом места не меняют
+  run.sort((a, b) => (items.get(a)?.born ?? Infinity) - (items.get(b)?.born ?? Infinity));
+  return ['#start', '|1', ...pins, ...(run.length ? ['|2', ...run] : []), '|3', '#lang', '#quick', '#tray'];
+}
+let born = 0;
+function make(key){
+  const el = document.createElement('div'), it = { key, el, s:1, a: items.size ? 0 : 1, x:0, off:0, hop:0, born: born++, sep: key[0] === '|' };
+  el.className = 'it' + (it.sep ? ' sep' : ''); el._it = it;
+  if (!it.sep){
+    el.innerHTML = '<div class="pic"></div><i class="dot"></i>'; it.pic = el.firstChild;
+    const tool = tools[key.slice(1)];
+    if (key[0] === '#' && tool){ it.name = tool.name; it.tool = key.slice(1); it.pic.innerHTML = `<div class="tool">${tool.html}</div>`; el.classList.add(it.tool) }
+  }
+  $('#items').append(el); items.set(key, it); return it;
+}
+function draw(){
+  const list = wanted(), before = new Map([...items].map(([k, it]) => [k, it.x]));
+  const swapped = D.drag && list.join() !== order.join();
+  order = list;
+  for (const [k, it] of items) it.gone = !list.includes(k);
+  for (const k of list){
+    const it = items.get(k) || make(k); if (it.sep) continue;
+    if (it.tool === 'lang') it.pic.firstChild.textContent = D.lang || '··';
+    if (it.tool) continue;
+    const w = wins(k); it.name = D.names[k] || w[0]?.name || '';
+    it.el.classList.toggle('run', !!w.length); it.el.classList.toggle('front', w.some(x => x.h === D.front));
+    if (w.length && it.wait) it.wait = false;
+    const url = D.icons[k];
+    if (url && it.url !== url){ it.url = url; const i = new Image(); i.src = url; i.draggable = false; it.pic.replaceChildren(i) }
+    else if (!url && !it.pic.firstChild){ const s = document.createElement('div'); s.className = 'stub'; s.textContent = it.name[0] || '?'; it.pic.append(s) }
+  }
+  const need = list.filter(k => !'#|'.includes(k[0]) && !D.icons[k] && !D.asked.has(k));
+  if (need.length){ need.forEach(k => D.asked.add(k)); native({ t:'dock', do:'icons', ids: need }) }
+  if (swapped){ layout(); for (const [k, it] of items) if (before.has(k)) it.off += before.get(k) - it.x }
+  kick();
+}
+
+/* ---------- увеличение под курсором ---------- */
+let raf = 0, last = 0, wake = 0, rect = '';
+const line = () => [...items.values()].filter(it => !it.gone || it.a > .01).sort((a, b) => place(a) - place(b));
+const place = it => { const n = order.indexOf(it.key); return n < 0 ? (it.at ?? 99) + .5 : (it.at = n) };
+function layout(){
+  const all = line(), mid = innerWidth / 2;
+  // места без увеличения: от них считаем и размер, и то, какая точка панели под курсором
+  let total = 0; for (const it of all){ it.w0 = (it.sep ? 15 : SLOT) * it.a; it.r0 = total; total += it.w0 }
+  const left0 = mid - total / 2, m = D.mouse == null ? null : Math.max(0, Math.min(total, D.mouse - left0));
+  let x = 0, map = 0;
+  for (const it of all){
+    const d = m == null ? 9e9 : Math.abs(m - it.r0 - it.w0 / 2);
+    it.goal = it.sep || d > REACH ? 1 : 1 + GROW * wake * Math.cos(d / REACH * Math.PI / 2) ** 2;
+    const w = it.w0 * it.s;
+    if (m != null && m >= it.r0 && m <= it.r0 + it.w0 + .01) map = x + (it.w0 ? (m - it.r0) / it.w0 : 0) * w;
+    it.x = x + w / 2; x += w;
+  }
+  // точка под курсором остаётся на месте, панель растёт в обе стороны от неё
+  const left = m == null ? mid - x / 2 : (mid - x / 2) * (1 - wake) + (left0 + m - map) * wake;
+  for (const it of all) it.x += left;
+  return { left, width: x };
+}
+function frame(now){
+  const dt = Math.min(.05, (now - last) / 1000); last = now; let busy = false;
+  const near = (v, to, speed) => { const n = to + (v - to) * Math.exp(-dt * speed); if (Math.abs(n - to) < .001) return to; busy = true; return n };
+  wake = near(wake, D.over && !D.menu ? 1 : 0, 14); if (!wake && !D.over) D.mouse = null;
+  for (const [k, it] of items){
+    it.a = near(it.a, it.gone ? 0 : 1, 11); it.off = near(it.off, 0, 14);
+    if (it.gone && it.a < .01){ it.el.remove(); items.delete(k) }
+  }
+  const b = layout();
+  for (const it of items.values()) it.s = near(it.s, it.goal ?? 1, 26);
+  $('#bar').style.transform = `translateX(${b.left - 9}px)`; $('#bar').style.width = b.width + 18 + 'px';
+  for (const it of items.values()){
+    let y = 0;
+    if (it.hop){                                         // прыжки, пока программа открывается
+      const t = (now - it.hop) / 620; y = Math.sin((t % 1) * Math.PI) * 26;
+      if (t >= 1 && !it.wait || t > 9){ it.hop = 0; y = 0 } else if (Math.floor(t) !== it.n){ it.n = Math.floor(t); if (!it.wait && t >= 1){ it.hop = 0; y = 0 } }
+      busy = true;
+    }
+    it.el.style.transform = `translateX(${it.x + it.off - ICON / 2}px)`; it.el.style.opacity = it.a;
+    if (it.pic) it.pic.style.transform = `translateY(${-y}px) scale(${it.s * (.4 + .6 * it.a)})`;
+  }
+  tip(); area(b);
+  raf = busy ? requestAnimationFrame(frame) : 0;
+}
+function kick(){ if (!raf){ last = performance.now(); raf = requestAnimationFrame(frame) } }
+// где панель ловит мышь; остальное окно прозрачно и для нажатий
+function area(b){
+  const m = D.menu && $('#menu').getBoundingClientRect();
+  const l = Math.round(m ? Math.min(b.left - 9, m.left) : b.left - 9), r = Math.round(m ? Math.max(b.left + b.width + 9, m.right) : b.left + b.width + 9);
+  const v = [l, m ? Math.round(innerHeight - 84 - $('#menu').offsetHeight) : innerHeight - (wake > .3 ? 92 : 70), r - l];
+  if (v.join() !== rect){ rect = v.join(); native({ t:'dock', do:'rect', x: v[0], y: v[1], w: v[2] }) }
+}
+function under(){
+  if (D.mouse == null || !D.over) return null;
+  return [...items.values()].find(it => !it.gone && !it.sep && Math.abs(D.mouse - it.x) <= SLOT * it.s / 2) || null;
+}
+function tip(){
+  const it = D.menu || D.drag?.moved ? null : under(), el = $('#tip'); el.classList.toggle('on', !!it);
+  if (!it) return;
+  if (el.textContent !== it.name){ el.textContent = it.name; el._w = el.offsetWidth }
+  const x = Math.max(4, Math.min(innerWidth - el._w - 4, it.x - el._w / 2));
+  el.style.transform = `translate(${x}px,${-(8 + 11 + ICON * it.s + 12)}px)`;
+}
+
+/* ---------- мышь ---------- */
+function press(it){
+  if (it.tool){ native({ t:'dock', do: it.tool }); if (!calm.matches && it.tool === 'start'){ it.hop = performance.now(); it.n = 0; kick() } return }
+  const w = wins(it.key);
+  if (!w.length){ native({ t:'dock', do:'launch', id: it.key }); it.wait = true; it.n = 0; if (!calm.matches) it.hop = performance.now(); setTimeout(() => it.wait = false, 5000); kick(); return }
+  const at = w.findIndex(x => x.h === D.front);
+  if (at < 0) native({ t:'dock', do:'show', h: w[0].h });
+  else if (w.length === 1) native({ t:'dock', do:'min', h: w[0].h });
+  else native({ t:'dock', do:'show', h: w[w.length - 1].h });      // по кругу: самое давнее из окон
+}
+function menu(it){
+  D.menu = it; const el = $('#menu'), w = it ? wins(it.key) : []; el.classList.toggle('on', !!it);
+  if (it){
+    const add = (text, act, cls) => { const b = document.createElement('button'); b.textContent = text; b.className = cls || ''; b.onclick = () => { act(); menu(null) }; el.append(b) };
+    el.replaceChildren();
+    w.slice(0, 5).forEach(x => add(x.title, () => native({ t:'dock', do:'show', h: x.h })));
+    if (w.length) el.append(document.createElement('hr'));
+    if (D.names[it.key]){
+      if (w.length) add('Новое окно', () => native({ t:'dock', do:'launch', id: it.key }));
+      const on = D.pins.includes(it.key);
+      add(on ? 'Открепить' : 'Закрепить', () => { D.pins = on ? D.pins.filter(p => p !== it.key) : [...D.pins, it.key]; store.set('pins', D.pins); draw() });
+    }
+    if (w.length) add(w.length > 1 ? 'Закрыть все окна' : 'Закрыть', () => w.forEach(x => native({ t:'dock', do:'close', h: x.h })), 'bad');
+    el.style.left = Math.max(6, Math.min(innerWidth - 236, it.x - 115)) + 'px';
+  }
+  kick();
+}
+addEventListener('pointermove', e => {
+  D.mouse = e.clientX; if (!window.ipc) D.over = innerHeight - e.clientY < 92 || !!D.menu;
+  const g = D.drag;
+  if (g && (g.moved || Math.abs(e.clientX - g.x) > 7)){
+    g.moved = true; const to = under();
+    if (to && to !== g.it && D.pins.includes(to.key) && Date.now() - (g.at || 0) > 160){
+      g.at = Date.now(); const p = D.pins.filter(k => k !== g.it.key), n = p.indexOf(to.key);
+      p.splice(D.pins.indexOf(g.it.key) < D.pins.indexOf(to.key) ? n + 1 : n, 0, g.it.key); D.pins = p; draw();
+    }
+  }
+  kick();
+});
+addEventListener('pointerdown', e => {
+  if (e.target.closest('#menu')) return;
+  if (D.menu){ menu(null); return }
+  const it = under(); if (it && !e.button) D.drag = { it, x: e.clientX };
+});
+addEventListener('pointerup', e => {
+  const g = D.drag; D.drag = null; if (!g || e.button) return;
+  if (g.moved) store.set('pins', D.pins); else if (under() === g.it) press(g.it);
+  kick();
+});
+addEventListener('auxclick', e => { const it = under(); if (e.button === 1 && it && !it.tool && D.names[it.key]) native({ t:'dock', do:'launch', id: it.key }) });
+addEventListener('contextmenu', e => { e.preventDefault(); const it = under(); if (it && !it.tool) menu(it) });
+addEventListener('wheel', e => e.preventDefault(), { passive:false });
+addEventListener('storage', e => { if (e.key === 'pins' && !D.drag){ D.pins = store.get('pins', []); draw() } });
+addEventListener('resize', kick);
+
+/* ---------- события от Windows ---------- */
+let leaveT;
+window.fromNative = m => {
+  if (m.t === 'hover'){
+    clearTimeout(leaveT); D.over = m.on; if (m.x != null) D.mouse = m.x;
+    if (!m.on){ D.drag = null; if (D.menu) leaveT = setTimeout(() => menu(null), 350) }
+    kick();
+  }
+  if (m.t === 'names'){ D.names = m.map; draw() }
+  if (m.t === 'icons'){ Object.assign(D.icons, m.map); draw() }
+  if (m.t === 'run'){ D.run = m.list; D.front = m.front; D.lang = m.lang; draw(); $('#dock').classList.add('up') }
+};
+draw(); native({ t:'dock', do:'ready' });
+</script>
+</body>
+</html>

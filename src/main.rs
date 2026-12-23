@@ -3,6 +3,7 @@
 
 mod audio;
 mod bright;
+mod dock;
 mod media;
 mod mouse;
 mod sensors;
@@ -20,14 +21,21 @@ use std::time::Duration;
 use tao::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
 use tao::event::{Event, StartCause, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
-use tao::platform::windows::WindowBuilderExtWindows;
+use tao::event_loop::EventLoopWindowTarget;
+use tao::platform::windows::{WindowBuilderExtWindows, WindowExtWindows};
 use tao::window::{Window, WindowBuilder};
-use wry::{WebContext, WebViewBuilder, WebViewBuilderExtWindows};
+use windows::Win32::Foundation::RECT;
+use wry::{WebContext, WebView, WebViewBuilder, WebViewBuilderExtWindows};
 
 const HTML: &str = include_str!("../ui/index.html");
 /// Окно всегда одного размера, меняется только островок внутри: так анимация не дёргается.
 const STAGE: (f64, f64) = (480.0, 300.0);
 const TOP: f64 = 8.0;
+const DOCK_HTML: &str = include_str!("../ui/dock.html");
+/// Окно нижней панели: запас по высоте нужен увеличенным значкам и меню.
+const DOCK: (f64, f64) = (1500.0, 330.0);
+/// Сколько места внизу экрана панель занимает у остальных окон.
+const DOCK_ROOM: f64 = 76.0;
 
 pub enum Msg {
     ToUi(Value),
@@ -37,6 +45,10 @@ pub enum Msg {
     Fullscreen(bool),
     Ipc(Value),
     Reposition,
+    ToDock(Value),
+    /// Курсор над нижней панелью и его место по горизонтали, в пикселях экрана.
+    DockHover(bool, i32),
+    DockReady,
 }
 
 /// Область островка в пикселях экрана, по ней решаем, чьи сейчас клики.
@@ -60,6 +72,100 @@ fn place(window: &Window) {
         if window.inner_size() != size {
             window.set_inner_size(size);
         }
+    }
+}
+
+/// Нижняя панель: окно, страница в нём и место, которое для неё выделено.
+struct Dock {
+    webview: WebView,
+    window: Window,
+    room: Option<(i32, i32, i32)>,
+    /// Где панель внутри окна: слева, сверху, ширина.
+    rect: (f64, f64, f64),
+}
+
+impl Dock {
+    fn new(target: &EventLoopWindowTarget<Msg>, context: &mut WebContext, proxy: &EventLoopProxy<Msg>) -> Option<Dock> {
+        let window = WindowBuilder::new()
+            .with_title("Островок: панель")
+            .with_inner_size(LogicalSize::new(DOCK.0, DOCK.1))
+            .with_decorations(false)
+            .with_transparent(true)
+            .with_resizable(false)
+            .with_always_on_top(true)
+            .with_skip_taskbar(true)
+            .with_undecorated_shadow(false)
+            .with_focused(false)
+            .with_focusable(false)
+            .with_visible(false)
+            .build(target)
+            .ok()?;
+        let _ = window.set_ignore_cursor_events(true);
+        let ipc = proxy.clone();
+        let webview = WebViewBuilder::new_with_web_context(context)
+            .with_transparent(true)
+            .with_focused(false)
+            .with_browser_accelerator_keys(false)
+            .with_custom_protocol("island".into(), |_, _| {
+                wry::http::Response::builder()
+                    .header("Content-Type", "text/html; charset=utf-8")
+                    .body(Cow::Borrowed(DOCK_HTML.as_bytes()))
+                    .unwrap()
+            })
+            .with_ipc_handler(move |req| {
+                if let Ok(v) = serde_json::from_str(req.body()) {
+                    let _ = ipc.send_event(Msg::Ipc(v));
+                }
+            })
+            .with_url("island://localhost/dock")
+            .build(&window)
+            .ok()?;
+        let mut dock = Dock { webview, window, room: None, rect: (0.0, 0.0, 0.0) };
+        dock.place();
+        Some(dock)
+    }
+
+    /// Низ главного экрана по центру. Зовётся раз в секунду и трогает окно, только если место сбилось.
+    fn place(&mut self) {
+        let Some(m) = self.window.primary_monitor() else { return };
+        let (scale, at, full) = (m.scale_factor(), m.position(), m.size());
+        let w = ((DOCK.0 * scale) as u32).min(full.width);
+        let size = PhysicalSize::new(w, (DOCK.1 * scale) as u32);
+        let bottom = at.y + full.height as i32;
+        let target = PhysicalPosition::new(at.x + (full.width as i32 - w as i32) / 2, bottom - size.height as i32);
+        if self.window.inner_size() != size {
+            self.window.set_inner_size(size);
+        }
+        if self.window.outer_position().ok() != Some(target) {
+            self.window.set_outer_position(target);
+        }
+        let height = (DOCK_ROOM * scale) as i32;
+        let room = Some((full.width as i32, bottom, height));
+        if self.room != room {
+            if self.room.is_some() {
+                dock::release(self.window.hwnd());
+            }
+            self.room = room;
+            dock::reserve(self.window.hwnd(), height, RECT { left: at.x, top: at.y, right: at.x + full.width as i32, bottom });
+        }
+        self.area();
+    }
+
+    /// Считаем заново при каждой сверке: выделяя место, Windows сама сдвигает окна, и наше тоже.
+    fn area(&self) {
+        let (s, at) = (self.window.scale_factor(), self.window.outer_position().unwrap_or_default());
+        let (x, y, w) = self.rect;
+        let left = at.x + (x * s) as i32;
+        // до самого края экрана: в край попасть легче всего
+        let bottom = at.y + self.window.inner_size().height as i32;
+        *dock::AREA.lock().unwrap() = Hit { left, right: left + (w * s) as i32, top: at.y + (y * s) as i32, bottom };
+    }
+}
+
+impl Drop for Dock {
+    fn drop(&mut self) {
+        dock::ON.store(false, Ordering::Relaxed);
+        dock::release(self.window.hwnd());
     }
 }
 
@@ -151,14 +257,17 @@ fn main() {
     let (updater, updates) = std::sync::mpsc::channel::<update::Cmd>();
     let (starter, starts) = std::sync::mpsc::channel::<start::Cmd>();
     let (hider, hides) = std::sync::mpsc::channel::<taskbar::Cmd>();
-    let mut queues = Some((wanted, commands, files, updates, starts, hides));
+    let (docker, docks) = std::sync::mpsc::channel::<dock::Cmd>();
+    let mut queues = Some((wanted, commands, files, updates, starts, hides, docks));
+    let mut dock: Option<Dock> = None;
+    let main_proxy = proxy.clone();
     let mut meter = false; // интерфейс показывает полоски музыки
     let mut fullscreen = false;
     let mut started = false;
 
-    event_loop.run(move |event, _, flow| {
-        // держим контекст WebView живым до конца программы
-        let _ = &context;
+    event_loop.run(move |event, target, flow| {
+        // контекст WebView живёт до конца программы и общий для островка и панели
+        let context = &mut context;
         if !matches!(event, Event::NewEvents(StartCause::Poll)) {
             *flow = ControlFlow::Wait;
         }
@@ -167,6 +276,7 @@ fn main() {
         };
         // без островка панель задач должна быть на месте
         if let Event::LoopDestroyed = event {
+            dock = None;
             taskbar::restore();
             return;
         }
@@ -188,11 +298,33 @@ fn main() {
             Msg::Fullscreen(on) => {
                 fullscreen = on;
                 window.set_visible(!on);
+                if let Some(d) = &dock {
+                    d.window.set_visible(!on);
+                }
                 sys::METER.store(meter && !on, Ordering::Relaxed);
             }
             Msg::Reposition => {
                 place(&window);
                 *hit.lock().unwrap() = hit_area(&window, size);
+                if let Some(d) = &mut dock {
+                    d.place();
+                }
+            }
+            Msg::ToDock(v) => {
+                if let Some(d) = &dock {
+                    let _ = d.webview.evaluate_script(&format!("fromNative({v})"));
+                }
+            }
+            Msg::DockHover(on, x) => {
+                if let Some(d) = &dock {
+                    let _ = d.window.set_ignore_cursor_events(!on);
+                    let left = d.window.outer_position().unwrap_or_default().x;
+                    let x = (x - left) as f64 / d.window.scale_factor();
+                    let _ = d.webview.evaluate_script(&format!("fromNative({})", json!({"t": "hover", "on": on, "x": x})));
+                }
+            }
+            Msg::DockReady => {
+                let _ = docker.send(dock::Cmd::Ready);
             }
             Msg::Ipc(v) => match v["t"].as_str().unwrap_or("") {
                 "ready" => {
@@ -212,7 +344,9 @@ fn main() {
                         spawn(&proxy, sensors::watch);
                         spawn(&proxy, sys::watch_meter);
                         spawn(&proxy, start::watch_hotkey);
-                        if let Some((wanted, commands, files, updates, starts, hides)) = queues.take() {
+                        spawn(&proxy, dock::watch_cursor);
+                        if let Some((wanted, commands, files, updates, starts, hides, docks)) = queues.take() {
+                            spawn(&proxy, move |p| dock::watch(p, docks));
                             spawn(&proxy, move |p| taskbar::watch(p, hides));
                             spawn(&proxy, move |p| start::watch(p, starts));
                             spawn(&proxy, move |p| update::watch(p, updates));
@@ -268,7 +402,62 @@ fn main() {
                     to_ui(json!({"t": "autostart", "on": sys::autostart()}));
                 }
                 "taskbar" => {
-                    let _ = hider.send(if v["do"] == "peek" { taskbar::Cmd::Peek } else { taskbar::Cmd::Hide(v["on"].as_bool().unwrap_or(false)) });
+                    if v["do"] == "peek" {
+                        let _ = hider.send(taskbar::Cmd::Peek);
+                        return;
+                    }
+                    // «win»: панель Windows, «none»: никакой, «dock»: наша
+                    let want = v["mode"].as_str().unwrap_or("win");
+                    let _ = hider.send(taskbar::Cmd::Hide(want != "win"));
+                    taskbar::EDGE.store(want == "none", Ordering::Relaxed);
+                    if want != "dock" {
+                        if dock.take().is_some() {
+                            let _ = docker.send(dock::Cmd::Off);
+                        }
+                    } else if dock.is_none() {
+                        dock = Dock::new(target, context, &main_proxy);
+                        if dock.is_none() {
+                            // без своей панели человек не должен остаться совсем без панели
+                            let _ = hider.send(taskbar::Cmd::Hide(false));
+                            to_ui(json!({"t": "nodock"}));
+                        }
+                    }
+                }
+                "dock" => {
+                    let h = || v["h"].as_i64().unwrap_or(0) as isize;
+                    let _ = docker.send(match v["do"].as_str().unwrap_or("") {
+                        "ready" => {
+                            if let Some(d) = dock.as_ref().filter(|_| !fullscreen) {
+                                d.window.set_visible(true);
+                            }
+                            dock::ON.store(true, Ordering::Relaxed);
+                            dock::Cmd::Ready
+                        }
+                        "rect" => {
+                            if let Some(d) = &mut dock {
+                                let n = |k: &str| v[k].as_f64().unwrap_or(0.0);
+                                d.rect = (n("x"), n("y"), n("w"));
+                                d.area();
+                            }
+                            return;
+                        }
+                        "icons" => dock::Cmd::Icons(v["ids"].as_array().into_iter().flatten().filter_map(|i| i.as_str().map(String::from)).collect()),
+                        "show" => dock::Cmd::Show(h()),
+                        "min" => dock::Cmd::Min(h()),
+                        "close" => dock::Cmd::Close(h()),
+                        "lang" => dock::Cmd::Lang,
+                        "launch" => {
+                            let _ = starter.send(start::Cmd::Launch(v["id"].as_str().unwrap_or("").to_string()));
+                            return;
+                        }
+                        "start" => return to_ui(json!({"t": "hotkey"})),
+                        "quick" => dock::Cmd::Quick,
+                        "tray" => {
+                            let _ = hider.send(taskbar::Cmd::Peek);
+                            return;
+                        }
+                        _ => return,
+                    });
                 }
                 "start" => {
                     let id = || v["id"].as_str().unwrap_or("").to_string();

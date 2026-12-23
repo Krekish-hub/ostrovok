@@ -1,0 +1,263 @@
+//! Нижняя панель вместо панели задач: какие окна открыты, какой программе они принадлежат,
+//! место внизу экрана (его по нашей заявке выделяет сама Windows) и область мыши.
+use crate::{start, sys, Hit, Msg};
+use serde_json::{json, Map, Value};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::sync::Mutex;
+use std::thread::sleep;
+use std::time::{Duration, Instant};
+use tao::event_loop::EventLoopProxy;
+use windows::core::{Interface, GUID, HSTRING};
+use windows::Win32::Foundation::*;
+use windows::Win32::Globalization::LCIDToLocaleName;
+use windows::Win32::System::Com::*;
+use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows::Win32::UI::Shell::*;
+use windows::Win32::UI::WindowsAndMessaging::*;
+
+pub enum Cmd {
+    /// Страница панели готова: прислать всё заново.
+    Ready,
+    Off,
+    Icons(Vec<String>),
+    Show(isize),
+    Min(isize),
+    Close(isize),
+    /// Следующая раскладка в активном окне.
+    Lang,
+    /// Быстрые настройки Windows: сеть, звук, Bluetooth.
+    Quick,
+}
+
+/// Где панель ловит мышь, в пикселях экрана.
+pub static AREA: Mutex<Hit> = Mutex::new(Hit { left: 0, top: 0, right: 0, bottom: 0 });
+pub static ON: AtomicBool = AtomicBool::new(false);
+
+/// Отдельный поток: внутри ли курсор. Пока он снаружи, окно панели прозрачно для нажатий.
+pub fn watch_cursor(p: EventLoopProxy<Msg>) {
+    let mut inside = false;
+    loop {
+        if !ON.load(Ordering::Relaxed) {
+            inside = false;
+            sleep(Duration::from_millis(300));
+            continue;
+        }
+        let mut c = POINT::default();
+        if unsafe { GetCursorPos(&mut c) }.is_ok() {
+            let a = *AREA.lock().unwrap();
+            let now = c.x >= a.left && c.x < a.right && c.y >= a.top && c.y < a.bottom;
+            let pressed = unsafe { GetAsyncKeyState(VK_LBUTTON.0 as i32) } < 0;
+            if now != inside && !pressed {
+                inside = now;
+                if p.send_event(Msg::DockHover(now, c.x)).is_err() {
+                    return;
+                }
+            }
+        }
+        sleep(Duration::from_millis(20));
+    }
+}
+
+fn front() -> HWND {
+    unsafe { GetForegroundWindow() }
+}
+
+fn show(h: HWND) {
+    unsafe {
+        if IsIconic(h).as_bool() {
+            let _ = ShowWindowAsync(h, SW_RESTORE);
+        }
+        let _ = SetForegroundWindow(h);
+        sleep(Duration::from_millis(40));
+        if front() != h {
+            SwitchToThisWindow(h, true); // щелчок получил процесс WebView2, а не мы, и Windows могла отказать
+        }
+    }
+}
+
+/// Нажать Win вместе с клавишей. Только в ответ на щелчок по панели.
+fn with_win(k: VIRTUAL_KEY) {
+    let key = |k: VIRTUAL_KEY, up: bool| INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: k, dwFlags: if up { KEYEVENTF_KEYUP } else { KEYBD_EVENT_FLAGS(0) }, ..Default::default() } },
+    };
+    unsafe { SendInput(&[key(VK_LWIN, false), key(k, false), key(k, true), key(VK_LWIN, true)], size_of::<INPUT>() as i32) };
+}
+
+/// Раскладка активного окна: «РУ», «EN».
+fn lang() -> String {
+    unsafe {
+        // у приложений из магазина рамка и содержимое в разных потоках, поэтому спрашиваем окно с курсором ввода
+        let mut i = GUITHREADINFO { cbSize: size_of::<GUITHREADINFO>() as u32, ..Default::default() };
+        let focus = if GetGUIThreadInfo(0, &mut i).is_ok() && !i.hwndFocus.is_invalid() { i.hwndFocus } else { front() };
+        let layout = GetKeyboardLayout(GetWindowThreadProcessId(focus, None)).0 as usize as u32 & 0xFFFF;
+        let mut name = [0u16; 85];
+        let n = LCIDToLocaleName(layout, Some(&mut name), 0) as usize;
+        match String::from_utf16_lossy(&name[..n.min(2)]).to_uppercase().as_str() {
+            "RU" => "РУ".into(),
+            other => other.into(),
+        }
+    }
+}
+
+struct Apps {
+    items: HashMap<String, (String, IShellItem)>,
+    /// Идентификатор или путь к exe маленькими буквами -> идентификатор в списке программ.
+    by: HashMap<String, String>,
+}
+
+fn load() -> Apps {
+    const TARGET: PROPERTYKEY = PROPERTYKEY { fmtid: GUID::from_u128(0xB9B4B3FC_2B51_4A42_B5D8_324146AFCF25), pid: 2 };
+    let mut a = Apps { items: HashMap::new(), by: HashMap::new() };
+    for (id, name, item) in start::apps().unwrap_or_default() {
+        a.by.insert(id.to_lowercase(), id.clone());
+        let target = item.cast::<IShellItem2>().ok().and_then(|i| unsafe {
+            let p = i.GetString(&TARGET).ok()?;
+            let s = p.to_string().ok();
+            CoTaskMemFree(Some(p.0 as _));
+            s
+        });
+        if let Some(t) = target.filter(|t| t.to_lowercase().ends_with(".exe")) {
+            // один exe бывает у нескольких ярлыков, берём с самым коротким именем: «CPU-Z», а не «Edit CPU-Z…»
+            let short = a.by.get(&t.to_lowercase()).and_then(|o| a.items.get(o)).is_none_or(|(n, _)| n.len() > name.len());
+            if short {
+                a.by.insert(t.to_lowercase(), id.clone());
+            }
+        }
+        a.items.insert(id, (name, item));
+    }
+    a
+}
+
+/// Какой программе принадлежит окно: (ключ для панели, имя).
+fn owner(h: HWND, apps: &Apps) -> (String, String) {
+    let exe = start::window_exe(h).unwrap_or_default();
+    let low = exe.to_lowercase();
+    let own = start::window_app(h).or_else(|| start::package_app(h)).map(|a| a.to_lowercase());
+    let explorer = low.ends_with("\\explorer.exe").then(|| "microsoft.windows.explorer".to_string());
+    if let Some(id) = [own, Some(low), explorer].into_iter().flatten().find_map(|k| apps.by.get(&k)) {
+        return (id.clone(), apps.items.get(id).map(|a| a.0.clone()).unwrap_or_default());
+    }
+    let name = exe.rsplit('\\').next().unwrap_or("").trim_end_matches(".exe").to_string();
+    (exe, name)
+}
+
+pub fn watch(p: EventLoopProxy<Msg>, commands: Receiver<Cmd>) {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+    }
+    let say = |v: Value| p.send_event(Msg::ToDock(v)).is_ok();
+    let mut on = false;
+    let mut apps = Apps { items: HashMap::new(), by: HashMap::new() };
+    let mut loaded = Instant::now();
+    let mut known: HashMap<isize, (String, String)> = HashMap::new();
+    let mut last = Value::Null;
+    let mut before = 0isize; // последнее обычное окно впереди
+    loop {
+        let cmd = if on { commands.recv_timeout(Duration::from_millis(300)) } else { commands.recv().map_err(|_| RecvTimeoutError::Disconnected) };
+        let valid = |h: isize| start::windows().into_iter().map(|w| w.0).find(|w| w.0 as isize == h);
+        match cmd {
+            Ok(Cmd::Ready) => {
+                on = true;
+                last = Value::Null;
+                known.clear();
+                apps = load();
+                loaded = Instant::now();
+                say(json!({"t": "names", "map": apps.items.iter().map(|(id, a)| (id.clone(), json!(a.0))).collect::<Map<_, _>>()}));
+            }
+            Ok(Cmd::Off) => {
+                on = false;
+                apps = Apps { items: HashMap::new(), by: HashMap::new() };
+                continue;
+            }
+            Ok(Cmd::Icons(ids)) => {
+                let mut map = Map::new();
+                for id in ids {
+                    let item = apps.items.get(&id).map(|a| a.1.clone()).or_else(|| unsafe { SHCreateItemFromParsingName(&HSTRING::from(&id), None).ok() });
+                    if let Some(url) = item.and_then(|i| start::icon(&i, 96)) {
+                        map.insert(id, json!(url));
+                    }
+                }
+                say(json!({"t": "icons", "map": map}));
+            }
+            Ok(Cmd::Show(h)) => {
+                if let Some(h) = valid(h) {
+                    show(h);
+                }
+            }
+            Ok(Cmd::Min(h)) => {
+                if let Some(h) = valid(h) {
+                    unsafe {
+                        let _ = ShowWindowAsync(h, SW_MINIMIZE);
+                    }
+                    sleep(Duration::from_millis(60));
+                }
+            }
+            Ok(Cmd::Close(h)) => {
+                if let Some(h) = valid(h) {
+                    unsafe {
+                        let _ = PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0));
+                    }
+                }
+            }
+            // просьбу сменить раскладку через сообщение понимают не все окна
+            Ok(Cmd::Lang) => {
+                with_win(VK_SPACE);
+                sleep(Duration::from_millis(120));
+            }
+            Ok(Cmd::Quick) => with_win(VK_A),
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return,
+        }
+        if !on || sys::fullscreen() {
+            continue;
+        }
+        let list = start::windows();
+        known.retain(|h, _| list.iter().any(|w| w.0 .0 as isize == *h));
+        // новая программа могла быть только что установлена
+        let fresh = list.iter().any(|w| !known.contains_key(&(w.0 .0 as isize)) && !apps.by.contains_key(&owner(w.0, &apps).0.to_lowercase()));
+        if fresh && loaded.elapsed() > Duration::from_secs(300) {
+            let _ = p.send_event(Msg::DockReady);
+            continue;
+        }
+        let now = front().0 as isize;
+        if list.iter().any(|w| w.0 .0 as isize == now) {
+            before = now;
+        } else if unsafe { GetShellWindow() }.0 as isize == now {
+            before = 0;
+        }
+        let run: Vec<_> = list
+            .iter()
+            .map(|(h, title)| {
+                let (key, name) = known.entry(h.0 as isize).or_insert_with(|| owner(*h, &apps));
+                json!({"h": h.0 as i64, "title": title, "key": key, "name": name})
+            })
+            .collect();
+        let v = json!({"t": "run", "list": run, "front": before as i64, "lang": lang()});
+        if v != last {
+            if !say(v.clone()) {
+                return;
+            }
+            last = v;
+        }
+    }
+}
+
+/// Заявка на место внизу экрана: развёрнутые окна не залезают под панель.
+pub fn reserve(h: isize, height: i32, screen: RECT) {
+    let mut d = APPBARDATA { cbSize: size_of::<APPBARDATA>() as u32, hWnd: HWND(h as _), uCallbackMessage: WM_APP + 77, uEdge: ABE_BOTTOM, ..Default::default() };
+    unsafe {
+        SHAppBarMessage(ABM_NEW, &mut d);
+        d.rc = RECT { top: screen.bottom - height, ..screen };
+        SHAppBarMessage(ABM_QUERYPOS, &mut d);
+        d.rc.top = d.rc.bottom - height;
+        SHAppBarMessage(ABM_SETPOS, &mut d);
+    }
+}
+
+pub fn release(h: isize) {
+    let mut d = APPBARDATA { cbSize: size_of::<APPBARDATA>() as u32, hWnd: HWND(h as _), ..Default::default() };
+    unsafe { SHAppBarMessage(ABM_REMOVE, &mut d) };
+}
