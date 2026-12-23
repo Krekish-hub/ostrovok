@@ -1112,7 +1112,7 @@ function offer(){
   if (S.open || S.near || S.hover || S.popup){ setTimeout(offer, 60000); return }          // занято: предложим через минуту
   const l = store.get('later', {}); if (l.v === newer.v && Date.now() - l.at < 864e5) return;
   store.set('later', { v: newer.v, at: Date.now() });    // об одной версии напоминаем не чаще раза в день
-  updView('Островок ' + newer.v, newer.notes || 'Вышла новая версия', 'ask', 15000);
+  updView('Островок ' + newer.v, 'Новая версия', 'ask', 15000); $('#v-update').title = newer.notes || '';
 }
 function getUpdate(){ S.open = false; updView('Скачиваю обновление', 'Островок сам откроется снова', 'busy', 180000); native({ t:'update', do:'install' }) }
 function onUpdate(m){
