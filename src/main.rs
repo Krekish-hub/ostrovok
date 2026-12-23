@@ -15,7 +15,7 @@ mod update;
 
 use serde_json::{json, Value};
 use std::borrow::Cow;
-use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tao::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
@@ -42,7 +42,8 @@ pub enum Msg {
     Hover(bool),
     /// К островку что-то несут с нажатой кнопкой. `hint`: точно перетаскивание, пора раскрыться.
     Near { catch: bool, hint: bool },
-    Fullscreen(bool),
+    /// Игра или видео на весь экран: там, где островок, и на главном экране, где панель.
+    Fullscreen { here: bool, main: bool },
     Ipc(Value),
     Reposition,
     ToDock(Value),
@@ -62,12 +63,60 @@ pub struct Hit {
 
 /// На сколько человек сдвинул островок от середины вдоль верхнего края.
 static SHIFT: AtomicI32 = AtomicI32::new(0);
+/// Экран, на который его перенесли. Пусто или экран отключён: живёт на главном.
+static SCREEN: Mutex<String> = Mutex::new(String::new());
+/// Левый верхний угол экрана, на котором островок сейчас.
+pub static AT: (AtomicI32, AtomicI32) = (AtomicI32::new(0), AtomicI32::new(0));
+/// Островок раскрыт: если вкладка окажется ниже прошлой, курсор ещё считается внутри.
+pub static OPEN: AtomicBool = AtomicBool::new(false);
 
-/// Ставит окно на его место вверху главного экрана. Если оно уже там, ничего не трогает.
+/// Экран: левый верхний угол, размер в пикселях и масштаб.
+#[derive(Clone, Copy)]
+struct Area {
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    scale: f64,
+}
+
+/// Куда встанет островок, если его тянут: номер экрана под курсором и сдвиг от его середины.
+/// `grab`: за какое место взялись, считая от середины островка.
+fn settle(screens: &[Area], (cx, cy): (i32, i32), grab: f64) -> Option<(usize, i32)> {
+    let away = |a: &Area| {
+        let far = |v: i32, from: i32, len: i32| (from - v).max(v - (from + len - 1)).max(0) as i64;
+        far(cx, a.x, a.w) + far(cy, a.y, a.h)
+    };
+    let (n, a) = screens.iter().enumerate().min_by_key(|(_, a)| away(a))?;
+    // раскрытый островок (404) всегда остаётся на экране целиком
+    let room = (a.w as f64 / 2.0 / a.scale - 212.0).max(0.0);
+    let shift = ((cx as f64 - a.x as f64 - a.w as f64 / 2.0) / a.scale - grab).clamp(-room, room);
+    // у середины прилипает
+    Some((n, if shift.abs() < 24.0 { 0 } else { shift.round() as i32 }))
+}
+
+/// Островок тянут мышью: ставит его под курсор, хоть на другой экран.
+fn drag(window: &Window, grab: f64) {
+    let mut c = Default::default();
+    if unsafe { windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut c) }.is_err() {
+        return;
+    }
+    let all: Vec<_> = window.available_monitors().collect();
+    let areas: Vec<_> = all.iter().map(|m| Area { x: m.position().x, y: m.position().y, w: m.size().width as i32, h: m.size().height as i32, scale: m.scale_factor() }).collect();
+    if let Some((n, shift)) = settle(&areas, (c.x, c.y), grab) {
+        *SCREEN.lock().unwrap() = all[n].name().unwrap_or_default();
+        SHIFT.store(shift, Ordering::Relaxed);
+        place(window);
+    }
+}
+
+/// Ставит окно на его место вверху экрана. Если оно уже там, ничего не трогает.
 fn place(window: &Window) {
-    if let Some(m) = window.primary_monitor() {
+    let name = SCREEN.lock().unwrap().clone();
+    if let Some(m) = window.available_monitors().find(|m| !name.is_empty() && m.name().as_ref() == Some(&name)).or_else(|| window.primary_monitor()) {
+        AT.0.store(m.position().x, Ordering::Relaxed);
+        AT.1.store(m.position().y, Ordering::Relaxed);
         let size: PhysicalSize<u32> = LogicalSize::new(STAGE.0, STAGE.1).to_physical(m.scale_factor());
-        // раскрытый островок (404) всегда остаётся на экране целиком
         let room = (m.size().width as i32 / 2 - (212.0 * m.scale_factor()) as i32).max(0);
         let shift = ((SHIFT.load(Ordering::Relaxed) as f64 * m.scale_factor()) as i32).clamp(-room, room);
         let x = m.position().x + (m.size().width as i32 - size.width as i32) / 2 + shift;
@@ -269,6 +318,7 @@ fn main() {
     let main_proxy = proxy.clone();
     let mut meter = false; // интерфейс показывает полоски музыки
     let mut fullscreen = false;
+    let mut covered = false;
     let mut started = false;
 
     event_loop.run(move |event, target, flow| {
@@ -301,11 +351,12 @@ fn main() {
                 to_ui(json!({"t": "hover", "on": on}));
             }
             Msg::Near { catch, hint } => to_ui(json!({"t": "near", "on": hint, "catch": catch})),
-            Msg::Fullscreen(on) => {
+            Msg::Fullscreen { here: on, main } => {
                 fullscreen = on;
+                covered = main;
                 window.set_visible(!on);
                 if let Some(d) = &dock {
-                    d.window.set_visible(!on);
+                    d.window.set_visible(!main);
                 }
                 sys::METER.store(meter && !on, Ordering::Relaxed);
             }
@@ -365,13 +416,22 @@ fn main() {
                     }
                 }
                 "rect" => {
+                    OPEN.store(v["open"] == true, Ordering::Relaxed);
                     size = (v["w"].as_f64().unwrap_or(124.0), v["h"].as_f64().unwrap_or(34.0), v["right"].as_f64().unwrap_or(0.0));
                     *hit.lock().unwrap() = hit_area(&window, size);
                 }
                 "move" => {
                     SHIFT.store(v["x"].as_f64().unwrap_or(0.0) as i32, Ordering::Relaxed);
+                    *SCREEN.lock().unwrap() = v["screen"].as_str().unwrap_or_default().into();
                     place(&window);
                     *hit.lock().unwrap() = hit_area(&window, size);
+                }
+                "drag" => {
+                    drag(&window, v["grab"].as_f64().unwrap_or(0.0));
+                    *hit.lock().unwrap() = hit_area(&window, size);
+                    if v["end"] == true {
+                        to_ui(json!({"t": "place", "x": SHIFT.load(Ordering::Relaxed), "screen": *SCREEN.lock().unwrap()}));
+                    }
                 }
                 "volume" => sys::set_volume(v["v"].as_f64().unwrap_or(0.0) as f32 / 100.0),
                 "bright" => {
@@ -438,7 +498,7 @@ fn main() {
                     let h = || v["h"].as_i64().unwrap_or(0) as isize;
                     let _ = docker.send(match v["do"].as_str().unwrap_or("") {
                         "ready" => {
-                            if let Some(d) = dock.as_ref().filter(|_| !fullscreen) {
+                            if let Some(d) = dock.as_ref().filter(|_| !covered) {
                                 d.window.set_visible(true);
                             }
                             dock::ON.store(true, Ordering::Relaxed);
@@ -505,4 +565,25 @@ fn main() {
             },
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn screens() {
+        let one = Area { x: 0, y: 0, w: 1920, h: 1080, scale: 1.0 };
+        let right = Area { x: 1920, y: 200, w: 3840, h: 2160, scale: 1.5 };
+        let left = Area { x: -1280, y: 0, w: 1280, h: 1024, scale: 1.0 };
+        let all = [one, right, left];
+        assert_eq!(settle(&all, (960, 10), 0.0), Some((0, 0)));
+        assert_eq!(settle(&all, (980, 10), 0.0), Some((0, 0))); // у середины прилипает
+        assert_eq!(settle(&all, (1400, 10), 40.0), Some((0, 400)));
+        assert_eq!(settle(&all, (1919, 10), 0.0), Some((0, 748))); // раскрытый не вылезет за край
+        assert_eq!(settle(&all, (3840 + 300, 210), 0.0), Some((1, 200))); // масштаб 150 %
+        assert_eq!(settle(&all, (-640, 5), 0.0), Some((2, 0)));
+        assert_eq!(settle(&all, (3000, 20), 0.0).unwrap().0, 1); // над вторым экраном пусто, он ближе
+        assert_eq!(settle(&[], (0, 0), 0.0), None);
+    }
 }

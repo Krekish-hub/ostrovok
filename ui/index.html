@@ -486,7 +486,7 @@ function satellite(on){
   spring.sat.to = on ? 100 : 0; move();
 }
 function move(){
-  native({ t:'rect', w: spring.w.to, h: spring.h.to, right: spring.sat.to ? 42 : 0 });
+  native({ t:'rect', w: spring.w.to, h: spring.h.to, right: spring.sat.to ? 42 : 0, open: S.open });
   if (calm.matches){ for (const s of Object.values(spring)){ s.x = s.to; s.v = 0 } paint(); return }
   if (!raf){ last = performance.now(); raf = requestAnimationFrame(frame) }
 }
@@ -573,7 +573,7 @@ function ring(name, pct, color){
 /* ---------- состояние ---------- */
 const S = { hover:false, open:false, tab:'home', popup:null, access:null, list:[], seen:0,
   sys:{ cpu:0, ram:0, batt:null, ac:false }, vol:0, mute:false, bright:null, auto:false,
-  shift: store.get('shift', 0), upd: store.get('upd', true), bar: ['none','dock'].includes(store.get('bar', 'win')) ? store.get('bar') : 'win', pet: store.get('pet', true), files:[], near:false, hint:false, over:false, media:null, live:false, track: store.get('track', true),
+  shift: store.get('shift', 0), screen: store.get('screen', ''), upd: store.get('upd', true), bar: ['none','dock'].includes(store.get('bar', 'win')) ? store.get('bar') : 'win', pet: store.get('pet', true), files:[], near:false, hint:false, over:false, media:null, live:false, track: store.get('track', true),
   notes: store.get('notes', true), sound: store.get('sound', true), mins: store.get('mins', 5), timer: store.get('timer', null) };
 
 /* ---------- обложка перелетает между видами ---------- */
@@ -1352,18 +1352,16 @@ island.addEventListener('click', e => {
   if (S.popup === 'note') openTab('notes'); else if (S.popup === 'power') openTab('home');
   else if (!S.open && S.popup !== 'done') openTab(S.popup === 'track' ? 'music' : S.timer ? 'timer' : S.live ? 'music' : 'home');
 });
-/* ---------- островок можно сдвинуть вдоль верхнего края ---------- */
+/* ---------- островок можно сдвинуть вдоль верхнего края и унести на другой экран: место считает программа ---------- */
 let slide = null, slid = 0, slideRaf = 0;
-const shove = () => { slideRaf = 0; native({ t:'move', x: S.shift }) };
-island.addEventListener('pointerdown', e => { if (!e.button && !S.open && !e.target.closest('button,.bar,.tile')) slide = { x: e.screenX, from: S.shift, moved:false } });
+const shove = end => { slideRaf = 0; if (slide) native({ t:'drag', grab: slide.grab, end: end === true }) };
+island.addEventListener('pointerdown', e => { if (!e.button && !S.open && !e.target.closest('button,.bar,.tile')) slide = { x: e.screenX, grab: e.clientX - innerWidth / 2, moved:false } });
 island.addEventListener('pointermove', e => {
-  if (!slide) return; const d = e.screenX - slide.x;
-  if (!slide.moved){ if (Math.abs(d) < 8) return; slide.moved = true; try{ island.setPointerCapture(e.pointerId) }catch{} }
-  const max = Math.max(0, screen.width / 2 - 212), x = Math.max(-max, Math.min(max, slide.from + d));
-  S.shift = Math.abs(x) < 24 ? 0 : Math.round(x);       // у середины прилипает
+  if (!slide) return;
+  if (!slide.moved){ if (Math.abs(e.screenX - slide.x) < 8) return; slide.moved = true; try{ island.setPointerCapture(e.pointerId) }catch{} }
   slideRaf ||= requestAnimationFrame(shove);
 });
-const endSlide = () => { if (slide?.moved){ slid = performance.now(); store.set('shift', S.shift); shove() } slide = null };
+const endSlide = () => { if (slide?.moved){ slid = performance.now(); shove(true) } slide = null };
 island.addEventListener('pointerup', endSlide); island.addEventListener('pointercancel', endSlide);
 $('#sat').onclick = () => openTab('music');
 addEventListener('contextmenu', e => e.preventDefault());
@@ -1372,6 +1370,7 @@ addEventListener('contextmenu', e => e.preventDefault());
 window.fromNative = m => {
   if (wheeling && (m.t === 'vol' || m.t === 'bright')){ late[m.t] = { ...m, quiet:true }; return }
   if (m.t === 'hover'){ clearTimeout(backT); hover(m.on) }
+  if (m.t === 'place'){ S.shift = m.x; S.screen = m.screen; store.set('shift', m.x); store.set('screen', m.screen) }
   shelfEvent(m); startEvent(m);
   if (m.t === 'sys'){
     const was = S.sys, first = was.seen === undefined; S.sys = { ...m, seen:1 }; system();
@@ -1403,7 +1402,7 @@ window.fromNative = m => {
 if (!window.ipc){ island.onpointerenter = () => hover(true); island.onpointerleave = () => hover(false) }
 
 system(); volume(); settings(); fill(); runTimer(); addFiles(store.get('files', []), false); render(); paint(); wake(); blink(); native({ t:'ready' });
-if (S.shift) shove();
+if (S.shift || S.screen) native({ t:'move', x: S.shift, screen: S.screen });
 // первое наведение не должно ждать, пока браузер впервые нарисует раскрытые виды
 setTimeout(() => { if (scene.startsWith('idle')){ const v = [$('#v-peek'), $('#v-open')]; v.forEach(e => e.classList.add('warm')); setTimeout(() => v.forEach(e => e.classList.remove('warm')), 300) } }, 1500);
 native({ t:'update', do:'auto', on: S.upd });

@@ -75,11 +75,21 @@ pub fn watch_cursor(p: Proxy, area: Arc<Mutex<Hit>>) {
     // 0: ничего, 1: курсор с нажатой кнопкой над островком, 2: к островку несут файл
     let mut near = 0;
     let mut spread = Hit::default();
+    // вкладка стала ниже прошлой: курсор остаётся «внутри», пока не выйдет за прежние границы
+    let mut last = Hit::default();
+    let mut held: Option<Hit> = None;
     loop {
         let mut c = POINT::default();
         if !shelf::DRAGGING.load(Ordering::Relaxed) && unsafe { GetCursorPos(&mut c) }.is_ok() {
             let a = *area.lock().unwrap();
-            let now = c.x >= a.left && c.x < a.right && c.y >= a.top && c.y < a.bottom;
+            let within = |a: &Hit| c.x >= a.left && c.x < a.right && c.y >= a.top && c.y < a.bottom;
+            let mut now = within(&a);
+            if a != last {
+                held = held.or((inside && !now).then_some(last));
+                last = a;
+            }
+            held = held.filter(|h| !now && within(h) && crate::OPEN.load(Ordering::Relaxed));
+            now |= held.is_some();
             // нажатую кнопку не прерываем: тянут громкость или перетаскивают чужое окно
             let pressed = unsafe { GetAsyncKeyState(VK_LBUTTON.0 as i32) } < 0;
             // файл несут к островку: раскрываемся заранее, чтобы в него было легко попасть
@@ -172,13 +182,22 @@ pub fn fullscreen() -> bool {
     }
 }
 
+/// Активное окно на экране с этим левым верхним углом. Если его не узнать, считаем, что да.
+fn front_at(x: i32, y: i32) -> bool {
+    unsafe {
+        let w = GetForegroundWindow();
+        let mut m = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        w.is_invalid() || !GetMonitorInfoW(MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST), &mut m).as_bool() || (m.rcMonitor.left, m.rcMonitor.top) == (x, y)
+    }
+}
+
 fn screen() -> (i32, i32) {
     unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) }
 }
 
 pub fn watch_system(p: Proxy) {
     let mut before = cpu_times();
-    let mut hidden = false;
+    let mut hidden = (false, false);
     let mut sent = Value::Null;
     loop {
         sleep(Duration::from_millis(1000));
@@ -192,10 +211,12 @@ pub fn watch_system(p: Proxy) {
             ui(&p, v.clone());
             sent = v;
         }
+        // игра на одном экране не прячет островок на другом; у главного экрана угол всегда 0, 0
         let full = fullscreen();
-        if full != hidden {
-            hidden = full;
-            let _ = p.send_event(Msg::Fullscreen(full));
+        let now = (full && front_at(crate::AT.0.load(Ordering::Relaxed), crate::AT.1.load(Ordering::Relaxed)), full && front_at(0, 0));
+        if now != hidden {
+            hidden = now;
+            let _ = p.send_event(Msg::Fullscreen { here: now.0, main: now.1 });
         }
         // разрешение, масштаб и главный экран меняются в несколько шагов, поэтому сверяем место каждый раз
         let _ = p.send_event(Msg::Reposition);
