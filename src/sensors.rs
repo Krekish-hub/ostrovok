@@ -29,7 +29,7 @@ struct Memory {
     used: u64,
 }
 
-struct Card {
+pub struct Card {
     dev: Dev,
     temp: unsafe extern "C" fn(Dev, u32, *mut u32) -> u32,
     fan: unsafe extern "C" fn(Dev, *mut u32) -> u32,
@@ -43,7 +43,7 @@ unsafe fn find<T: Copy>(lib: HMODULE, name: PCSTR) -> Option<T> {
 }
 
 /// Первая видеокарта. Библиотека остаётся загруженной до выхода.
-fn card() -> Option<Card> {
+pub fn card() -> Option<Card> {
     unsafe {
         let lib = LoadLibraryExW(w!("nvml.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32).ok()?;
         let init: unsafe extern "C" fn() -> u32 = find(lib, s!("nvmlInit_v2"))?;
@@ -66,7 +66,7 @@ fn percent(part: u64, all: u64) -> Option<u64> {
     (all > 0).then(|| (part * 100 + all / 2) / all)
 }
 
-fn read(card: Option<&Card>) -> Value {
+pub fn read(card: Option<&Card>) -> Value {
     let (mut temp, mut fan, mut load, mut vram, mut disk) = (None, None, None, None, None);
     unsafe {
         if let Some(c) = card {

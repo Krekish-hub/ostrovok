@@ -12,6 +12,7 @@ mod shelf;
 mod start;
 mod sys;
 mod taskbar;
+mod tasks;
 mod update;
 
 use serde_json::{json, Value};
@@ -34,6 +35,7 @@ const HTML: &str = include_str!("../ui/index.html");
 const STAGE: (f64, f64) = (480.0, 300.0);
 const TOP: f64 = 8.0;
 const DOCK_HTML: &str = include_str!("../ui/dock.html");
+const TASKS_HTML: &str = include_str!("../ui/tasks.html");
 /// Окно нижней панели: запас по высоте нужен увеличенным значкам и меню.
 const DOCK: (f64, f64) = (1500.0, 520.0);
 /// Сколько места внизу экрана панель занимает у остальных окон.
@@ -49,6 +51,7 @@ pub enum Msg {
     Ipc(Value),
     Reposition,
     ToDock(Value),
+    ToTasks(Value),
     /// Курсор над нижней панелью и его место по горизонтали, в пикселях экрана.
     DockHover(bool, i32),
     DockReady,
@@ -259,6 +262,67 @@ impl Dock {
     }
 }
 
+/// Окно диспетчера: обычное, со своей страницей и своим потоком. Закрыли, и от него ничего не остаётся.
+struct Tasks {
+    webview: WebView,
+    window: Window,
+    to: std::sync::mpsc::Sender<tasks::Cmd>,
+}
+
+impl Tasks {
+    fn new(target: &EventLoopWindowTarget<Msg>, context: &mut WebContext, proxy: &EventLoopProxy<Msg>) -> Option<Tasks> {
+        let size = LogicalSize::new(940.0, 660.0);
+        let window = WindowBuilder::new()
+            .with_title("Диспетчер")
+            .with_inner_size(size)
+            .with_min_inner_size(LogicalSize::new(680.0, 420.0))
+            .with_visible(false)
+            .build(target)
+            .ok()?;
+        // на том экране, где сейчас нет игры
+        if let Some((m, _)) = monitor(&window, &SCREEN.lock().unwrap().clone()) {
+            let (at, full, own) = (m.position(), m.size(), window.outer_size());
+            window.set_outer_position(PhysicalPosition::new(at.x + (full.width as i32 - own.width as i32) / 2, at.y + (full.height as i32 - own.height as i32) / 2));
+        }
+        // заголовок того же цвета, что и окно
+        unsafe {
+            use windows::Win32::Graphics::Dwm::*;
+            let h = windows::Win32::Foundation::HWND(window.hwnd() as _);
+            let (dark, back) = (1i32, 0x120F0Fu32);
+            let _ = DwmSetWindowAttribute(h, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark as *const _ as _, 4);
+            let _ = DwmSetWindowAttribute(h, DWMWA_CAPTION_COLOR, &back as *const _ as _, 4);
+        }
+        let ipc = proxy.clone();
+        let webview = WebViewBuilder::new_with_web_context(context)
+            .with_background_color((15, 15, 18, 255))
+            .with_browser_accelerator_keys(false)
+            .with_custom_protocol("island".into(), |_, _| {
+                wry::http::Response::builder()
+                    .header("Content-Type", "text/html; charset=utf-8")
+                    .body(Cow::Borrowed(TASKS_HTML.as_bytes()))
+                    .unwrap()
+            })
+            .with_ipc_handler(move |req| {
+                if let Ok(v) = serde_json::from_str(req.body()) {
+                    let _ = ipc.send_event(Msg::Ipc(v));
+                }
+            })
+            .with_url("island://localhost/tasks")
+            .build(&window)
+            .ok()?;
+        let (to, commands) = std::sync::mpsc::channel();
+        let h = window.hwnd();
+        spawn(proxy, move |p| tasks::watch(p, commands, h));
+        Some(Tasks { webview, window, to })
+    }
+}
+
+impl Drop for Tasks {
+    fn drop(&mut self) {
+        let _ = self.to.send(tasks::Cmd::Close);
+    }
+}
+
 impl Drop for Dock {
     fn drop(&mut self) {
         dock::ON.store(false, Ordering::Relaxed);
@@ -357,6 +421,7 @@ fn main() {
     let (docker, docks) = std::sync::mpsc::channel::<dock::Cmd>();
     let mut queues = Some((wanted, commands, files, updates, starts, hides, docks));
     let mut dock: Option<Dock> = None;
+    let mut manager: Option<Tasks> = None;
     let main_proxy = proxy.clone();
     let mut meter = false; // интерфейс показывает полоски музыки
     let mut fullscreen = false;
@@ -381,7 +446,11 @@ fn main() {
             return;
         }
         // установщик просит закрыться перед обновлением или удалением
-        if let Event::WindowEvent { event: WindowEvent::CloseRequested, .. } = event {
+        if let Event::WindowEvent { event: WindowEvent::CloseRequested, window_id, .. } = &event {
+            if manager.as_ref().is_some_and(|m| m.window.id() == *window_id) {
+                manager = None;
+                return;
+            }
             *flow = ControlFlow::Exit;
             return;
         }
@@ -431,6 +500,11 @@ fn main() {
             Msg::ToDock(v) => {
                 if let Some(d) = &dock {
                     d.say(&v);
+                }
+            }
+            Msg::ToTasks(v) => {
+                if let Some(m) = &manager {
+                    let _ = m.webview.evaluate_script(&format!("fromNative({v})"));
                 }
             }
             Msg::DockHover(on, x) => {
@@ -555,6 +629,32 @@ fn main() {
                             to_ui(json!({"t": "nodock"}));
                         }
                     }
+                }
+                "tasks" => {
+                    let Some(what) = v["do"].as_str() else {
+                        // открыть, а если уже открыт, показать
+                        if manager.is_none() {
+                            manager = Tasks::new(target, context, &main_proxy);
+                        } else if let Some(m) = &manager {
+                            m.window.set_minimized(false);
+                            m.window.set_focus();
+                        }
+                        return;
+                    };
+                    let Some(m) = &manager else { return };
+                    let text = |k: &str| v[k].as_str().unwrap_or("").to_string();
+                    let _ = m.to.send(match what {
+                        "ready" => {
+                            m.window.set_visible(true);
+                            m.window.set_focus();
+                            let _ = m.webview.focus();
+                            tasks::Cmd::Ready
+                        }
+                        "icons" => tasks::Cmd::Icons(v["keys"].as_array().into_iter().flatten().filter_map(|i| i.as_str().map(String::from)).collect()),
+                        "end" => tasks::Cmd::End(v["list"].as_array().into_iter().flatten().filter_map(|p| Some((p[0].as_u64()? as u32, p[1].as_str()?.parse().ok()?))).collect()),
+                        "reveal" => tasks::Cmd::Reveal(text("key")),
+                        _ => return,
+                    });
                 }
                 "dock" => {
                     let h = || v["h"].as_i64().unwrap_or(0) as isize;

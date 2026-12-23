@@ -415,7 +415,7 @@ nav .nest{display:block;width:24px;height:24px;margin:0 auto}
         <div class="dim" id="d-hint" style="font-size:12px;margin-top:6px"></div>
       </section>
 
-      <section class="page" id="p-rings"><div class="dim" id="r-hint"></div><div id="picks"></div></section>
+      <section class="page" id="p-rings"><div class="row" style="justify-content:space-between"><div class="dim clip" id="r-hint"></div><button class="pill" id="to-tasks" style="flex:none;height:22px;padding:0 11px;font-size:12px">Диспетчер</button></div><div id="picks"></div></section>
     </div>
   </div>
 
@@ -547,7 +547,7 @@ function arrange(){
   document.body.classList.toggle('four', list.length > 3);
   list.forEach(id => $('.stats').append($(`[data-stat=${id}]`)));
   $$('.pick').forEach(e => { e.hidden = !vals[e.dataset.pick]; e.ariaPressed = list.includes(e.dataset.pick) });
-  $('#r-hint').textContent = list.length >= maxRings ? 'Выбрано четыре, это максимум' : 'До четырёх. Первый виден и в свёрнутом островке';
+  $('#r-hint').textContent = list.length >= maxRings ? 'Выбрано четыре, это максимум' : 'До четырёх, первый виден всегда';
   if (scene) render();
 }
 $('#picks').onclick = e => {
@@ -1345,6 +1345,7 @@ function lookDock(){
 }
 $('#d-hide').onclick = () => { dockLook.hide = !dockLook.hide; store.set('dock', dockLook); lookDock() };
 $('#d-size').onclick = e => { const n = [...$('#d-size').querySelectorAll('button')].indexOf(e.target.closest('button')); if (n >= 0 && n !== dockLook.size){ dockLook.size = n; store.set('dock', dockLook); lookDock() } };
+$('#to-tasks').onclick = () => { native({ t:'tasks' }); S.open = false; render() };
 $('#to-dock').onclick = () => openTab('dock'); lookDock();
 function settings(){ $('#to-dock').hidden = S.bar !== 'dock'; $('#s-upd').ariaChecked = S.upd; $$('#s-bar button').forEach((b, n) => { b.ariaChecked = b.dataset.bar === S.bar; if (b.dataset.bar === S.bar) $('#s-bar').style.setProperty('--at', n) }); $('#s-track').ariaChecked = S.track; $('#s-pet').ariaChecked = S.pet; $('#s-auto').ariaChecked = S.auto; $('#s-notes').ariaChecked = S.notes; $('#s-sound').ariaChecked = S.sound }
 $('#s-auto').onclick = () => { S.auto = !S.auto; native({ t:'autostart', on: S.auto }); settings() };

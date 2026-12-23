@@ -1,0 +1,224 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Диспетчер</title>
+<style>
+:root{--ink:#f5f5f7;--dim:#98989f;--fill:#ffffff14;--faint:#ffffff0a;--blue:#6ea8ff;--warn:#ff5d55;--out:cubic-bezier(.22,1,.36,1);--row:40px}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%;background:#0f0f12;overflow:hidden;user-select:none;cursor:default}
+body{display:flex;flex-direction:column;font:500 13px/1.3 "Segoe UI Variable Text","Segoe UI",sans-serif;color:var(--ink);-webkit-font-smoothing:antialiased}
+button,input{font:inherit;color:inherit;background:none;border:0;outline:0}
+button:focus-visible,input:focus-visible{box-shadow:0 0 0 2px var(--blue)}
+svg{display:block;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.num{font-variant-numeric:tabular-nums}
+/* карточки нагрузки: нажали, и график раскрылся */
+#cards{display:flex;gap:10px;padding:10px 16px 12px}
+.card{position:relative;flex:1;min-width:0;height:84px;border-radius:18px;background:var(--faint);overflow:hidden;text-align:left;padding:10px 13px;transition:background .25s,box-shadow .25s,transform .4s var(--out)}
+.card:hover{background:var(--fill)}
+.card:active{transform:scale(.97)}
+.card.on{background:var(--fill);box-shadow:inset 0 0 0 1.500px color-mix(in srgb,var(--c) 60%,transparent)}
+.card span{position:relative;display:block;color:var(--dim);font-size:12px}
+.card b{position:relative;display:block;font-size:20px;font-weight:600;letter-spacing:-.3px;white-space:nowrap}
+.card canvas{position:absolute;left:0;bottom:0;height:46px;opacity:.75}
+#big{height:0;margin:0 16px;border-radius:18px;background:var(--faint);overflow:hidden;opacity:0;position:relative;flex:none;transition:height .5s var(--out),opacity .25s,margin .5s var(--out)}
+#big.on{height:190px;opacity:1;margin-bottom:12px}
+#big canvas{position:absolute;left:0;top:0;height:190px}
+#facts{position:absolute;left:16px;top:12px;right:16px;display:flex;gap:26px;flex-wrap:wrap}
+#facts div{font-size:15px;font-weight:600;text-shadow:0 1px 6px #0f0f12}
+#facts small{display:block;color:var(--dim);font-size:11.500px;font-weight:500}
+/* отбор и поиск */
+#tools{display:flex;align-items:center;gap:6px;padding:0 16px 8px}
+#tools button{height:28px;padding:0 13px;border-radius:14px;color:var(--dim);transition:color .2s,background .2s}
+#tools button:hover{color:var(--ink)}
+#tools button.on{background:var(--fill);color:var(--ink)}
+#find{margin-left:auto;width:220px;height:30px;padding:0 14px;border-radius:15px;background:var(--faint);user-select:text;cursor:text;transition:background .2s}
+#find:focus{background:var(--fill);box-shadow:none}
+#find::placeholder{color:var(--dim)}
+.cols{display:grid;grid-template-columns:minmax(0,1fr) 92px 104px 112px 104px;align-items:center}
+#head{padding:0 26px 4px;color:var(--dim);font-size:12px}
+#head button{height:24px;text-align:right;padding-right:10px;color:inherit;border-radius:8px}
+#head button:first-child{text-align:left}
+#head button:hover,#head button.on{color:var(--ink)}
+#head button.on::after{content:" ↓"}
+#head button.on:first-child::after{content:" ↑"}
+/* строки стоят по своим местам и переезжают плавно */
+#list{flex:1;overflow-y:auto;padding:0 16px;position:relative;scrollbar-width:thin;scrollbar-color:#ffffff30 transparent}
+#rows{position:relative}
+.row{position:absolute;left:0;right:0;top:0;height:var(--row);padding:0 10px;border-radius:12px;transition:transform .5s var(--out),opacity .25s,background .15s;will-change:transform}
+.row:hover{background:var(--fill)}
+.row.new{opacity:0}
+.row.gone{opacity:0;pointer-events:none}
+.row .who{display:flex;align-items:center;gap:10px;min-width:0}
+.row .who span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.row .pic{flex:none;width:24px;height:24px;border-radius:6px;display:grid;place-items:center;font-size:12px;color:var(--dim);background:var(--faint)}
+.row .pic:has(img){background:none}
+.row img{width:24px;height:24px;-webkit-user-drag:none}
+.row .many{flex:none;display:flex;align-items:center;gap:3px;height:20px;padding:0 5px 0 8px;border-radius:10px;background:var(--faint);color:var(--dim);font-size:11.500px}
+.row .many[hidden]{display:none}
+.row .many:hover{color:var(--ink)}
+.row .many svg{width:12px;height:12px;transition:transform .35s var(--out)}
+.row.open .many svg{transform:rotate(180deg)}
+.row .num{justify-self:end;padding:3px 10px;border-radius:8px;background:color-mix(in srgb,var(--h,transparent) var(--a,0%),transparent);transition:background .4s}
+.row .zero{color:#ffffff50}
+.row .end{justify-self:end;height:26px;padding:0 11px;border-radius:13px;background:#ffffff1c;font-size:12px;opacity:0;transition:opacity .15s,background .2s,color .2s}
+.row:hover .end,.row .end.sure,.row .end:focus-visible{opacity:1}
+.row .end:hover{background:#ffffff30}
+.row .end.sure{background:var(--warn);color:#fff}
+.row.sub{color:var(--dim)} .row.sub .who{padding-left:34px}
+.title{position:absolute;left:0;top:0;height:30px;padding:10px 10px 0;font-size:12px;color:var(--dim);transition:transform .5s var(--out),opacity .25s}
+#none{position:absolute;inset:40px 0 auto;text-align:center;color:var(--dim)}
+#foot{display:flex;gap:18px;padding:7px 26px 10px;color:var(--dim);font-size:12px}
+#foot span:last-child{margin-left:auto}
+#toast{position:absolute;left:50%;bottom:44px;padding:9px 16px;border-radius:18px;background:#26262b;box-shadow:0 8px 30px -8px #000,inset 0 0 0 1px #ffffff1c;transform:translate(-50%,20px);opacity:0;pointer-events:none;transition:opacity .2s,transform .45s var(--out)}
+#toast.on{opacity:1;transform:translate(-50%,0)}
+@media (prefers-reduced-motion:reduce){*{transition-duration:.01s!important}}
+</style>
+</head>
+<body>
+<div id="cards"></div>
+<div id="big"><canvas></canvas><div id="facts"></div></div>
+<div id="tools"><button data-kind="all" class="on">Все</button><button data-kind="app">Приложения</button><button data-kind="back">Фоновые</button><button data-kind="win">Windows</button><input id="find" placeholder="Найти" spellcheck="false" aria-label="Найти процесс"></div>
+<div id="head" class="cols"><button data-by="n">Название</button><button data-by="c" class="on">ЦП</button><button data-by="m">Память</button><button data-by="d" title="Чтение и запись: диск и всё остальное">Обмен</button><span></span></div>
+<div id="list"><div id="rows"></div><div id="none" hidden>Ничего не нашлось</div></div>
+<div id="foot"><span id="f-count"></span><span id="f-up"></span><span>Порядок замирает, пока курсор на списке</span></div>
+<div id="toast"></div>
+<script>
+const $ = s => document.querySelector(s), $$ = s => [...document.querySelectorAll(s)];
+const native = m => window.ipc && window.ipc.postMessage(JSON.stringify(m));
+const calm = matchMedia('(prefers-reduced-motion:reduce)');
+const T = { rows:[], by:'c', kind:'all', find:'', open:new Set(), icons:{}, asked:new Set(), big:null, order:[], hold:false, sure:null, about:{}, m:null };
+const size = b => b >= 1073741824 ? (b / 1073741824).toFixed(1).replace('.', ',') + ' ГБ' : b >= 1048576 ? Math.round(b / 1048576) + ' МБ' : Math.round(b / 1024) + ' КБ';
+const pace = b => b < 1024 ? '0' : size(b) + '/с';
+const pct = v => v.toFixed(1).replace('.', ',') + ' %';
+
+/* ---------- графики ---------- */
+const N = 60, cards = {
+  cpu:{ name:'Процессор', color:'#5ac8fa' }, ram:{ name:'Память', color:'#b79cff' }, gpu:{ name:'Видеокарта', color:'#3ddc75' }, disk:{ name:'Диск', color:'#ffa630' }, net:{ name:'Сеть', color:'#ff7eb6', scale:1 },
+};
+$('#cards').innerHTML = Object.entries(cards).map(([k, c]) => `<button class="card" data-card="${k}" style="--c:${c.color}"><canvas></canvas><span>${c.name}</span><b class="num">…</b></button>`).join('');
+for (const [k, c] of Object.entries(cards)){ c.data = []; c.el = $(`[data-card=${k}]`); c.el.onclick = () => { T.big = T.big === k ? null : k; $$('.card').forEach(e => e.classList.toggle('on', e.dataset.card === T.big)); $('#big').classList.toggle('on', !!T.big); if (T.big){ facts(); plot($('#big canvas'), cards[T.big], 190, true) } } }
+// новая точка рисуется за правым краем, а холст коротко съезжает на шаг. Непрерывное движение стоило трети ядра
+function plot(cv, c, h, big){
+  const w = cv.parentNode.clientWidth, dpr = devicePixelRatio, step = w / (N - 2), full = w + step;
+  cv.width = Math.round(full * dpr); cv.height = h * dpr; cv.style.width = full + 'px';
+  const g = cv.getContext('2d'), top = c.scale ? Math.max(131072, ...c.data) * 1.15 : 100, d = c.data; g.scale(dpr, dpr);
+  if (big){ g.strokeStyle = '#ffffff0d'; g.lineWidth = 1; for (let i = 1; i < 4; i++){ g.beginPath(); g.moveTo(0, h * i / 4); g.lineTo(full, h * i / 4); g.stroke() } }
+  if (d.length < 2) return;
+  const X = i => full - (d.length - 1 - i) * step, Y = v => h - 2 - Math.min(1, v / top) * (h - (big ? 62 : 6));
+  const line = new Path2D(); line.moveTo(X(0), Y(d[0]));
+  for (let i = 1; i < d.length; i++){ const m = (X(i - 1) + X(i)) / 2; line.bezierCurveTo(m, Y(d[i - 1]), m, Y(d[i]), X(i), Y(d[i])) }
+  const area = new Path2D(line); area.lineTo(full, h); area.lineTo(X(0), h); area.closePath();
+  const f = g.createLinearGradient(0, 0, 0, h); f.addColorStop(0, c.color + '55'); f.addColorStop(1, c.color + '05'); g.fillStyle = f; g.fill(area);
+  g.strokeStyle = c.color; g.lineWidth = big ? 2 : 1.6; g.stroke(line);
+  if (!calm.matches){ cv._a?.cancel(); cv._a = cv.animate([{ transform:'none' }, { transform:`translateX(${-step}px)` }], { duration:420, easing:"cubic-bezier(.22,1,.36,1)", fill:"forwards" }) }
+}
+function facts(){
+  const m = T.m; if (!m || !T.big) return; const g = m.gpu, out = {
+    cpu: [['Загрузка', pct(m.cpu)], ['Процессор', T.about.cpu], ['Потоков процессора', T.about.cores], ['Процессов', m.count], ['Потоков', m.threads.toLocaleString('ru')]],
+    ram: [['Занято', size(m.ram[0])], ['Свободно', size(m.ram[1] - m.ram[0])], ['Всего', size(m.ram[1])]],
+    gpu: g ? [['Загрузка', g.gpu + ' %'], ['Температура', g.temp + ' °C'], ['Видеопамять', g.vram + ' %'], ...(g.fan ? [['Вентилятор', g.fan + ' %']] : [])] : [],
+    disk: m.disk ? [['Занятость', m.disk.busy + ' %'], ['Чтение', pace(m.disk.read)], ['Запись', pace(m.disk.write)], ...(g?.disk != null ? [['Заполнен', g.disk + ' %']] : [])] : [],
+    net: [['Приём', pace(m.net[0])], ['Отправка', pace(m.net[1])]],
+  }[T.big];
+  $('#facts').replaceChildren(...out.map(([a, b]) => { const d = document.createElement('div'), s = document.createElement('small'); d.className = 'num'; s.textContent = a; d.append(s, String(b ?? '')); return d }));
+}
+function load(m){
+  const v = { cpu: m.cpu, ram: m.ram[0] / m.ram[1] * 100, gpu: m.gpu?.gpu, disk: m.disk?.busy, net: m.net[0] + m.net[1] };
+  for (const [k, c] of Object.entries(cards)){
+    c.el.hidden = v[k] == null; c.el.style.display = v[k] == null ? 'none' : ''; if (v[k] == null) continue;
+    c.data.push(v[k]); if (c.data.length > N) c.data.shift();
+    c.el.querySelector('b').textContent = k === 'net' ? pace(v.net) : k === 'cpu' || k === 'ram' ? Math.round(v[k]) + ' %' : v[k] + ' %';
+  }
+  if (document.hidden) return;
+  for (const [k, c] of Object.entries(cards)) if (v[k] != null) plot(c.el.querySelector('canvas'), c, 46);
+  if (T.big) plot($('#big canvas'), cards[T.big], 190, true);
+  facts();
+  const d = Math.floor(m.up / 86400), h = Math.floor(m.up / 3600) % 24, min = Math.floor(m.up / 60) % 60;
+  $('#f-count').textContent = `Процессов: ${m.count}`; $('#f-up').textContent = `Компьютер включён: ${d ? d + ' дн ' : ''}${h} ч ${min} мин`;
+}
+
+/* ---------- список ---------- */
+const els = new Map(), kindOf = r => r.w ? 'app' : r.s ? 'win' : 'back', titles = { app:'Приложения', back:'Фоновые процессы', win:'Windows' };
+const chevron = '<svg viewBox="0 0 24 24"><path d="m6 9.500 6 6 6-6"/></svg>';
+function make(id, sub){
+  const e = document.createElement('div'); e.className = 'row cols new' + (sub ? ' sub' : '');
+  e.innerHTML = `<div class="who">${sub ? '' : '<div class="pic"></div>'}<span></span>${sub ? '' : `<button class="many num" hidden></button>`}</div><div class="num"></div><div class="num"></div><div class="num"></div><button class="end">Завершить</button>`;
+  const q = s => e.querySelector(s); e._ = { pic: q('.pic'), name: q('.who span'), many: q('.many'), end: q('.end'), n: e.querySelectorAll(':scope>.num') };
+  if (!sub) e._.many.onclick = () => { T.open.has(id) ? T.open.delete(id) : T.open.add(id); draw(true) };
+  e._.end.onclick = () => ask(e);
+  if (!sub) e.oncontextmenu = ev => { ev.preventDefault(); if (id.includes('\\')){ native({ t:'tasks', do:'reveal', key: id }); toast('Показываю файл программы') } };
+  $('#rows').append(e); els.set(id, e); requestAnimationFrame(() => e.classList.remove('new')); return e;
+}
+function cell(el, text, share, color){ if (el.textContent !== text) el.textContent = text; el.classList.toggle('zero', !share); el.style.setProperty('--h', color); el.style.setProperty('--a', Math.round(Math.min(1, share) * 55) + '%') }
+function fill(e, name, c, m, d, list, vital){
+  const _ = e._; if (_.name.textContent !== name){ _.name.textContent = name; _.name.title = name }
+  cell(_.n[0], c < .05 ? '0' : pct(c), c < .05 ? 0 : Math.sqrt(c / 60), '#5ac8fa'); cell(_.n[1], size(m), m / 4e9 + .001, '#b79cff'); cell(_.n[2], pace(d), d < 1024 ? 0 : Math.sqrt(d / 1e8), '#ffa630');
+  e._list = list; _.end.style.display = vital ? 'none' : '';
+}
+function rank(){
+  const by = T.by, text = T.find.toLowerCase();
+  const ok = T.rows.filter(r => r.k && (T.kind === 'all' || kindOf(r) === T.kind) && (!text || r.n.toLowerCase().includes(text) || r.p.some(p => p[2].toLowerCase().includes(text) || String(p[0]) === text)));
+  const at = new Map(T.order.map((k, n) => [k, n])), sort = by === 'n' ? (a, b) => a.n.localeCompare(b.n) : (a, b) => b[by] - a[by] || b.m - a.m;
+  // под курсором строки не прыгают: иначе завершили бы не то, что хотели
+  ok.sort(T.hold ? (a, b) => (at.get(a.k) ?? 1e9) - (at.get(b.k) ?? 1e9) || sort(a, b) : sort);
+  const kinds = ['app', 'back', 'win']; ok.sort((a, b) => kinds.indexOf(kindOf(a)) - kinds.indexOf(kindOf(b)));
+  T.order = ok.map(r => r.k); return ok;
+}
+function draw(){
+  const live = new Set(); let y = 0, kind = null; const need = [];
+  const put = (id, e) => { live.add(id); e.classList.remove('gone'); if (e._y !== y){ e._y = y; e.style.transform = `translateY(${y}px)` } };
+  const list = rank();
+  for (const r of list){
+    const k = kindOf(r);
+    if (k !== kind && T.kind === 'all'){
+      kind = k; let e = els.get('#' + k);
+      if (!e){ e = document.createElement('div'); e.className = 'title'; $('#rows').append(e); els.set('#' + k, e) }
+      e.textContent = `${titles[k]}, ${list.filter(x => kindOf(x) === k).length}`; put('#' + k, e); y += 34;
+    }
+    const e = els.get(r.k) || make(r.k), open = T.open.has(r.k) && r.p.length > 1;
+    fill(e, r.n, r.c, r.m, r.d, r.p, r.v); e.classList.toggle('open', open);
+    e._.many.hidden = r.p.length < 2; if (e._cnt !== r.p.length){ e._cnt = r.p.length; e._.many.innerHTML = r.p.length + chevron }
+    const url = T.icons[r.k]; if (url && e._url !== url){ e._url = url; const i = new Image(); i.src = url; e._.pic.replaceChildren(i) } else if (!url && !e._.pic.firstChild) e._.pic.textContent = (r.n[0] || '?').toUpperCase();
+    if (r.k.includes('\\') && !T.asked.has(r.k)){ T.asked.add(r.k); need.push(r.k) }
+    put(r.k, e); y += 40;
+    if (open) for (const p of [...r.p].sort((a, b) => b[4] - a[4])){
+      const id = p[0] + ':' + p[1], s = els.get(id) || make(id, true); fill(s, `${p[2]}  ·  ${p[0]}`, p[3], p[4], p[5], [p], r.v); put(id, s); y += 40;
+    }
+  }
+  $('#rows').style.height = y + 8 + 'px'; $('#none').hidden = !!list.length || !T.rows.length;
+  for (const [id, e] of els) if (!live.has(id) && !e._bye){ e.classList.add('gone'); e._bye = setTimeout(() => { e._bye = 0; if (e.classList.contains('gone')){ e.remove(); if (els.get(id) === e) els.delete(id) } }, 260) }
+  if (need.length) native({ t:'tasks', do:'icons', keys: need });
+}
+
+/* ---------- завершение: только вторым нажатием ---------- */
+let sureT, toastT;
+function calmDown(){ clearTimeout(sureT); if (T.sure){ T.sure._.end.classList.remove('sure'); T.sure._.end.textContent = 'Завершить'; T.sure = null } }
+function ask(e){
+  if (T.sure === e){ native({ t:'tasks', do:'end', list: e._ask }); calmDown(); return }
+  calmDown(); T.sure = e; e._ask = e._list.map(p => [p[0], p[1]]); e._.end.classList.add('sure'); e._.end.textContent = 'Точно?'; e._.end.title = 'Несохранённое в программе пропадёт'; sureT = setTimeout(calmDown, 3500);
+}
+function toast(text){ const t = $('#toast'); t.textContent = text; t.classList.add('on'); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('on'), 3200) }
+
+$('#list').onpointerenter = () => T.hold = true;
+$('#list').onpointerleave = () => { T.hold = false; draw() };
+$('#tools').onclick = e => { const k = e.target.dataset.kind; if (!k) return; T.kind = k; $$('#tools button').forEach(b => b.classList.toggle('on', b.dataset.kind === k)); $('#list').scrollTop = 0; draw() };
+$('#head').onclick = e => { const b = e.target.dataset.by; if (!b) return; T.by = b; T.order = []; $$('#head button').forEach(x => x.classList.toggle('on', x.dataset.by === b)); draw() };
+$('#find').oninput = e => { T.find = e.target.value.trim(); draw() };
+addEventListener('keydown', e => {
+  if (e.key === 'Escape'){ if (T.sure) calmDown(); else if (T.find){ $('#find').value = T.find = ''; draw() } }
+  else if (e.key.length === 1 && !e.ctrlKey && !e.altKey && !e.target.closest('button,input')) $('#find').focus();
+});
+addEventListener('contextmenu', e => { if (!e.target.closest('input')) e.preventDefault() });
+addEventListener('resize', () => { if (T.m) for (const c of Object.values(cards)) if (!c.el.hidden) plot(c.el.querySelector('canvas'), c, 46); if (T.big) plot($('#big canvas'), cards[T.big], 190, true) });
+
+window.fromNative = m => {
+  if (m.t === 'about') T.about = m;
+  if (m.t === 'icons'){ Object.assign(T.icons, m.map); draw() }
+  if (m.t === 'list'){ T.m = m; T.rows = m.rows; load(m); draw() }
+  if (m.t === 'end') toast(m.denied && !m.done ? 'Windows не разрешает: нужны права администратора' : m.denied ? 'Завершено не всё: часть процессов защищена' : 'Завершено');
+};
+native({ t:'tasks', do:'ready' });
+</script>
+</body>
+</html>

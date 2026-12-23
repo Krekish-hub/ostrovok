@@ -1,0 +1,422 @@
+//! Диспетчер задач: что запущено, сколько берёт, и завершение по просьбе человека.
+//! Поток живёт, только пока открыто окно диспетчера, и отдыхает, пока оно свёрнуто.
+use crate::{sensors, start, Msg};
+use serde_json::{json, Map, Value};
+use std::collections::{HashMap, HashSet};
+use std::ffi::c_void;
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::time::{Duration, Instant};
+use tao::event_loop::EventLoopProxy;
+use windows::core::{w, BOOL, HSTRING, PCWSTR, PWSTR};
+use windows::Win32::Foundation::*;
+use windows::Win32::NetworkManagement::IpHelper::{FreeMibTable, GetIfTable2};
+use windows::Win32::Storage::FileSystem::*;
+use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+use windows::Win32::System::Registry::*;
+use windows::Win32::System::SystemInformation::*;
+use windows::Win32::System::Threading::*;
+use windows::Win32::System::IO::DeviceIoControl;
+use windows::Win32::UI::Shell::{SHCreateItemFromParsingName, ShellExecuteW, IShellItem};
+use windows::Win32::UI::WindowsAndMessaging::*;
+
+pub enum Cmd {
+    /// Страница готова и ждёт первый список.
+    Ready,
+    Icons(Vec<String>),
+    /// Номер процесса и время его запуска: номер мог достаться уже другой программе.
+    End(Vec<(u32, i64)>),
+    Reveal(String),
+    Close,
+}
+
+/// Начало SYSTEM_PROCESS_INFORMATION: в открытых заголовках часть полей названа Reserved.
+#[repr(C)]
+struct Raw {
+    next: u32,
+    threads: u32,
+    private: i64,
+    faults: u32,
+    peak_threads: u32,
+    cycles: u64,
+    created: i64,
+    user: i64,
+    kernel: i64,
+    name: UNICODE_STRING,
+    priority: i32,
+    pid: usize,
+    parent: usize,
+    handles: u32,
+    session: u32,
+    key: usize,
+    peak_virtual: usize,
+    virtual_size: usize,
+    page_faults: u32,
+    peak_set: usize,
+    set: usize,
+    quota: [usize; 4],
+    pagefile: usize,
+    peak_pagefile: usize,
+    private_pages: usize,
+    ops: [i64; 3],
+    read: i64,
+    written: i64,
+}
+
+#[link(name = "ntdll")]
+unsafe extern "system" {
+    fn NtQuerySystemInformation(class: i32, out: *mut c_void, len: u32, need: *mut u32) -> i32;
+}
+
+struct Proc {
+    pid: u32,
+    parent: u32,
+    created: i64,
+    time: i64,
+    memory: i64,
+    io: i64,
+    threads: u32,
+    name: String,
+}
+
+/// Все процессы одним запросом: прав на каждый из них для этого не нужно.
+fn processes() -> Vec<Proc> {
+    let mut buf: Vec<u64> = vec![0; 1 << 17];
+    loop {
+        let mut need = 0;
+        let r = unsafe { NtQuerySystemInformation(5, buf.as_mut_ptr() as _, (buf.len() * 8) as u32, &mut need) };
+        if r == STATUS_INFO_LENGTH_MISMATCH.0 && buf.len() < 1 << 23 {
+            buf = vec![0; (need as usize / 8 + 8192).max(buf.len() * 2)];
+        } else if r < 0 {
+            return Vec::new();
+        } else {
+            break;
+        }
+    }
+    let mut out = Vec::new();
+    let mut at = buf.as_ptr() as *const u8;
+    loop {
+        // записи выровнены по 8 байтам, а имя лежит в том же буфере
+        let r = unsafe { &*(at as *const Raw) };
+        if r.pid != 0 {
+            let name = if r.name.Buffer.is_null() { String::new() } else { String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(r.name.Buffer.0, r.name.Length as usize / 2) }) };
+            let name = if r.pid == 4 { "System".into() } else { name };
+            out.push(Proc { pid: r.pid as u32, parent: r.parent as u32, created: r.created, time: r.user + r.kernel, memory: r.private, io: r.read + r.written, threads: r.threads, name });
+        }
+        if r.next == 0 {
+            return out;
+        }
+        at = unsafe { at.add(r.next as usize) };
+    }
+}
+
+fn path(pid: u32) -> Option<String> {
+    unsafe {
+        let p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let mut name = vec![0u16; 1024];
+        let mut n = name.len() as u32;
+        let ok = QueryFullProcessImageNameW(p, PROCESS_NAME_WIN32, PWSTR(name.as_mut_ptr()), &mut n).is_ok();
+        let _ = CloseHandle(p);
+        ok.then(|| String::from_utf16_lossy(&name[..n as usize]))
+    }
+}
+
+/// Название из свойств файла: «Google Chrome», а не «chrome.exe».
+fn describe(path: &str) -> Option<String> {
+    let file = HSTRING::from(path);
+    unsafe {
+        let size = GetFileVersionInfoSizeW(&file, None);
+        if size == 0 {
+            return None;
+        }
+        let mut data = vec![0u8; size as usize];
+        GetFileVersionInfoW(&file, None, size, data.as_mut_ptr() as _).ok()?;
+        let (mut p, mut n) = (std::ptr::null_mut(), 0);
+        if !VerQueryValueW(data.as_ptr() as _, w!("\\VarFileInfo\\Translation"), &mut p, &mut n).as_bool() || n < 4 {
+            return None;
+        }
+        let lang = *(p as *const [u16; 2]);
+        let key = HSTRING::from(format!("\\StringFileInfo\\{:04x}{:04x}\\FileDescription", lang[0], lang[1]));
+        if !VerQueryValueW(data.as_ptr() as _, &key, &mut p, &mut n).as_bool() || n < 2 {
+            return None;
+        }
+        let text = String::from_utf16_lossy(std::slice::from_raw_parts(p as *const u16, n as usize));
+        Some(text.trim_end_matches('\0').trim().to_string()).filter(|t| !t.is_empty())
+    }
+}
+
+/// Без этих процессов Windows не работает: завершить их диспетчер не предлагает.
+const VITAL: [&str; 17] = [
+    "system", "registry", "secure system", "memory compression", "memcompression", "smss.exe", "csrss.exe", "wininit.exe", "winlogon.exe", "services.exe", "lsass.exe",
+    "lsaiso.exe", "fontdrvhost.exe", "dwm.exe", "svchost.exe", "sihost.exe", "explorer.exe",
+];
+
+fn end(list: &[(u32, i64)]) -> (u32, u32) {
+    let (mut done, mut denied) = (0, 0);
+    let now: HashMap<u32, (i64, String)> = processes().into_iter().map(|p| (p.pid, (p.created, p.name.to_lowercase()))).collect();
+    for (pid, created) in list {
+        // уже закрылся сам, номер занял другой, или без него Windows не работает
+        let Some((at, name)) = now.get(pid) else { continue };
+        if at != created {
+            continue;
+        }
+        if VITAL.contains(&name.as_str()) || *pid == std::process::id() {
+            denied += 1;
+            continue;
+        }
+        unsafe {
+            let Ok(p) = OpenProcess(PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION, false, *pid) else {
+                denied += 1;
+                continue;
+            };
+            let mut critical = BOOL(0);
+            let _ = IsProcessCritical(p, &mut critical);
+            if !critical.as_bool() && TerminateProcess(p, 1).is_ok() {
+                done += 1;
+            } else {
+                denied += 1;
+            }
+            let _ = CloseHandle(p);
+        }
+    }
+    (done, denied)
+}
+
+/// У каких процессов есть окна. Приложения магазина рисует общая рамка, их процесс внутри неё.
+fn windowed() -> HashSet<u32> {
+    start::windows()
+        .into_iter()
+        .map(|(h, _)| unsafe {
+            let inner = FindWindowExW(Some(h), None, w!("Windows.UI.Core.CoreWindow"), PCWSTR::null());
+            let mut pid = 0;
+            GetWindowThreadProcessId(inner.unwrap_or(h), Some(&mut pid));
+            pid
+        })
+        .collect()
+}
+
+#[derive(Default)]
+struct Totals {
+    idle: u64,
+    busy: u64,
+    net: (u64, u64),
+    disk: Option<(i64, i64, i64, i64)>,
+}
+
+/// Счётчики системного диска: прочитано, записано, простой, время запроса.
+fn disk(h: HANDLE) -> Option<(i64, i64, i64, i64)> {
+    let mut out = [0i64; 16];
+    let mut n = 0;
+    const IOCTL_DISK_PERFORMANCE: u32 = 0x70020;
+    unsafe { DeviceIoControl(h, IOCTL_DISK_PERFORMANCE, None, 0, Some(out.as_mut_ptr() as _), 128, Some(&mut n), None) }.ok()?;
+    // BytesRead, BytesWritten, ReadTime, WriteTime, IdleTime, четыре u32, QueryTime
+    Some((out[0], out[1], out[4], out[7]))
+}
+
+fn net() -> (u64, u64) {
+    unsafe {
+        let mut t = std::ptr::null_mut();
+        if GetIfTable2(&mut t).0 != 0 {
+            return (0, 0);
+        }
+        let rows = std::slice::from_raw_parts((*t).Table.as_ptr(), (*t).NumEntries as usize);
+        // только настоящие адаптеры: виртуальные посчитали бы то же самое второй раз
+        let sum = rows.iter().filter(|r| r.InterfaceAndOperStatusFlags._bitfield & 1 != 0).fold((0, 0), |a, r| (a.0 + r.InOctets, a.1 + r.OutOctets));
+        FreeMibTable(t as _);
+        sum
+    }
+}
+
+fn totals(drive: Option<HANDLE>) -> Totals {
+    let (mut idle, mut kernel, mut user) = Default::default();
+    let n = |f: FILETIME| ((f.dwHighDateTime as u64) << 32) | f.dwLowDateTime as u64;
+    unsafe {
+        let _ = GetSystemTimes(Some(&mut idle), Some(&mut kernel), Some(&mut user));
+    }
+    Totals { idle: n(idle), busy: n(kernel) + n(user), net: net(), disk: drive.and_then(disk) }
+}
+
+fn cpu_name() -> String {
+    let mut buf = [0u16; 128];
+    let mut n = 256;
+    let r = unsafe { RegGetValueW(HKEY_LOCAL_MACHINE, w!("HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0"), w!("ProcessorNameString"), RRF_RT_REG_SZ, None, Some(buf.as_mut_ptr() as _), Some(&mut n)) };
+    if r.is_err() {
+        return String::new();
+    }
+    String::from_utf16_lossy(&buf[..n as usize / 2]).trim_end_matches('\0').split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Что известно о программе, пока открыто окно.
+struct About {
+    key: String,
+    name: String,
+}
+
+#[derive(Default)]
+struct Group {
+    name: String,
+    window: bool,
+    system: bool,
+    vital: bool,
+    cpu: f64,
+    memory: i64,
+    io: f64,
+    list: Vec<Value>,
+}
+
+pub fn watch(p: EventLoopProxy<Msg>, commands: Receiver<Cmd>, window: isize) {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+    }
+    let say = |v: Value| p.send_event(Msg::ToTasks(v)).is_ok();
+    let windir = std::env::var("SystemRoot").unwrap_or("C:\\Windows".into()).to_lowercase() + "\\";
+    let card = sensors::card();
+    let drive = unsafe { CreateFileW(w!("\\\\.\\PhysicalDrive0"), 0, FILE_SHARE_READ | FILE_SHARE_WRITE, None, OPEN_EXISTING, FILE_FLAGS_AND_ATTRIBUTES(0), None) }.ok();
+    let cores = std::thread::available_parallelism().map_or(1, |n| n.get()) as f64;
+    let mut names: HashMap<String, String> = HashMap::new();
+    let mut known: HashMap<(u32, i64), About> = HashMap::new();
+    let mut last: HashMap<(u32, i64), (i64, i64)> = HashMap::new();
+    let (mut before, mut at) = (totals(drive), Instant::now());
+    let mut ready = false;
+    let mut next = Instant::now();
+    loop {
+        let wait = next.saturating_duration_since(Instant::now());
+        match commands.recv_timeout(wait) {
+            Ok(Cmd::Ready) => {
+                ready = true;
+                say(json!({"t": "about", "cpu": cpu_name(), "cores": cores}));
+                // первый замер нужен как точка отсчёта, второй через треть секунды уже с нагрузкой
+                next = Instant::now() + Duration::from_millis(350);
+            }
+            Ok(Cmd::Icons(keys)) => {
+                let mut map = Map::new();
+                for k in keys.into_iter().filter(|k| names.contains_key(k)) {
+                    let icon = unsafe { SHCreateItemFromParsingName::<_, _, IShellItem>(&HSTRING::from(&k), None) }.ok().and_then(|i| start::icon(&i, 48));
+                    map.insert(k, json!(icon));
+                }
+                say(json!({"t": "icons", "map": map}));
+                continue;
+            }
+            Ok(Cmd::End(list)) => {
+                let (done, denied) = end(&list);
+                say(json!({"t": "end", "done": done, "denied": denied}));
+                next = Instant::now() + Duration::from_millis(250);
+                continue;
+            }
+            Ok(Cmd::Reveal(key)) => {
+                if names.contains_key(&key) {
+                    let args = HSTRING::from(format!("/select,\"{key}\""));
+                    unsafe { ShellExecuteW(None, w!("open"), w!("explorer.exe"), &args, None, SW_SHOWNORMAL) };
+                }
+                continue;
+            }
+            Ok(Cmd::Close) | Err(RecvTimeoutError::Disconnected) => {
+                if let Some(d) = drive {
+                    let _ = unsafe { CloseHandle(d) };
+                }
+                return;
+            }
+            Err(RecvTimeoutError::Timeout) => next = Instant::now() + Duration::from_millis(1000),
+        }
+        // свёрнутому окну цифры не нужны
+        if unsafe { IsIconic(HWND(window as _)) }.as_bool() {
+            continue;
+        }
+        let all = processes();
+        let now = totals(drive);
+        let spent = at.elapsed().as_secs_f64().max(0.05);
+        at = Instant::now();
+        let by: HashMap<u32, usize> = all.iter().enumerate().map(|(n, p)| (p.pid, n)).collect();
+        for p in &all {
+            known.entry((p.pid, p.created)).or_insert_with(|| {
+                let key = path(p.pid).unwrap_or_default();
+                let short = p.name.trim_end_matches(".exe").to_string();
+                let name = if key.is_empty() { short } else { names.entry(key.clone()).or_insert_with(|| describe(&key).unwrap_or(short)).clone() };
+                About { key: if key.is_empty() { p.name.clone() } else { key }, name }
+            });
+        }
+        known.retain(|k, _| by.get(&k.0).is_some_and(|n| all[*n].created == k.1));
+        let open = windowed();
+        let mut groups: HashMap<String, Group> = HashMap::new();
+        for p in &all {
+            // страницы WebView2 показываем у программы, которая их открыла
+            let mut host = p;
+            for _ in 0..6 {
+                if !host.name.eq_ignore_ascii_case("msedgewebview2.exe") {
+                    break;
+                }
+                match by.get(&host.parent).map(|n| &all[*n]).filter(|h| h.created <= host.created) {
+                    Some(h) => host = h,
+                    None => break,
+                }
+            }
+            let Some(about) = known.get(&(host.pid, host.created)) else { continue };
+            let (cpu, io) = last.get(&(p.pid, p.created)).map_or((0.0, 0.0), |l| {
+                (((p.time - l.0) as f64 / 1e7 / spent / cores * 100.0).clamp(0.0, 100.0), ((p.io - l.1) as f64 / spent).max(0.0))
+            });
+            let g = groups.entry(about.key.to_lowercase()).or_default();
+            if g.list.is_empty() {
+                g.name = about.name.clone();
+                g.system = about.key.to_lowercase().starts_with(&windir) || !about.key.contains('\\');
+            }
+            g.window |= open.contains(&p.pid);
+            g.vital |= VITAL.contains(&p.name.to_lowercase().as_str()) || p.pid == std::process::id();
+            g.cpu += cpu;
+            g.memory += p.memory;
+            g.io += io;
+            g.list.push(json!([p.pid, p.created.to_string(), p.name, (cpu * 10.0).round() / 10.0, p.memory, io as u64]));
+        }
+        let keys: HashMap<String, &String> = known.values().map(|a| (a.key.to_lowercase(), &a.key)).collect();
+        let rows: Vec<Value> = groups
+            .into_iter()
+            .map(|(k, g)| json!({"k": keys.get(&k), "n": g.name, "w": g.window, "s": g.system, "v": g.vital, "c": (g.cpu * 10.0).round() / 10.0, "m": g.memory, "d": g.io as u64, "p": g.list}))
+            .collect();
+        let mut mem = MEMORYSTATUSEX { dwLength: size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
+        let _ = unsafe { GlobalMemoryStatusEx(&mut mem) };
+        let passed = now.busy.saturating_sub(before.busy).max(1);
+        let idle = now.idle.saturating_sub(before.idle).min(passed);
+        let rate = |a: u64, b: u64| (a.saturating_sub(b) as f64 / spent) as u64;
+        let disk = now.disk.zip(before.disk).map(|(n, b)| {
+            let quiet = (n.2 - b.2) as f64 / (n.3 - b.3).max(1) as f64;
+            json!({"read": rate(n.0 as u64, b.0 as u64), "write": rate(n.1 as u64, b.1 as u64), "busy": ((1.0 - quiet) * 100.0).clamp(0.0, 100.0).round()})
+        });
+        let v = json!({
+            "t": "list", "rows": rows,
+            "cpu": 100.0 - (idle as f64 * 1000.0 / passed as f64).round() / 10.0,
+            "ram": [mem.ullTotalPhys - mem.ullAvailPhys, mem.ullTotalPhys], "disk": disk,
+            "net": [rate(now.net.0, before.net.0), rate(now.net.1, before.net.1)],
+            "gpu": card.as_ref().map(|c| sensors::read(Some(c))),
+            "count": all.len(), "threads": all.iter().map(|p| p.threads as u64).sum::<u64>(), "up": unsafe { GetTickCount64() } / 1000,
+        });
+        last = all.iter().map(|p| ((p.pid, p.created), (p.time, p.io))).collect();
+        before = now;
+        if ready && !say(v) {
+            return;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn own_process() {
+        // поля структуры стоят на своих местах: находим себя и сверяем с тем, что говорит Windows
+        let me = processes().into_iter().find(|p| p.pid == std::process::id()).expect("me");
+        assert!(me.name.to_lowercase().ends_with(".exe") && me.memory > 1 << 18 && me.time >= 0 && me.threads > 0);
+        let (mut c, mut e, mut k, mut u) = Default::default();
+        unsafe { GetProcessTimes(GetCurrentProcess(), &mut c, &mut e, &mut k, &mut u) }.unwrap();
+        assert_eq!(me.created, ((c.dwHighDateTime as i64) << 32) | c.dwLowDateTime as i64);
+    }
+
+    #[test]
+    fn ends_only_the_right_one() {
+        let mut child = std::process::Command::new("ping").args(["-n", "30", "127.0.0.1"]).stdout(std::process::Stdio::null()).spawn().unwrap();
+        let p = processes().into_iter().find(|p| p.pid == child.id()).expect("child");
+        assert_eq!(end(&[(p.pid, p.created + 1)]), (0, 0)); // номер тот же, а программа другая
+        assert_eq!(end(&[(4, processes().iter().find(|p| p.pid == 4).unwrap().created)]), (0, 1)); // System не трогаем
+        assert!(child.try_wait().unwrap().is_none());
+        assert_eq!(end(&[(p.pid, p.created)]), (1, 0));
+        child.wait().unwrap();
+    }
+}

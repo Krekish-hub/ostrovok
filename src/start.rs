@@ -145,6 +145,11 @@ unsafe extern "system" fn each(h: HWND, out: LPARAM) -> BOOL {
 /// Окна, которые есть и на панели задач, от последнего к давним.
 pub fn windows() -> Vec<(HWND, String)> {
     unsafe {
+        let title = |h| {
+            let mut t = [0u16; 200];
+            let n = GetWindowTextW(h, &mut t) as usize;
+            String::from_utf16_lossy(&t[..n])
+        };
         let mut all: Vec<HWND> = Vec::new();
         let _ = EnumWindows(Some(each), LPARAM(&mut all as *mut _ as isize));
         all.retain(|&h| {
@@ -154,14 +159,9 @@ pub fn windows() -> Vec<(HWND, String)> {
             let mut cloaked = 0u32; // свёрнутые в фон приложения магазина и другие рабочие столы
             let _ = DwmGetWindowAttribute(h, DWMWA_CLOAKED, &mut cloaked as *mut _ as *mut c_void, 4);
             let own = GetWindow(h, GW_OWNER).is_ok_and(|o| !o.is_invalid());
-            IsWindowVisible(h).as_bool() && cloaked == 0 && pid != GetCurrentProcessId() && style & WS_EX_TOOLWINDOW.0 == 0
+            IsWindowVisible(h).as_bool() && cloaked == 0 && (pid != GetCurrentProcessId() || title(h) == "Диспетчер") && style & WS_EX_TOOLWINDOW.0 == 0
                 && style & WS_EX_NOACTIVATE.0 == 0 && (!own || style & WS_EX_APPWINDOW.0 != 0)
         });
-        let title = |h| {
-            let mut t = [0u16; 200];
-            let n = GetWindowTextW(h, &mut t) as usize;
-            String::from_utf16_lossy(&t[..n])
-        };
         all.into_iter().map(|h| (h, title(h))).filter(|(_, t)| !t.is_empty() && t != "Program Manager").collect()
     }
 }

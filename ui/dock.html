@@ -18,6 +18,8 @@ svg{display:block;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:
 .it{position:absolute;left:0;bottom:8px;width:44px;height:62px;transform-origin:50% 100%}
 .pic{position:absolute;left:0;bottom:11px;width:44px;height:44px;transform-origin:50% 100%;display:grid;place-items:center;will-change:transform}
 .pic img{width:44px;height:44px;-webkit-user-drag:none;transition:filter .15s}
+.it.held{z-index:2}
+.it.held .pic{filter:drop-shadow(0 6px 8px #0009)}
 .it:active .pic img,.it:active .tool{filter:brightness(.7)}
 .stub,.tool{width:40px;height:40px;border-radius:12px;background:var(--fill);display:grid;place-items:center;font-size:17px;font-weight:600}
 .tool{color:var(--ink);transition:background .2s,filter .15s}
@@ -114,6 +116,7 @@ const tools = {
   start:{ name:'Пуск', html: svg('<rect x="4" y="4" width="6.500" height="6.500" rx="2"/><rect x="13.500" y="4" width="6.500" height="6.500" rx="2"/><rect x="4" y="13.500" width="6.500" height="6.500" rx="2"/><rect x="13.500" y="13.500" width="6.500" height="6.500" rx="2"/>') },
   lang:{ name:'Сменить раскладку', html:'' },
   quick:{ name:'Сеть, звук и Bluetooth', html: svg('<path d="M3.500 9.500a12.500 12.500 0 0 1 17 0M6.500 13a8 8 0 0 1 11 0M9.500 16.300a3.700 3.700 0 0 1 5 0"/><circle cx="12" cy="19" r=".6"/>') },
+  tasks:{ name:'Диспетчер задач', html: svg('<path d="M3.500 12.500h4l2.500-7 4 13 2.500-6h4"/>') },
   tray:{ name:'Значки у часов', html: svg('<path d="M12 4v8M8.500 7.500 12 4l3.500 3.500"/><rect x="3.500" y="15.500" width="17" height="5" rx="2"/>') },
 };
 const items = new Map();                                 // ключ -> элемент со своим размером и местом
@@ -123,7 +126,7 @@ function wanted(){
   const pins = D.pins.filter(id => D.names[id]), run = [...new Set(D.run.map(w => w.key))].filter(k => !pins.includes(k));
   // новые программы встают в конец и потом места не меняют
   run.sort((a, b) => (items.get(a)?.born ?? Infinity) - (items.get(b)?.born ?? Infinity));
-  return ['#start', '|1', ...pins, ...(run.length ? ['|2', ...run] : []), '|3', '#lang', '#quick', '#tray'];
+  return ['#start', '|1', ...pins, ...(run.length ? ['|2', ...run] : []), '|3', '#tasks', '#lang', '#quick', '#tray'];
 }
 let born = 0;
 function make(key){
@@ -198,7 +201,9 @@ function frame(now){
       if (t >= 1 && !it.wait || t > 9){ it.hop = 0; y = 0 } else if (Math.floor(t) !== it.n){ it.n = Math.floor(t); if (!it.wait && t >= 1){ it.hop = 0; y = 0 } }
       busy = true;
     }
-    it.el.style.transform = `translateX(${it.x + it.off - ICON / 2}px)`; it.el.style.opacity = it.a;
+    const held = D.drag?.moved && D.drag.it === it && D.mouse != null;      // взятый значок едет за курсором
+    it.lift = near(it.lift || 0, held ? 1 : 0, 18); y += it.lift * 9;
+    it.el.style.transform = `translateX(${(held ? D.mouse : it.x + it.off) - ICON / 2}px)`; it.el.style.opacity = it.a;
     if (it.pic) it.pic.style.transform = `translateY(${-y}px) scale(${it.s * (.4 + .6 * it.a)})`;
   }
   tip(); area(b);
@@ -227,6 +232,7 @@ function tip(){
 /* ---------- мышь ---------- */
 function press(it){
   if (it.tool === 'quick') return quick(!D.quick, it);
+  if (it.tool === 'tasks') return native({ t:'tasks' });
   if (it.tool){ native({ t:'dock', do: it.tool }); if (!calm.matches && it.tool === 'start'){ it.hop = performance.now(); it.n = 0; kick() } return }
   const w = wins(it.key);
   if (!w.length){ native({ t:'dock', do:'launch', id: it.key }); it.wait = true; it.n = 0; if (!calm.matches) it.hop = performance.now(); setTimeout(() => it.wait = false, 5000); kick(); return }
@@ -317,10 +323,17 @@ addEventListener('pointermove', e => {
   D.mouse = e.clientX; if (!window.ipc) { const o = innerHeight - e.clientY < 92 || !!D.menu || D.quick; if (o !== D.over) window.fromNative({ t:'hover', on:o }) }
   const g = D.drag;
   if (g && (g.moved || Math.abs(e.clientX - g.x) > 7)){
-    g.moved = true; const to = under();
-    if (to && to !== g.it && D.pins.includes(to.key) && Date.now() - (g.at || 0) > 160){
-      g.at = Date.now(); const p = D.pins.filter(k => k !== g.it.key), n = p.indexOf(to.key);
-      p.splice(D.pins.indexOf(g.it.key) < D.pins.indexOf(to.key) ? n + 1 : n, 0, g.it.key); D.pins = p; draw();
+    if (g.it.tool){ D.drag = null; return kick() }
+    g.moved = true; g.it.el.classList.add('held'); const to = under();
+    // среди закреплённых меняем место или закрепляем, среди остальных открытых меняем порядок
+    if (to && to !== g.it && !to.tool && !g.it.tool && Date.now() - (g.at || 0) > 160){
+      if (D.pins.includes(to.key) && D.names[g.it.key]){
+        g.at = Date.now(); const from = D.pins.indexOf(g.it.key), p = D.pins.filter(k => k !== g.it.key), n = p.indexOf(to.key);
+        p.splice(from >= 0 && from < D.pins.indexOf(to.key) ? n + 1 : n, 0, g.it.key); D.pins = p; draw();
+      } else if (!D.pins.includes(to.key) && !D.pins.includes(g.it.key)){
+        g.at = Date.now(); const run = order.slice(order.indexOf('|2') + 1, order.indexOf('|3')), ages = run.map(k => items.get(k).born), n = run.indexOf(to.key);
+        run.splice(run.indexOf(g.it.key), 1); run.splice(n, 0, g.it.key); run.forEach((k, i) => items.get(k).born = ages[i]); draw();
+      }
     }
   }
   kick();
@@ -333,7 +346,7 @@ addEventListener('pointerdown', e => {
 });
 addEventListener('pointerup', e => {
   const g = D.drag; D.drag = null; if (!g || e.button) return;
-  if (g.moved) store.set('pins', D.pins); else if (under() === g.it) press(g.it);
+  if (g.moved){ store.set('pins', D.pins); if (D.mouse != null) g.it.off = D.mouse - g.it.x; g.it.el.classList.remove('held') } else if (under() === g.it) press(g.it);
   kick();
 });
 addEventListener('auxclick', e => { const it = under(); if (e.button === 1 && it && !it.tool && D.names[it.key]) native({ t:'dock', do:'launch', id: it.key }) });
@@ -348,7 +361,7 @@ let leaveT, earlyT;
 window.fromNative = m => {
   if (m.t === 'hover'){
     clearTimeout(leaveT); D.over = m.on; if (m.x != null) D.mouse = m.x;
-    if (!m.on){ D.drag = null; if (D.menu || D.quick) leaveT = setTimeout(() => { menu(null); quick(false) }, D.quick ? 700 : 350) }
+    if (!m.on){ if (D.drag?.moved) D.drag.it.el.classList.remove('held'); D.drag = null; if (D.menu || D.quick) leaveT = setTimeout(() => { menu(null); quick(false) }, D.quick ? 700 : 350) }
     reveal(); kick();
   }
   if (m.t === 'vol' && Q.busy !== 'vol'){ Q.vol = { v: m.v, mute: m.mute }; level('vol') }
