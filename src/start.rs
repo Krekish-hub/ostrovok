@@ -194,7 +194,7 @@ pub fn apps() -> Result<Vec<App>> {
             const ARGS: PROPERTYKEY = PROPERTYKEY { fmtid: GUID::from_u128(0x436F2667_14E2_4FEB_B30A_146C53B5B674), pid: 100 };
             let Some(exe) = &exe else { continue };
             // один exe с разными ключами это разные программы: сайты-приложения Chrome, профили
-            if junk(&name, exe) || known.contains(exe) && property(&item, &ARGS).is_none() || !std::path::Path::new(exe).exists() {
+            if junk(&name, exe) || known.contains(exe) && property(&item, &ARGS).is_none() || !distant(exe) && !std::path::Path::new(exe).exists() {
                 continue;
             }
             known.insert(exe.clone());
@@ -314,24 +314,34 @@ unsafe extern "system" fn each(h: HWND, out: LPARAM) -> BOOL {
     true.into()
 }
 
+/// Путь ведёт на сетевой диск: выключенный сервер отвечал бы на вопрос о файле десятки секунд.
+fn distant(path: &str) -> bool {
+    path.starts_with("\\\\") || path.get(..3).is_some_and(|root| unsafe { windows::Win32::Storage::FileSystem::GetDriveTypeW(&HSTRING::from(root)) } == 4)
+}
+
 /// Окна, которые есть и на панели задач, от последнего к давним.
 pub fn windows() -> Vec<(HWND, String)> {
     unsafe {
         let title = |h| {
             let mut t = [0u16; 200];
-            let n = GetWindowTextW(h, &mut t) as usize;
+            // GetWindowText о нашем собственном окне спросил бы главный поток, а тот может ждать нас
+            let n = InternalGetWindowText(h, &mut t).max(0) as usize;
             String::from_utf16_lossy(&t[..n])
         };
         let mut all: Vec<HWND> = Vec::new();
         let _ = EnumWindows(Some(each), LPARAM(&mut all as *mut _ as isize));
         all.retain(|&h| {
+            // невидимых окон в системе сотни: дальше о них не спрашиваем
+            if !IsWindowVisible(h).as_bool() {
+                return false;
+            }
             let style = GetWindowLongPtrW(h, GWL_EXSTYLE) as u32;
             let mut pid = 0;
             GetWindowThreadProcessId(h, Some(&mut pid));
             let mut cloaked = 0u32; // свёрнутые в фон приложения магазина и другие рабочие столы
             let _ = DwmGetWindowAttribute(h, DWMWA_CLOAKED, &mut cloaked as *mut _ as *mut c_void, 4);
             let own = GetWindow(h, GW_OWNER).is_ok_and(|o| !o.is_invalid());
-            IsWindowVisible(h).as_bool() && cloaked == 0 && (pid != GetCurrentProcessId() || title(h) == "Диспетчер") && style & WS_EX_TOOLWINDOW.0 == 0
+            cloaked == 0 && (pid != GetCurrentProcessId() || title(h) == "Диспетчер") && style & WS_EX_TOOLWINDOW.0 == 0
                 && style & WS_EX_NOACTIVATE.0 == 0 && (!own || style & WS_EX_APPWINDOW.0 != 0)
         });
         all.into_iter().map(|h| (h, title(h))).filter(|(_, t)| !t.is_empty() && t != "Program Manager").collect()
@@ -395,9 +405,16 @@ pub fn watch(p: EventLoopProxy<Msg>, commands: Receiver<Cmd>) {
     let speed = |p| unsafe {
         let _ = SetThreadPriority(GetCurrentThread(), p);
     };
+    let mut queue = std::collections::VecDeque::new();
+    let launch = |id: &str| {
+        unsafe {
+            let _ = AllowSetForegroundWindow(ASFW_ANY);
+        }
+        sys::open(&address(id));
+    };
     loop {
         speed(THREAD_PRIORITY_NORMAL);
-        let cmd = match commands.recv_timeout(wait) {
+        let cmd = match queue.pop_front().map_or_else(|| commands.recv_timeout(wait), Ok) {
             Ok(c) => c,
             Err(RecvTimeoutError::Timeout) if known.is_empty() => {
                 speed(THREAD_PRIORITY_LOWEST);
@@ -411,10 +428,7 @@ pub fn watch(p: EventLoopProxy<Msg>, commands: Receiver<Cmd>) {
             Cmd::Launch(id) => {
                 // сразу после запуска список ещё не собран, а программу могли закрепить только что
                 if known.iter().any(|(k, _)| *k == id) || apps().is_ok_and(|all| all.iter().any(|a| a.id == id)) {
-                    unsafe {
-                        let _ = AllowSetForegroundWindow(ASFW_ANY);
-                    }
-                    sys::open(&address(&id));
+                    launch(&id);
                 }
             }
             Cmd::Window(h) => unsafe {
@@ -444,6 +458,13 @@ pub fn watch(p: EventLoopProxy<Msg>, commands: Receiver<Cmd>) {
                 let fresh: Vec<_> = all.iter().filter(|a| !known.iter().any(|(k, _)| *k == a.id)).collect();
                 say(json!({"t": "apps", "list": names.iter().map(|(id, name)| json!({"id": id, "name": name})).collect::<Vec<_>>()}));
                 for part in fresh.chunks(8) {
+                    // значков сотни, а щелчок по программе ждать их не должен
+                    while let Ok(c) = commands.try_recv() {
+                        match c {
+                            Cmd::Launch(id) if all.iter().any(|a| a.id == id) => launch(&id),
+                            c => queue.push_back(c),
+                        }
+                    }
                     let list: Vec<_> = part.iter().filter_map(|a| Some(json!({"id": a.id, "url": icon(&a.item, SIDE)?}))).collect();
                     if !say(json!({"t": "icons", "list": list})) {
                         return;
@@ -487,9 +508,15 @@ pub fn watch_hotkey(p: EventLoopProxy<Msg>) {
 static BEFORE: AtomicIsize = AtomicIsize::new(0);
 static SHOWN: AtomicBool = AtomicBool::new(false);
 
+/// Пустое событие мыши: Windows разрешает менять окно впереди тому, кто последним что-то «нажал».
+unsafe fn nudge() {
+    SendInput(&[INPUT { r#type: INPUT_MOUSE, ..Default::default() }], size_of::<INPUT>() as i32);
+}
+
 pub fn remember() {
     SHOWN.store(true, Ordering::Relaxed);
     unsafe {
+        nudge(); // иначе tao нажимает ради этого Alt, и окно уходит в режим меню
         let h = GetForegroundWindow();
         let mut pid = 0;
         GetWindowThreadProcessId(h, Some(&mut pid));
@@ -516,12 +543,28 @@ pub fn closed(keep: bool) {
 /// Возвращаем, только если клавиатура ещё у островка: иначе человек уже выбрал другое окно.
 fn give_back() {
     unsafe {
-        let mut pid = 0;
-        GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut pid));
         let h = HWND(BEFORE.swap(0, Ordering::Relaxed) as _);
-        if pid == GetCurrentProcessId() && !h.is_invalid() {
-            let _ = SetForegroundWindow(h);
+        let ours = || {
+            let mut pid = 0;
+            GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut pid));
+            pid == GetCurrentProcessId()
+        };
+        if !ours() || h.is_invalid() {
+            return;
         }
+        let _ = SetForegroundWindow(h);
+        // Win нажали второй раз: страница как раз получает клавиатуру обратно и тянет нас вперёд. Просим, пока не выйдет
+        let to = h.0 as isize;
+        std::thread::spawn(move || {
+            for _ in 0..20 {
+                std::thread::sleep(Duration::from_millis(30));
+                if SHOWN.load(Ordering::Relaxed) || !ours() {
+                    return;
+                }
+                nudge();
+                let _ = SetForegroundWindow(HWND(to as _));
+            }
+        });
     }
 }
 

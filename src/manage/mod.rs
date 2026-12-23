@@ -382,7 +382,7 @@ impl View {
 
     fn save(&self) {
         let _ = std::fs::create_dir_all(crate::sys::data_dir());
-        let _ = std::fs::write(keep_file(), json!({"place": self.place, "full": self.full}).to_string());
+        crate::sys::keep(&keep_file(), &json!({"place": self.place, "full": self.full}).to_string());
     }
 
     /// Просьба к потоку с данными.
@@ -413,6 +413,9 @@ impl View {
                 self.about = (text(&v["cpu"]), v["cores"].as_f64().unwrap_or(0.0) as u64);
                 self.ours = v["ours"].as_bool();
                 self.ours_k = Glide::at((self.ours == Some(true)) as u8 as f32);
+                if v["old"] == true {
+                    self.say("Замену диспетчера Windows пора обновить", Some("Обновить"));
+                }
             }
             "list" => self.listed(v),
             "boot" => self.boot(&v["list"]),
@@ -752,7 +755,9 @@ impl View {
                 self.say("Windows спросит разрешение", None);
             }
             Id::Act => {
-                self.toast = None;
+                if self.toast.take().is_some_and(|t| t.act == Some("Обновить")) {
+                    return self.ask(Cmd::Replace(true));
+                }
                 let list = std::mem::take(&mut self.ended);
                 if !list.is_empty() {
                     self.ask(Cmd::Force(list));

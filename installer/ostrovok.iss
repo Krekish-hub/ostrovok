@@ -55,6 +55,9 @@ const
   RunKey = 'Software\Microsoft\Windows\CurrentVersion\Run';
   WM_CLOSE = 16;
 
+var
+  Placed: Boolean;
+
 function IsUpdate: Boolean;
 var I: Integer;
 begin
@@ -111,6 +114,18 @@ begin
     Result := 'Проводник островка ещё копирует файлы. Дождитесь конца и запустите установку снова.';
 end;
 
+// Обновление не встало (файл занят, не дождались проводника), а островок уже закрылся: открываем прежний.
+procedure DeinitializeSetup;
+var Code: Integer;
+begin
+  if not IsUpdate or Placed then Exit;
+  try
+    if FileExists(ExpandConstant('{app}\ostrovok.exe')) then
+      Exec(ExpandConstant('{app}\ostrovok.exe'), '', '', SW_SHOWNORMAL, ewNoWait, Code);
+  except
+  end;
+end;
+
 function InitializeUninstall: Boolean;
 begin
   Result := IslandClosed and WindowClosed('OstrovokManager') and WindowClosed('OstrovokFiles');
@@ -122,6 +137,7 @@ procedure CurStepChanged(CurStep: TSetupStep);
 var Exe: String;
 begin
   if CurStep <> ssPostInstall then Exit;
+  Placed := True;
   Exe := '"' + ExpandConstant('{app}\ostrovok.exe') + '"';
   if IsUpdate then
   begin

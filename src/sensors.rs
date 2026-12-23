@@ -8,7 +8,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::os::windows::process::CommandExt;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::atomic::Ordering;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tao::event_loop::EventLoopProxy;
 use windows::core::{s, w, PCSTR};
 use windows::Win32::Foundation::HMODULE;
@@ -131,8 +131,32 @@ impl Drop for Gpu {
     }
 }
 
-pub fn read(gpu: Option<&mut Gpu>) -> Value {
-    let mut v = gpu.and_then(|g| g.read()).unwrap_or(json!({}));
+/// Помощник мог закрыться, а драйвер обновиться: тогда берём нового, но не чаще раза в минуту.
+#[derive(Default)]
+pub struct Video {
+    gpu: Option<Gpu>,
+    failed: Option<Instant>,
+}
+
+impl Video {
+    pub fn with(gpu: Option<Gpu>) -> Video {
+        Video { failed: gpu.is_none().then(Instant::now), gpu }
+    }
+
+    fn read(&mut self) -> Option<Value> {
+        if self.gpu.is_none() && self.failed.is_none_or(|t| t.elapsed() > Duration::from_secs(60)) {
+            *self = Video::with(Gpu::new());
+        }
+        let v = self.gpu.as_mut()?.read().filter(|v| v.as_object().is_some_and(|o| o.values().any(|v| !v.is_null())));
+        if v.is_none() {
+            *self = Video::with(None);
+        }
+        v
+    }
+}
+
+pub fn read(card: &mut Video) -> Value {
+    let mut v = card.read().unwrap_or(json!({}));
     let mut disk = None;
     unsafe {
         let root: Vec<u16> = std::env::var("SystemDrive").unwrap_or("C:".into()).encode_utf16().chain([92, 0]).collect();
@@ -148,12 +172,12 @@ pub fn read(gpu: Option<&mut Gpu>) -> Value {
 
 pub fn watch(p: EventLoopProxy<Msg>) {
     let mut sent = Value::Null;
-    let mut gpu: Option<Option<Gpu>> = None;
+    let mut card: Option<Video> = None;
     std::thread::sleep(Duration::from_secs(3)); // не мешаем запуску
     loop {
         // первый раз читаем сразу: интерфейсу нужно знать, что вообще есть; в игре на весь экран не читаем
         if sent.is_null() || WANTED.get() && !crate::HIDDEN.load(Ordering::Relaxed) {
-            let v = read(gpu.get_or_insert_with(Gpu::new).as_mut());
+            let v = read(card.get_or_insert_default());
             if v != sent {
                 if p.send_event(Msg::ToUi(v.clone())).is_err() {
                     return;
@@ -163,10 +187,10 @@ pub fn watch(p: EventLoopProxy<Msg>) {
         }
         if WANTED.get() {
             std::thread::sleep(Duration::from_secs(2));
-        } else if gpu.is_some() {
+        } else if card.is_some() {
             // островок часто открывают несколько раз подряд, поэтому отпускаем помощника не сразу
             if !WANTED.wait(Some(Duration::from_secs(20))) {
-                gpu = None;
+                card = None;
             }
         } else {
             WANTED.wait(None);
@@ -175,5 +199,5 @@ pub fn watch(p: EventLoopProxy<Msg>) {
 }
 
 pub fn probe() -> String {
-    read(Gpu::new().as_mut()).to_string()
+    read(&mut Video::default()).to_string()
 }

@@ -86,7 +86,12 @@ struct State {
     at: POINT,
     explorer: isize,
     created: u32,
+    /// Список уже скоро уйдёт панели.
+    soon: bool,
 }
+
+/// Нужен ли панели список значков. Живёт дольше окна: его могли пересоздать, а панель повторно не попросит.
+static OPENED: AtomicBool = AtomicBool::new(false);
 
 thread_local! {
     // Пока ждём ответа Проводника, Windows может отдать нам следующее сообщение, поэтому во время ожидания не занято
@@ -230,8 +235,9 @@ impl State {
         }
     }
 
-    fn later(&self) {
-        if self.open {
+    fn later(&mut self) {
+        // значок с быстрой анимацией меняется чаще срока: заново его не отсчитываем, иначе он не наступит никогда
+        if self.open && !std::mem::replace(&mut self.soon, true) {
             unsafe { SetTimer(Some(HWND(HOST.load(Ordering::Relaxed) as _)), SAY, 120, None) };
         }
     }
@@ -302,6 +308,10 @@ fn stay_first(host: HWND) {
             if now != 0 {
                 let _ = SetPropW(host, BAND, Some(GetPropW(HWND(now as _), BAND)));
             }
+            static MET: AtomicBool = AtomicBool::new(false);
+            if now != 0 && MET.swap(true, Ordering::Relaxed) {
+                bar::tell(serde_json::json!({"t": "again"}));
+            }
             let created = with(|s| s.created).unwrap_or(0);
             let _ = SendNotifyMessageW(HWND_BROADCAST, created, WPARAM(0), LPARAM(0));
         }
@@ -345,6 +355,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESU
                         Cmd::Open(on) => {
                             with(|s| {
                                 s.open = on;
+                                OPENED.store(on, Ordering::Relaxed);
                                 if on {
                                     s.say();
                                 } else {
@@ -369,7 +380,12 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESU
                 TOP => stay_first(h),
                 SAY => {
                     let _ = KillTimer(Some(h), SAY);
-                    with(|s| if s.open { s.say() });
+                    with(|s| {
+                        s.soon = false;
+                        if s.open {
+                            s.say();
+                        }
+                    });
                 }
                 _ => {
                     let _ = KillTimer(Some(h), BACK);
@@ -406,7 +422,7 @@ pub fn watch() {
         RegisterClassW(&class); // при повторном включении класс уже есть
         let (wide, high) = (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
         let created = RegisterWindowMessageW(w!("TaskbarCreated"));
-        STATE.with(|s| *s.borrow_mut() = Some(State { list: Vec::new(), next: 0, open: false, at: POINT::default(), explorer: 0, created }));
+        STATE.with(|s| *s.borrow_mut() = Some(State { list: Vec::new(), next: 0, open: OPENED.load(Ordering::Relaxed), at: POINT::default(), explorer: 0, created, soon: false }));
         let Ok(host) = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, w!("Shell_TrayWnd"), None, WS_POPUP, 0, high - 48, wide, 48, None, None, Some(module.into()), None) else { return };
         // программы с меньшими правами тоже должны достучаться
         let _ = ChangeWindowMessageFilterEx(host, WM_COPYDATA, MSGFLT_ALLOW, None);

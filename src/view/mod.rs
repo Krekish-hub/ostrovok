@@ -146,7 +146,7 @@ pub fn adopt(v: &Value) {
     let mut v = v.clone();
     v["by"] = match v["by"].as_str() { Some("t") => 1, Some("s") => 2, _ => 0 }.into();
     let _ = std::fs::create_dir_all(crate::sys::data_dir());
-    let _ = std::fs::write(keep_file(), v.to_string());
+    crate::sys::keep(&keep_file(), &v.to_string());
 }
 
 fn keep_file() -> std::path::PathBuf {
@@ -169,7 +169,7 @@ impl Keep {
         }
     }
     fn save(&self) {
-        let _ = std::fs::write(keep_file(), json!({"grid": self.grid, "side": self.side, "by": self.by, "up": self.up, "hidden": self.hidden, "pins": self.pins, "place": self.place, "full": self.full}).to_string());
+        crate::sys::keep(&keep_file(), &json!({"grid": self.grid, "side": self.side, "by": self.by, "up": self.up, "hidden": self.hidden, "pins": self.pins, "place": self.place, "full": self.full}).to_string());
     }
 }
 

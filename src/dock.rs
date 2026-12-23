@@ -84,6 +84,14 @@ fn front() -> HWND {
     unsafe { GetForegroundWindow() }
 }
 
+/// Окно рабочего стола. До Windows 11 24H2 значки с живыми обоями переезжают из Progman в отдельное окно WorkerW.
+fn desk() -> HWND {
+    let now = front();
+    let mut class = [0u16; 16];
+    let n = unsafe { GetClassNameW(now, &mut class) } as usize;
+    if String::from_utf16_lossy(&class[..n]) == "WorkerW" { now } else { unsafe { GetShellWindow() } }
+}
+
 /// Что впереди: окно из списка, 0 (рабочий стол) или -1 (ничего из этого). Окно свернули, а нового активного Windows
 /// не назвала: раньше док и дальше считал его активным, и щелчок сворачивал уже свёрнутое вместо того, чтобы показать.
 fn ahead(now: isize, shell: isize, before: isize, seen: impl Fn(isize) -> bool) -> isize {
@@ -121,7 +129,8 @@ fn show(h: HWND) {
         }
         let _ = SetForegroundWindow(h);
         sleep(Duration::from_millis(40));
-        if front() != h {
+        // окну с правами администратора просьба развернуться могла и не дойти
+        if front() != h || IsIconic(h).as_bool() {
             SwitchToThisWindow(h, true); // Windows могла отказать: щелчок по панели не делает нас активной программой
         }
         if let Some((r, to)) = strayed(h) {
@@ -332,7 +341,7 @@ pub fn watch(commands: Receiver<Cmd>) {
             continue;
         }
         let seen = |h: isize| list.iter().any(|w| w.0 .0 as isize == h && !unsafe { IsIconic(w.0) }.as_bool());
-        before = ahead(front().0 as isize, unsafe { GetShellWindow() }.0 as isize, before, seen);
+        before = ahead(front().0 as isize, desk().0 as isize, before, seen);
         let run: Vec<_> = list
             .iter()
             .map(|(h, title)| {
@@ -344,7 +353,8 @@ pub fn watch(commands: Receiver<Cmd>) {
             alive.look(&apps);
         }
         // программы у часов: без стрелки они живут прямо в доке
-        let icons = tray::OWNERS.lock().unwrap().clone();
+        let mut icons = tray::OWNERS.lock().unwrap().clone();
+        icons.retain(|i| unsafe { IsWindow(Some(HWND(i.1 as _))) }.as_bool()); // программу могли снять, и значок она не убрала
         beside.retain(|h, _| icons.iter().any(|i| i.1 == *h));
         let icons: Vec<_> = icons
             .into_iter()

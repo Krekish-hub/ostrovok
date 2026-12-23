@@ -403,7 +403,7 @@ impl View {
     }
 
     /// Ставит окно на место, если оно сбилось, и просит у Windows полосу внизу экрана.
-    fn seat(&mut self) {
+    pub(super) fn seat(&mut self) {
         let (s, size, k) = (self.spot, self.size(), self.unit());
         let bottom = s.y + s.h;
         let want = RECT { left: s.x + (s.w - size.0 as i32) / 2, top: bottom - size.1 as i32, right: 0, bottom };

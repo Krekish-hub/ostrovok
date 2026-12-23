@@ -262,6 +262,7 @@ nav button.icon sup{position:absolute;right:1px;top:-1px;margin:0;line-height:1}
 .power #powers{opacity:1;visibility:inherit;transform:none;transition:opacity .25s,transform .45s var(--out)}
 .power #apps{opacity:0;transform:scale(1.05);pointer-events:none}
 #powers button{height:84px;border-radius:16px;background:var(--fill);display:grid;place-items:center;align-content:center;gap:8px;font-size:11.5px;transition:background .2s,transform .3s var(--out)}
+#powers button[data-pw=real]{display:none}#powers.five button[data-pw=real]{display:flex;grid-column:1/-1;justify-self:center;height:30px;border-radius:15px;padding:0 14px 0 10px}#powers.five button[data-pw=real] svg{width:16px;height:16px}
 #powers button:hover{background:#ffffff2b}#powers button:active{transform:scale(.94)}#powers button.sure{background:var(--warn)}
 #wins{height:36px;margin-top:8px;gap:4px}
 #wins button{position:relative;width:33px;height:33px;border-radius:10px;display:grid;place-items:center;flex:none;transition:background .2s}
@@ -410,7 +411,7 @@ nav .nest{display:block;width:24px;height:24px;margin:0 auto}
     <div id="pages">
       <section class="page" id="p-start">
         <div class="row" style="gap:8px"><label class="row find"><svg width="15" height="15" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.500"/><path d="m16 16 4 4"/></svg><input id="a-find" placeholder="Найти программу" spellcheck="false" autocomplete="off" aria-label="Найти программу"></label><button class="off" id="a-power" aria-label="Питание"><svg width="16" height="16" viewBox="0 0 24 24"><path d="M12 4v7M7.500 6.800a7 7 0 1 0 9 0"/></svg></button></div>
-        <div class="stage"><div id="apps" class="scroll"></div><div id="powers"><button data-pw="lock"><svg width="20" height="20" viewBox="0 0 24 24"><rect x="5.500" y="11" width="13" height="9" rx="2.500"/><path d="M8.500 11V8a3.500 3.500 0 0 1 7 0v3"/></svg><span>Блокировка</span></button><button data-pw="sleep"><svg width="20" height="20" viewBox="0 0 24 24"><path d="M19.500 14.500A8 8 0 0 1 9.500 4.500a8 8 0 1 0 10 10z"/></svg><span>Сон</span></button><button data-pw="restart"><svg width="20" height="20" viewBox="0 0 24 24"><path d="M19 12a7 7 0 1 1-2-4.900L19.500 9.500M19.500 5v4.500H15"/></svg><span>Перезагрузка</span></button><button data-pw="off"><svg width="20" height="20" viewBox="0 0 24 24"><path d="M12 4v7M7.500 6.800a7 7 0 1 0 9 0"/></svg><span>Выключение</span></button></div></div>
+        <div class="stage"><div id="apps" class="scroll"></div><div id="powers"><button data-pw="lock"><svg width="20" height="20" viewBox="0 0 24 24"><rect x="5.500" y="11" width="13" height="9" rx="2.500"/><path d="M8.500 11V8a3.500 3.500 0 0 1 7 0v3"/></svg><span>Блокировка</span></button><button data-pw="sleep"><svg width="20" height="20" viewBox="0 0 24 24"><path d="M19.500 14.500A8 8 0 0 1 9.500 4.500a8 8 0 1 0 10 10z"/></svg><span>Сон</span></button><button data-pw="restart"><svg width="20" height="20" viewBox="0 0 24 24"><path d="M19 12a7 7 0 1 1-2-4.900L19.500 9.500M19.500 5v4.500H15"/></svg><span>Перезагрузка</span></button><button data-pw="off"><svg width="20" height="20" viewBox="0 0 24 24"><path d="M12 4v7M7.500 6.800a7 7 0 1 0 9 0"/></svg><span>Выключение</span></button><button data-pw="real"><svg width="20" height="20" viewBox="0 0 24 24"><path d="M5 5h6v6H5zM13 5h6v6h-6zM5 13h6v6H5zM13 13h6v6h-6z"/></svg><span>Пуск Windows</span></button></div></div>
         <div id="wins" class="row"></div>
       </section>
 
@@ -436,6 +437,7 @@ nav .nest{display:block;width:24px;height:24px;margin:0 auto}
           <span class="row" style="gap:8px" id="t-run" hidden><button class="pill" id="t-reset">Сброс</button><button class="pill main" id="t-pause">Пауза</button></span>
         </div>
         <div class="row presets"><button class="pill" data-min="1">1 мин</button><button class="pill" data-min="5">5 мин</button><button class="pill" data-min="15">15 мин</button><button class="pill" data-min="25">25 мин</button><button class="pill" data-min="60">1 час</button></div>
+        <div class="row set" style="margin-top:9px">Звук, когда время выйдет<button class="sw" role="switch" id="s-sound" aria-label="Звук, когда время выйдет"></button></div>
       </section>
 
       <section class="page" id="p-shelf">
@@ -452,7 +454,7 @@ nav .nest{display:block;width:24px;height:24px;margin:0 auto}
         <div class="row set">Показывать новый трек<button class="sw" role="switch" id="s-track" aria-label="Показывать новый трек"></button></div>
 
         <div class="row set"><span class="row" style="gap:7px">Панель внизу<button class="pill" id="to-dock" hidden style="height:20px;padding:0 9px;font-size:11px">Вид</button></span><div class="row seg" id="s-bar" role="radiogroup" aria-label="Панель внизу"><i></i><button role="radio" data-bar="win">Windows</button><button role="radio" data-bar="none">Нет</button><button role="radio" data-bar="dock">Док</button></div></div>
-        <div class="row set">Звук таймера<button class="sw" role="switch" id="s-sound" aria-label="Звук таймера"></button></div>
+        <div class="row set">Клавиша Win открывает наш «Пуск»<button class="sw" role="switch" id="s-win" aria-label="Клавиша Win открывает наш «Пуск»"></button></div>
         <div class="row set">Обновляться без вопросов<button class="sw" role="switch" id="s-upd" aria-label="Обновляться без вопросов"></button></div>
         <div class="row more" style="margin-top:9px"><button class="pill" data-to="look">Вид</button><button class="pill" data-to="pet">Питомец</button><button class="pill" data-to="wall">Обои</button><button class="pill" id="to-rings">Кружки</button></div>
         <div class="row more" style="margin-top:6px"><button class="pill" id="s-update" style="flex:1.7">Обновления</button><button class="pill" id="quit" aria-label="Закрыть островок">Закрыть</button></div>
@@ -661,7 +663,7 @@ function ring(name, pct, color){
 /* ---------- состояние ---------- */
 const S = { hover:false, open:false, tab:'home', popup:null, access:null, list:[], seen:0,
   sys:{ cpu:0, ram:0, batt:null, ac:false }, vol:0, mute:false, bright:null, auto:false,
-  shift: store.get('shift', 0), screen: store.get('screen', ''), upd: store.get('upd', true), bar: ['none','dock'].includes(store.get('bar', 'win')) ? store.get('bar') : 'win', pet: store.get('pet', true), files:[], near:false, hint:false, over:false, media:null, live:false, track: store.get('track', true),
+  shift: store.get('shift', 0), screen: store.get('screen', ''), upd: store.get('upd', true), win: store.get('win', false), bar: ['none','dock'].includes(store.get('bar', 'win')) ? store.get('bar') : 'win', pet: store.get('pet', true), files:[], near:false, hint:false, over:false, media:null, live:false, track: store.get('track', true),
   notes: store.get('notes', true), sound: store.get('sound', true), mins: store.get('mins', 5), timer: store.get('timer', null) };
 
 /* ---------- обложка перелетает между видами ---------- */
@@ -1021,7 +1023,7 @@ function startShown(on){
   if (on){
     A.keep = false; find.value = ''; powers(false); drawApps(true); drawWins();
     native({ t:'focus', on:true }); native({ t:'start', do:'open' }); setTimeout(() => A.held && find.focus(), 30);
-  } else { find.blur(); native({ t:'focus', on:false, keep: !!A.keep }) }
+  } else { A.gone = performance.now(); find.blur(); native({ t:'focus', on:false, keep: !!A.keep }) }
 }
 function closeStart(keep){ A.keep = keep; S.open = false; render() }
 function launch(b){
@@ -1069,6 +1071,7 @@ $('#powers').onclick = e => {
     b._was = label.textContent; label.textContent = 'Точно?'; b.classList.add('sure');
     b._t = setTimeout(() => { b._t = 0; b.classList.remove('sure'); label.textContent = b._was }, 3000); return;
   }
+  if (what === 'real'){ closeStart(); setTimeout(native, 200, { t:'instead', do:'real' }); return }
   native({ t:'start', do:'power', id: what }); closeStart();
 };
 grid.addEventListener('contextmenu', e => { const b = e.target.closest('.app'); if (b) pinApp(b) });
@@ -1091,7 +1094,8 @@ addEventListener('pointerup', () => {
   if (A.moved){ const here = [...grid.querySelectorAll('.app.pin')].map(b => b._a.id); setPins([...here, ...pinned().filter(p => !here.includes(p))]) }
 });
 function startEvent(m){
-  if (m.t === 'hotkey'){ if (A.held) closeStart(); else openTab('start') }
+  // Win при открытом «Пуске»: системный на миг забирает клавиатуру, и наш мог закрыться сам чуть раньше сообщения
+  if (m.t === 'hotkey'){ if (A.held || m.win && performance.now() - A.gone < 400) closeStart(); else openTab('start') }
   if (m.t === 'wins'){ A.wins = m.list; if (A.held) drawWins() }
   if (m.t === 'nodock') setBar('win');
   if (m.t === 'pins'){ A.pins = m.list; store.set('pins', A.pins); if (A.held && !find.value) drawApps() }     // закрепили в нижней панели
@@ -1563,6 +1567,7 @@ function onUpdate(m){
   if (m.state === 'found'){ newer = m; updButton(); if (!m.asked && !m.own) offer() }       // own: поставится само, когда за компьютером никого нет
   if (m.state === 'none'){ newer = null; updButton('Новее нет', 3000) }
   if (m.state === 'offline') updButton('Нет связи', 3000);
+  if (m.state === 'busy') updView('Проводник ещё копирует', 'Обновите, когда он закончит', 'info', 6000);
   if (m.state === 'failed') updView('Не удалось обновить', 'Проверьте интернет и попробуйте позже', 'info', 6000);
 }
 function onVersion(v){
@@ -1588,7 +1593,7 @@ $('#d-hide').onclick = () => { dockLook.hide = !dockLook.hide; store.set('dock',
 for (const k of ['size', 'grow']) $('#d-' + k).onclick = e => { const n = [...$('#d-' + k).querySelectorAll('button')].indexOf(e.target.closest('button')); if (n >= 0 && n !== dockLook[k]){ dockLook[k] = n; store.set('dock', dockLook); keep(); lookDock() } };
 for (const t of ['tasks', 'files']) $('#to-' + t).onclick = () => { native({ t }); S.open = false; render() };
 $('#to-dock').onclick = () => openTab('dock'); lookDock();
-function settings(){ $('#to-dock').hidden = S.bar !== 'dock'; $('#s-upd').ariaChecked = S.upd; $$('#s-bar button').forEach((b, n) => { b.ariaChecked = b.dataset.bar === S.bar; if (b.dataset.bar === S.bar) $('#s-bar').style.setProperty('--at', n) }); $('#s-track').ariaChecked = S.track; $('#s-pet').ariaChecked = S.pet; $('#s-auto').ariaChecked = S.auto; $('#s-notes').ariaChecked = S.notes; $('#s-sound').ariaChecked = S.sound }
+function settings(){ $('#to-dock').hidden = S.bar !== 'dock'; $('#s-upd').ariaChecked = S.upd; $$('#s-bar button').forEach((b, n) => { b.ariaChecked = b.dataset.bar === S.bar; if (b.dataset.bar === S.bar) $('#s-bar').style.setProperty('--at', n) }); $('#s-track').ariaChecked = S.track; $('#s-pet').ariaChecked = S.pet; $('#s-auto').ariaChecked = S.auto; $('#s-notes').ariaChecked = S.notes; $('#s-sound').ariaChecked = S.sound; $('#s-win').ariaChecked = !!S.win; $('#powers').classList.toggle('five', !!S.win) }
 $('#s-auto').onclick = () => { S.auto = !S.auto; native({ t:'autostart', on: S.auto }); settings() };
 $('#s-notes').onclick = () => { S.notes = !S.notes; store.set('notes', S.notes); settings() };
 $('#s-pet').onclick = () => showPet(!S.pet);
@@ -1636,6 +1641,7 @@ function sharePins(){ if (S.bar === 'dock' && !A.pins && A.all.length) setPins(p
 function setBar(v){ S.bar = v; store.set('bar', v); sharePins(); native({ t:'taskbar', mode: v }); settings() }
 $('#s-bar').onclick = e => { const v = e.target.closest('button')?.dataset.bar; if (v && v !== S.bar) setBar(v) };
 $('#s-sound').onclick = () => { S.sound = !S.sound; store.set('sound', S.sound); settings() };
+$('#s-win').onclick = () => { S.win = !S.win; store.set('win', S.win); native({ t:'instead', on: S.win }); settings() };
 $('#quit').onclick = () => native({ t:'quit' });
 
 /* ---------- клики ---------- */
@@ -1708,6 +1714,7 @@ if (S.shift || S.screen) native({ t:'move', x: S.shift, screen: S.screen });
 // первое наведение не должно ждать, пока браузер впервые нарисует раскрытые виды
 setTimeout(() => { if (scene.startsWith('idle')){ const v = [$('#v-peek'), $('#v-open')]; v.forEach(e => e.classList.add('warm')); setTimeout(() => v.forEach(e => e.classList.remove('warm')), 300) } }, 1500);
 native({ t:'update', do:'auto', on: S.upd });
+if (S.win) native({ t:'instead', on:true });
 keep(); native({ t:'taskbar', mode: S.bar });   // «win» вернёт панель Windows, если прошлый запуск оборвался
 </script>
 </body>

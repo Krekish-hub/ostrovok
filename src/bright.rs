@@ -353,6 +353,8 @@ pub fn watch(p: EventLoopProxy<Msg>, wanted: Receiver<u32>) {
     let wmi = connect().ok();
     let read_panel = || wmi.as_ref().and_then(|s| panel_get(s).ok());
     let mut panel = read_panel();
+    // у настольного компьютера встроенного экрана нет, и каждый вопрос о нём Windows записывает в журнал как ошибку
+    let mut asked = Instant::now();
     let name = wmi.as_ref().and_then(panel_name);
     recover();
     let mut screens = Screens { soft: wish(), ..Default::default() };
@@ -388,7 +390,14 @@ pub fn watch(p: EventLoopProxy<Msg>, wanted: Receiver<u32>) {
                 shown = Some(v);
             }
             Err(RecvTimeoutError::Timeout) => {
-                panel = read_panel();
+                if panel.is_some() || count() != plugged || asked.elapsed() > Duration::from_secs(600) {
+                    panel = read_panel();
+                    asked = Instant::now();
+                }
+                // в игре на весь экран мониторы не трогаем
+                if crate::HIDDEN.load(std::sync::atomic::Ordering::Relaxed) {
+                    continue;
+                }
                 // мониторы подключают и отключают, но часто их опрашивать нельзя: DDC/CI медленный
                 if scanned.elapsed() > Duration::from_secs(30) || count() != plugged {
                     plugged = count();

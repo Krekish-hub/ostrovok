@@ -38,8 +38,30 @@ pub fn single_instance() -> bool {
         // дескриптор намеренно не закрываем: он живёт, пока жива программа
         // отладочную копию можно запустить рядом с настоящей: OSTROVOK_SIDE=1 и своя папка в LOCALAPPDATA
         let side = if cfg!(debug_assertions) { std::env::var("OSTROVOK_SIDE").unwrap_or_default() } else { String::new() };
-        let mutex = CreateMutexW(None, false, &HSTRING::from(format!("Local\\OstrovokIsland{side}")));
-        mutex.is_ok() && GetLastError() != ERROR_ALREADY_EXISTS
+        // «--again»: нас запустил прежний островок после сбоя движка и ещё закрывается
+        let until = Instant::now() + Duration::from_secs(if std::env::args().any(|a| a == "--again") { 15 } else { 0 });
+        loop {
+            let mutex = CreateMutexW(None, false, &HSTRING::from(format!("Local\\OstrovokIsland{side}")));
+            let taken = GetLastError() == ERROR_ALREADY_EXISTS;
+            let Ok(mutex) = mutex else { return false };
+            if !taken {
+                return true;
+            }
+            let _ = CloseHandle(mutex);
+            if Instant::now() > until {
+                return false;
+            }
+            sleep(Duration::from_millis(200));
+        }
+    }
+}
+
+/// Запись настроек целиком: рядом и потом на место. Погаснет свет посреди записи, останутся прежние.
+pub fn keep(path: &std::path::Path, text: &str) {
+    let _ = std::fs::create_dir_all(data_dir());
+    let part = path.with_extension("part");
+    if std::fs::write(&part, text).is_ok() && std::fs::rename(&part, path).is_err() {
+        let _ = std::fs::write(path, text);
     }
 }
 
@@ -309,7 +331,10 @@ pub fn watch_system(p: Proxy) {
         before = now;
         let (batt, ac) = battery();
         let v = json!({"t": "sys", "cpu": 100 - idle * 100 / total, "ram": ram(), "batt": batt, "ac": ac});
-        if v != sent {
+        // свёрнутый островок мелкие изменения всё равно не показывает, а под игрой не показывает ничего
+        let far = |k: &str| (v[k].as_f64().unwrap_or(-9.0) - sent[k].as_f64().unwrap_or(-9.0)).abs() > 2.0;
+        let worth = crate::OPEN.load(Ordering::Relaxed) || far("cpu") || far("ram") || v["batt"] != sent["batt"] || v["ac"] != sent["ac"];
+        if v != sent && worth && !crate::HIDDEN.load(Ordering::Relaxed) {
             ui(&p, v.clone());
             sent = v;
         }

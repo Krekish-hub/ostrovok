@@ -365,7 +365,7 @@ pub fn watch(tell: Tell, commands: Receiver<Cmd>, window: isize) {
     let windir = std::env::var("SystemRoot").unwrap_or("C:\\Windows".into()).to_lowercase() + "\\";
     // драйвер видеокарты просыпается дольше всего остального: список его не ждёт
     let mut waking = Some(std::thread::spawn(sensors::Gpu::new));
-    let mut gpu = None;
+    let mut card = None;
     let drive = unsafe { CreateFileW(w!("\\\\.\\PhysicalDrive0"), 0, FILE_SHARE_READ | FILE_SHARE_WRITE, None, OPEN_EXISTING, FILE_FLAGS_AND_ATTRIBUTES(0), None) }.ok();
     let cores = std::thread::available_parallelism().map_or(1, |n| n.get()) as f64;
     let mut known = Known::default();
@@ -374,7 +374,7 @@ pub fn watch(tell: Tell, commands: Receiver<Cmd>, window: isize) {
     // первый замер нужен как точка отсчёта. Пока узнаём названия программ, набегает нагрузка для второго
     let first = processes();
     let mut last = counted(&first);
-    tell(json!({"t": "about", "cpu": cpu_name(), "cores": cores, "ours": startup::replaced()}));
+    tell(json!({"t": "about", "cpu": cpu_name(), "cores": cores, "ours": startup::replaced(), "old": startup::stale()}));
     known.meet(&first);
     let (mut next, mut turn) = (at + Duration::from_millis(200), 0);
     loop {
@@ -428,7 +428,7 @@ pub fn watch(tell: Tell, commands: Receiver<Cmd>, window: isize) {
             }
         }
         if waking.as_ref().is_some_and(|w| w.is_finished()) {
-            gpu = waking.take().and_then(|w| w.join().ok()).flatten();
+            card = waking.take().map(|w| sensors::Video::with(w.join().ok().flatten()));
         }
         // свёрнутому окну цифры не нужны
         if unsafe { IsIconic(HWND(window as _)) }.as_bool() {
@@ -490,7 +490,7 @@ pub fn watch(tell: Tell, commands: Receiver<Cmd>, window: isize) {
             "cpu": 100.0 - (idle as f64 * 1000.0 / passed as f64).round() / 10.0,
             "ram": [mem.ullTotalPhys - mem.ullAvailPhys, mem.ullTotalPhys], "disk": disk,
             "net": [rate(now.net.0, before.net.0), rate(now.net.1, before.net.1)],
-            "gpu": sensors::read(gpu.as_mut()), "wait": waking.is_some(),
+            "gpu": card.as_mut().map(sensors::read), "wait": waking.is_some(),
             "count": all.len(), "threads": all.iter().map(|p| p.threads as u64).sum::<u64>(), "up": unsafe { GetTickCount64() } / 1000,
         });
         last = counted(&all);

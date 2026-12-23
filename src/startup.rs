@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicIsize, Ordering};
 use windows::core::{w, HSTRING, PCWSTR, PWSTR};
 use windows::Win32::Foundation::*;
+use windows::Win32::Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW, VS_FIXEDFILEINFO};
 use windows::Win32::System::Diagnostics::Debug::{DebugActiveProcessStop, DebugSetProcessKillOnExit};
 use windows::Win32::System::Environment::ExpandEnvironmentStringsW;
 use windows::Win32::System::Registry::*;
@@ -330,7 +331,36 @@ fn install() -> Option<()> {
     if let Some(old) = k.text("Debugger").filter(|t| !t.is_empty() && !t.to_lowercase().contains(HELPER)) {
         k.set_text(BEFORE, &old);
     }
-    k.set_text("Debugger", &format!("\"{}\" --taskmgr", to.display())).then_some(())
+    k.set_text("Debugger", &format!("\"{}\" --taskmgr", to.display())).then_some(())?;
+    // уже открытый диспетчер Windows больше не нужен; права администратора у нас сейчас есть
+    unsafe {
+        if let Ok(h) = FindWindowW(w!("TaskManagerWindow"), None) {
+            let _ = PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0));
+        }
+    }
+    Some(())
+}
+
+/// С какой версии помощник не менялся. Обновляется островок без прав администратора, а помощник лежит там, куда без них не записать.
+const SINCE: (u16, u16, u16) = (1, 10, 0);
+
+/// Замена включена, но помощник старый: в нём остались давно исправленные ошибки.
+pub fn stale() -> bool {
+    replaced() && helper().and_then(|p| version(&p)).is_some_and(|v| v < SINCE)
+}
+
+fn version(file: &Path) -> Option<(u16, u16, u16)> {
+    let file = HSTRING::from(file);
+    unsafe {
+        let mut data = vec![0u8; GetFileVersionInfoSizeW(&file, None) as usize];
+        GetFileVersionInfoW(&file, None, data.len() as u32, data.as_mut_ptr() as _).ok()?;
+        let (mut at, mut n) = (std::ptr::null_mut(), 0);
+        if !VerQueryValueW(data.as_ptr() as _, w!("\\"), &mut at, &mut n).as_bool() || at.is_null() {
+            return None;
+        }
+        let i = (at as *const VS_FIXEDFILEINFO).read_unaligned();
+        Some(((i.dwFileVersionMS >> 16) as u16, i.dwFileVersionMS as u16, (i.dwFileVersionLS >> 16) as u16))
+    }
 }
 
 fn uninstall() -> Option<()> {

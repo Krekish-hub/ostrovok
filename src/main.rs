@@ -8,6 +8,7 @@ mod dock;
 mod field;
 mod files;
 mod folders;
+mod instead;
 mod manage;
 mod media;
 mod mouse;
@@ -37,6 +38,8 @@ use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
 use tao::platform::windows::WindowBuilderExtWindows;
 use tao::monitor::MonitorHandle;
 use tao::window::{Window, WindowBuilder};
+use webview2_com::{Microsoft::Web::WebView2::Win32::*, ProcessFailedEventHandler};
+use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
 use wry::{MemoryUsageLevel, WebContext, WebView, WebViewBuilder, WebViewBuilderExtWindows, WebViewExtWindows};
 
 const HTML: &str = include_str!("../ui/index.html");
@@ -207,6 +210,37 @@ impl Rest {
     }
 }
 
+/// Страница или весь движок WebView2 могут упасть. Страницу начинаем заново, без движка начинаем заново всю программу.
+fn mend(view: &WebView, p: EventLoopProxy<Msg>) {
+    let born = Instant::now();
+    let on = ProcessFailedEventHandler::create(Box::new(move |page, args| {
+        let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
+        if let Some(a) = args {
+            unsafe { a.ProcessFailedKind(&mut kind)? };
+        }
+        match kind {
+            COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED | COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE => {
+                if let Some(page) = page {
+                    unsafe { page.Reload()? };
+                }
+            }
+            COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED => {
+                // падает сразу после запуска: по кругу не пробуем
+                if born.elapsed() > Duration::from_secs(60) {
+                    if let Ok(exe) = std::env::current_exe() {
+                        let _ = std::process::Command::new(exe).arg("--again").spawn();
+                    }
+                }
+                let _ = p.send_event(Msg::Ipc(json!({"t": "quit"})));
+            }
+            _ => {} // остальное движок поднимает сам
+        }
+        Ok(())
+    }));
+    let mut token = 0;
+    let _ = unsafe { view.controller().CoreWebView2().and_then(|c| c.add_ProcessFailed(&on, &mut token)) };
+}
+
 /// Экран для нижней панели: тот же, что у островка.
 fn spot(window: &Window) -> Option<bar::Spot> {
     monitor(window).map(|(m, covered)| bar::Spot { x: m.x, y: m.y, w: m.w, h: m.h, scale: m.scale, covered })
@@ -334,6 +368,7 @@ fn main() {
             .build(&window);
         match made {
             Err(e) if busy(&e) && began.elapsed() < Duration::from_secs(60) => {
+                taskbar::restore(); // после сбоя панель Windows могла остаться спрятанной, а ждать придётся до минуты
                 #[cfg(debug_assertions)]
                 eprintln!("busy after {} ms: {e:?}", began.elapsed().as_millis());
                 // общие настройки движка запомнили прошлую попытку: начинаем с чистых
@@ -343,6 +378,9 @@ fn main() {
             r => break r,
         }
     };
+    if webview.is_err() {
+        taskbar::restore();
+    }
     let webview = match webview {
         Ok(w) => w,
         Err(e) if busy(&e) => {
@@ -356,6 +394,8 @@ fn main() {
             return;
         }
     };
+
+    mend(&webview, proxy.clone());
 
     let (brightness, wanted) = std::sync::mpsc::channel::<u32>();
     let (player, commands) = std::sync::mpsc::channel::<media::Cmd>();
@@ -437,6 +477,7 @@ fn main() {
                 }
             }
             Msg::Ipc(v) => match v["t"].as_str().unwrap_or("") {
+                // страница могла начаться заново после сбоя, но проводка к Windows у программы одна
                 "ready" => {
                     to_ui(json!({"t": "autostart", "on": sys::autostart()}));
                     to_ui(json!({"t": "version", "v": update::VERSION}));
@@ -512,7 +553,14 @@ fn main() {
                     });
                 }
                 "shelf" => match v["do"].as_str().unwrap_or("") {
-                    "open" => shelf::paths(&v).iter().for_each(|p| sys::open(p)),
+                    // сетевая папка может отвечать минуту, островок её ждать не должен
+                    "open" => {
+                        let list = shelf::paths(&v);
+                        std::thread::spawn(move || {
+                            let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+                            list.iter().for_each(|p| sys::open(p));
+                        });
+                    }
                     "check" => {
                         let _ = keeper.send(shelf::Cmd::Check(shelf::paths(&v)));
                     }
@@ -578,6 +626,8 @@ fn main() {
                     std::thread::spawn(move || folders::show(&path, &[]));
                 }
                 "tasks" => drop(std::thread::spawn(manage::open)),
+                "instead" if v["do"] == "real" => instead::real(),
+                "instead" => instead::set(v["on"] == true, &proxy),
                 "dock" => {
                     let h = || v["h"].as_i64().unwrap_or(0) as isize;
                     let what = v["do"].as_str().unwrap_or("");

@@ -381,7 +381,7 @@ unsafe fn wanted(h: HWND) -> bool {
 }
 
 /// Прозрачность чужого окна. Прятать его нельзя, пока Проводник не закончил: он просто покажет его снова.
-unsafe fn veil(h: HWND, on: bool) {
+pub unsafe fn veil(h: HWND, on: bool) {
     let style = GetWindowLongPtrW(h, GWL_EXSTYLE);
     let layer = WS_EX_LAYERED.0 as isize;
     let mut veils = VEILS.lock().unwrap();

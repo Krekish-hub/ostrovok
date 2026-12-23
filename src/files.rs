@@ -18,6 +18,7 @@ use windows::Win32::System::DataExchange::{GetClipboardSequenceNumber, RegisterC
 use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
 use windows::Win32::System::Ole::*;
 use windows::Win32::System::SystemServices::SFGAO_FOLDER;
+use windows::Win32::System::Threading::{CreateEventW, OpenEventW, SYNCHRONIZATION_SYNCHRONIZE};
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -32,19 +33,30 @@ static WEIGH: AtomicU64 = AtomicU64::new(0);
 /// Сколько действий с файлами идёт сейчас: окно закрыли, а копирование должно дойти до конца.
 pub static WORK: AtomicUsize = AtomicUsize::new(0);
 
-struct Working;
+/// Пока работа идёт, существует событие с этим именем: обновление из другого процесса видит, что мешать рано.
+struct Working(HANDLE);
+
+const BUSY: PCWSTR = w!("Local\\OstrovokCopying");
 
 impl Working {
     fn begin() -> Working {
         WORK.fetch_add(1, Ordering::Relaxed);
-        Working
+        Working(unsafe { CreateEventW(None, true, false, BUSY) }.unwrap_or_default())
     }
 }
 
 impl Drop for Working {
     fn drop(&mut self) {
         WORK.fetch_sub(1, Ordering::Relaxed);
+        if !self.0.is_invalid() {
+            let _ = unsafe { CloseHandle(self.0) };
+        }
     }
+}
+
+/// Копирует ли сейчас файлы какое-нибудь окно проводника.
+pub fn copying() -> bool {
+    unsafe { OpenEventW(SYNCHRONIZATION_SYNCHRONIZE, false, BUSY).map(|h| CloseHandle(h)) }.is_ok()
 }
 
 /// Мы сами что-то изменили: перечитать папку сразу.
@@ -136,7 +148,7 @@ fn unpack(owner: isize, path: &str) -> Result<String> {
 }
 
 /// Извлекает архив целиком в папку с его именем рядом с ним.
-fn extract(owner: isize, path: &str) -> Result<Vec<(String, String)>> {
+fn extract(owner: isize, path: &str) -> Result<Vec<Step>> {
     let _busy = Working::begin();
     let from = archive(path).ok_or(windows::core::Error::from(E_INVALIDARG))?;
     let name = Path::new(from).file_stem().unwrap_or_default().to_string_lossy().trim_end_matches(".tar").to_string();
@@ -151,7 +163,7 @@ fn extract(owner: isize, path: &str) -> Result<Vec<(String, String)>> {
     if r.is_err() {
         let _ = std::fs::remove_dir(&to); // удалится, только если пустая
     }
-    r.map(|_| vec![(String::new(), to)])
+    r.map(|_| vec![Step { was: String::new(), now: to, new: true }])
 }
 
 /// Отдельный поток со своим доступом к оболочке: сетевой диск может отвечать секундами.
@@ -171,6 +183,7 @@ fn list(dir: String, id: u64, say: &dyn Fn(Value) -> bool) {
     // архив перечитываем, только когда изменился его файл
     let packed = archive(&dir).map(String::from);
     let mut stamp = None;
+    let mut trouble = "";
     while LIST.load(Ordering::Relaxed) == id {
         let began = Instant::now();
         let fresh = match &packed {
@@ -189,6 +202,7 @@ fn list(dir: String, id: u64, say: &dyn Fn(Value) -> bool) {
             Ok(l) if last.as_ref() != Some(&l) => {
                 say(json!({"t": "list", "id": id, "path": dir, "list": l, "zip": packed}));
                 last = Some(l);
+                trouble = "";
             }
             Ok(_) => {}
             Err(e) => {
@@ -198,8 +212,14 @@ fn list(dir: String, id: u64, say: &dyn Fn(Value) -> bool) {
                     std::io::ErrorKind::Unsupported => "zip",
                     _ => "error",
                 };
-                say(json!({"t": "list", "id": id, "path": dir, "err": why}));
-                return;
+                if trouble != why {
+                    say(json!({"t": "list", "id": id, "path": dir, "err": why}));
+                }
+                if matches!(why, "denied" | "zip") {
+                    return;
+                }
+                // сеть могла пропасть на минуту (например, после сна): пробуем дальше, список вернётся сам
+                (last, stamp, trouble) = (None, None, why);
             }
         }
         // большие и сетевые папки читаем реже
@@ -412,16 +432,44 @@ struct Undo {
 
 static UNDO: Mutex<Option<Undo>> = Mutex::new(None);
 
-/// Что на самом деле сделала Windows: (было, стало).
+/// Что на самом деле сделала Windows: было, стало. `new`: раньше на этом месте ничего не лежало.
+#[derive(Clone)]
+struct Step {
+    was: String,
+    now: String,
+    new: bool,
+}
+
+#[derive(Default)]
+struct Steps {
+    done: Vec<Step>,
+    /// Места, где что-то уже лежало до нас: папка, с которой слили свою, или заменённый файл.
+    had: HashSet<String>,
+}
+
 #[implement(IFileOperationProgressSink)]
-struct Log(Arc<Mutex<Vec<(String, String)>>>);
+struct Log(Arc<Mutex<Steps>>);
 
 impl Log_Impl {
     fn note(&self, was: Ref<IShellItem>, now: Ref<IShellItem>, r: HRESULT) -> Result<()> {
         if let (Some(was), Some(now), true) = (was.as_ref(), now.as_ref(), r.is_ok()) {
-            if let (Some(a), Some(b)) = (start::place(was), start::place(now)) {
-                self.0.lock().unwrap().push((a, b));
+            if let (Some(was), Some(now)) = (start::place(was), start::place(now)) {
+                let mut l = self.0.lock().unwrap();
+                let new = !l.had.contains(&now.to_lowercase());
+                l.done.push(Step { was, now, new });
             }
+        }
+        Ok(())
+    }
+
+    /// Смотрим до начала: занято ли место, куда это ляжет. Кода «слито с папкой» Windows не сообщает (проверено 24.12.2026).
+    fn look(&self, was: Ref<IShellItem>, dir: Option<String>, name: &PCWSTR) -> Result<()> {
+        let Some(was) = was.as_ref().and_then(start::place) else { return Ok(()) };
+        let name = if name.is_null() { String::new() } else { unsafe { name.to_string() }.unwrap_or_default() };
+        let to = Path::new(&dir.unwrap_or_else(|| parent(&was))).join(if name.is_empty() { file_name(&was) } else { name });
+        let low = to.to_string_lossy().to_lowercase();
+        if low != was.to_lowercase() && to.exists() {
+            self.0.lock().unwrap().had.insert(low);
         }
         Ok(())
     }
@@ -435,9 +483,9 @@ impl IFileOperationProgressSink_Impl for Log_Impl {
     fn PostDeleteItem(&self, _: u32, i: Ref<IShellItem>, r: HRESULT, n: Ref<IShellItem>) -> Result<()> { self.note(i, n, r) }
     fn StartOperations(&self) -> Result<()> { Ok(()) }
     fn FinishOperations(&self, _: HRESULT) -> Result<()> { Ok(()) }
-    fn PreRenameItem(&self, _: u32, _: Ref<IShellItem>, _: &PCWSTR) -> Result<()> { Ok(()) }
-    fn PreMoveItem(&self, _: u32, _: Ref<IShellItem>, _: Ref<IShellItem>, _: &PCWSTR) -> Result<()> { Ok(()) }
-    fn PreCopyItem(&self, _: u32, _: Ref<IShellItem>, _: Ref<IShellItem>, _: &PCWSTR) -> Result<()> { Ok(()) }
+    fn PreRenameItem(&self, _: u32, i: Ref<IShellItem>, n: &PCWSTR) -> Result<()> { self.look(i, None, n) }
+    fn PreMoveItem(&self, _: u32, i: Ref<IShellItem>, to: Ref<IShellItem>, n: &PCWSTR) -> Result<()> { self.look(i, to.as_ref().and_then(start::place), n) }
+    fn PreCopyItem(&self, _: u32, i: Ref<IShellItem>, to: Ref<IShellItem>, n: &PCWSTR) -> Result<()> { self.look(i, to.as_ref().and_then(start::place), n) }
     fn PreDeleteItem(&self, _: u32, _: Ref<IShellItem>) -> Result<()> { Ok(()) }
     fn PreNewItem(&self, _: u32, _: Ref<IShellItem>, _: &PCWSTR) -> Result<()> { Ok(()) }
     fn PostNewItem(&self, _: u32, _: Ref<IShellItem>, _: &PCWSTR, _: &PCWSTR, _: u32, _: HRESULT, _: Ref<IShellItem>) -> Result<()> { Ok(()) }
@@ -448,9 +496,9 @@ impl IFileOperationProgressSink_Impl for Log_Impl {
 }
 
 /// Одно действие Windows над файлами. Вопросы и ход работы показывает она сама.
-fn operate(owner: isize, extra: FILEOPERATION_FLAGS, plan: impl FnOnce(&IFileOperation) -> Result<()>) -> Result<Vec<(String, String)>> {
+fn operate(owner: isize, extra: FILEOPERATION_FLAGS, plan: impl FnOnce(&IFileOperation) -> Result<()>) -> Result<Vec<Step>> {
     let _busy = Working::begin();
-    let log = Arc::new(Mutex::new(Vec::new()));
+    let log = Arc::new(Mutex::new(Steps::default()));
     unsafe {
         let op: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)?;
         op.SetOperationFlags(FOF_ALLOWUNDO | FOF_NOCONFIRMMKDIR | FOFX_SHOWELEVATIONPROMPT | extra)?;
@@ -461,7 +509,7 @@ fn operate(owner: isize, extra: FILEOPERATION_FLAGS, plan: impl FnOnce(&IFileOpe
         op.Advise(&sink)?;
         plan(&op)?;
         let done = op.PerformOperations();
-        let log = std::mem::take(&mut *log.lock().unwrap());
+        let log = std::mem::take(&mut log.lock().unwrap().done);
         // человек мог прервать на середине: сделанное всё равно запоминаем
         if log.is_empty() {
             done?;
@@ -482,18 +530,25 @@ fn file_name(path: &str) -> String {
     Path::new(path).file_name().map(|n| n.to_string_lossy().into()).unwrap_or_default()
 }
 
-fn recycle(owner: isize, paths: &[String]) -> Result<Vec<(String, String)>> {
-    operate(owner, FOFX_RECYCLEONDELETE | FOF_NOCONFIRMATION | FOF_WANTNUKEWARNING, |op| paths.iter().try_for_each(|p| unsafe { op.DeleteItem(&item(p)?, None) }))
+/// То, что ещё на месте: один пропавший файл не должен отменять действие со всеми остальными.
+fn there(paths: &[String]) -> Result<Vec<IShellItem>> {
+    let all: Vec<_> = paths.iter().filter_map(|p| start::by_path(p)).collect();
+    if all.is_empty() { Err(ERROR_FILE_NOT_FOUND.into()) } else { Ok(all) }
 }
 
-fn carry(owner: isize, paths: &[String], to: &str, keep: bool) -> Result<Vec<(String, String)>> {
+fn recycle(owner: isize, paths: &[String]) -> Result<Vec<Step>> {
+    let all = there(paths)?;
+    operate(owner, FOFX_RECYCLEONDELETE | FOF_NOCONFIRMATION | FOF_WANTNUKEWARNING, |op| all.iter().try_for_each(|i| unsafe { op.DeleteItem(i, None) }))
+}
+
+fn carry(owner: isize, paths: &[String], to: &str, keep: bool) -> Result<Vec<Step>> {
     let same = paths.iter().all(|p| parent(p).eq_ignore_ascii_case(to.trim_end_matches('\\')) || parent(p).eq_ignore_ascii_case(to));
     if same && !keep {
         return Ok(Vec::new()); // уже там
     }
-    let dir = item(to)?;
+    let (dir, all) = (item(to)?, there(paths)?);
     operate(owner, if same { FOF_RENAMEONCOLLISION } else { FILEOPERATION_FLAGS(0) }, |op| {
-        paths.iter().try_for_each(|p| unsafe { if keep { op.CopyItem(&item(p)?, &dir, None, None) } else { op.MoveItem(&item(p)?, &dir, None, None) } })
+        all.iter().try_for_each(|i| unsafe { if keep { op.CopyItem(i, &dir, None, None) } else { op.MoveItem(i, &dir, None, None) } })
     })
 }
 
@@ -503,18 +558,42 @@ fn record(path: &str) -> Option<String> {
     path.to_lowercase().contains("\\$recycle.bin\\").then(|| name.strip_prefix("$R")).flatten().map(|n| format!("{}\\$I{n}", parent(path)))
 }
 
-fn undo(owner: isize, u: Undo) -> Result<Vec<String>> {
+/// Как вернуть всё назад. Что легло поверх уже бывшего, не трогаем: вместе с ним ушло бы и то, что лежало там раньше.
+/// Содержимое папки отдельно не перечисляем: оно вернётся вместе с ней.
+fn back(what: &str, log: &[Step]) -> Option<Undo> {
+    let new: Vec<_> = log.iter().filter(|s| s.new).map(|s| (s, PathBuf::from(s.now.to_lowercase()))).collect();
+    let all: HashSet<&Path> = new.iter().map(|(_, p)| p.as_path()).collect();
+    let tops: Vec<&Step> = new.iter().filter(|(_, p)| !p.ancestors().skip(1).any(|a| all.contains(a))).map(|(s, _)| *s).collect();
+    let u = match what {
+        "delete" | "move" | "rename" => Undo { back: tops.iter().map(|s| (s.now.clone(), s.was.clone())).collect(), drop: Vec::new() },
+        "copy" | "extract" => Undo { back: Vec::new(), drop: tops.iter().map(|s| s.now.clone()).collect() },
+        _ => return None,
+    };
+    (!tops.is_empty()).then_some(u)
+}
+
+fn undo(owner: isize, u: &Undo) -> Result<Vec<String>> {
     let mut out = Vec::new();
     if !u.drop.is_empty() {
-        recycle(owner, &u.drop)?;
+        out = recycle(owner, &u.drop)?.into_iter().map(|s| s.was).collect();
     }
     if !u.back.is_empty() {
-        let log = operate(owner, FILEOPERATION_FLAGS(0), |op| u.back.iter().try_for_each(|(now, was)| unsafe { op.MoveItem(&item(now)?, &item(&parent(was))?, &HSTRING::from(file_name(was)), None) }))?;
-        for (now, back) in log {
-            if let Some(note) = record(&now) {
+        let all: Vec<_> = u.back.iter().filter_map(|(now, was)| Some((start::by_path(now)?, was))).collect();
+        if all.is_empty() {
+            return Err(ERROR_FILE_NOT_FOUND.into());
+        }
+        let log = operate(owner, FILEOPERATION_FLAGS(0), |op| {
+            all.iter().try_for_each(|(now, was)| unsafe {
+                // папку, из которой всё унесли, Windows убрала: вернём и её
+                let _ = std::fs::create_dir_all(parent(was));
+                op.MoveItem(now, &item(&parent(was))?, &HSTRING::from(file_name(was)), None)
+            })
+        })?;
+        for s in log {
+            if let Some(note) = record(&s.was) {
                 let _ = std::fs::remove_file(note);
             }
-            out.push(back);
+            out.push(s.now);
         }
     }
     Ok(out)
@@ -585,20 +664,17 @@ fn new_item(to: &str, text: bool) -> std::io::Result<String> {
 }
 
 /// Результат действия для страницы: что выделить и можно ли отменить.
-fn finish(say: &dyn Fn(Value) -> bool, what: &str, r: Result<Vec<(String, String)>>) {
+fn finish(say: &dyn Fn(Value) -> bool, what: &str, r: Result<Vec<Step>>) {
     POKE.store(true, Ordering::Relaxed);
     match r {
         Ok(log) => {
-            let undo = match what {
-                "delete" | "move" | "rename" => Undo { back: log.iter().map(|(a, b)| (b.clone(), a.clone())).collect(), drop: Vec::new() },
-                "copy" | "extract" => Undo { back: Vec::new(), drop: log.iter().map(|l| l.1.clone()).collect() },
-                _ => Undo::default(),
-            };
-            let can = !log.is_empty() && what != "undo";
-            if can {
-                *UNDO.lock().unwrap() = Some(undo);
+            let undo = back(what, &log);
+            let can = undo.is_some();
+            // прежнее действие после нового уже не отменяем: Ctrl + Z вернул бы не то, чего ждут
+            if can || what == "delete" || !log.is_empty() {
+                *UNDO.lock().unwrap() = undo;
             }
-            say(json!({"t": "done", "what": what, "n": log.len(), "undo": can, "paths": if what == "delete" { Vec::new() } else { log.iter().map(|l| &l.1).collect::<Vec<_>>() }}));
+            say(json!({"t": "done", "what": what, "n": log.len(), "undo": can, "paths": if what == "delete" { Vec::new() } else { log.iter().map(|l| &l.now).collect::<Vec<_>>() }}));
         }
         Err(e) => {
             // отмену человек видел сам
@@ -702,6 +778,9 @@ pub fn handle(p: &Out, owner: isize, v: &Value) {
             aside(p, move |say| {
             let r = new_item(&to, file);
             POKE.store(true, Ordering::Relaxed);
+            if r.is_ok() {
+                *UNDO.lock().unwrap() = None;
+            }
             say(match r {
                 Ok(p) => json!({"t": "done", "what": "new", "n": 1, "paths": [p]}),
                 Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => json!({"t": "done", "what": "new", "n": 0, "err": "Windows не разрешает ничего создавать здесь"}),
@@ -732,14 +811,21 @@ pub fn handle(p: &Out, owner: isize, v: &Value) {
         }
         "undo" => aside(p, move |say| {
             let Some(u) = UNDO.lock().unwrap().take() else { return };
-            // скопированное ушло в корзину: показать нечего, но сказать надо
-            let gone = if u.back.is_empty() { u.drop.len() } else { 0 };
-            match undo(owner, u) {
-                Ok(_) if gone > 0 => {
+            let r = undo(owner, &u);
+            match r {
+                // скопированное ушло в корзину: показать нечего, но сказать надо
+                Ok(l) if u.back.is_empty() => {
                     POKE.store(true, Ordering::Relaxed);
-                    say(json!({"t": "done", "what": "undo", "n": gone, "paths": []}));
+                    say(json!({"t": "done", "what": "undo", "n": l.len(), "paths": []}));
                 }
-                r => finish(say, "undo", r.map(|l| l.into_iter().map(|p| (String::new(), p)).collect())),
+                r => {
+                    let failed = r.is_err();
+                    finish(say, "undo", r.map(|l| l.into_iter().map(|now| Step { was: String::new(), now, new: true }).collect()));
+                    // не вышло: можно попробовать ещё раз
+                    if failed {
+                        UNDO.lock().unwrap().get_or_insert(u);
+                    }
+                }
             }
         }),
         _ => {}
@@ -798,7 +884,7 @@ mod tests {
         let file = root.join("Файл один.txt");
         std::fs::write(&file, "данные").unwrap();
         let s = |p: &Path| p.to_string_lossy().to_string();
-        let back = |log: Vec<(String, String)>| undo(0, Undo { back: log.into_iter().map(|(a, b)| (b, a)).collect(), drop: Vec::new() }).unwrap();
+        let back = |log: Vec<Step>| undo(0, &super::back("move", &log).unwrap()).unwrap();
 
         let log = carry(0, &[s(&file)], &s(&sub), false).unwrap();
         assert!(!file.exists() && sub.join("Файл один.txt").exists());
@@ -806,13 +892,13 @@ mod tests {
         assert!(file.exists() && !sub.join("Файл один.txt").exists());
 
         let log = carry(0, &[s(&file)], &s(&root), true).unwrap(); // копия рядом получает новое имя
-        assert!(file.exists() && log.len() == 1 && Path::new(&log[0].1).exists() && log[0].1 != s(&file));
-        let copy = log[0].1.clone();
+        assert!(file.exists() && log.len() == 1 && Path::new(&log[0].now).exists() && log[0].now != s(&file));
+        let copy = log[0].now.clone();
         let gone = recycle(0, &[copy.clone()]).unwrap();
         assert!(!Path::new(&copy).exists() && file.exists());
         // своё из корзины убираем за собой
-        std::fs::remove_file(record(&gone[0].1).unwrap()).unwrap();
-        std::fs::remove_file(&gone[0].1).unwrap();
+        std::fs::remove_file(record(&gone[0].now).unwrap()).unwrap();
+        std::fs::remove_file(&gone[0].now).unwrap();
 
         let i = item(&s(&file)).unwrap();
         let log = operate(0, FILEOPERATION_FLAGS(0), |op| unsafe { op.RenameItem(&i, &HSTRING::from("Другое.txt"), None) }).unwrap();
@@ -822,11 +908,41 @@ mod tests {
 
         let log = recycle(0, &[s(&file), s(&sub)]).unwrap();
         assert!(!file.exists() && !sub.exists() && log.len() == 2);
-        let note = record(&log[0].1).unwrap();
+        let note = record(&log[0].now).unwrap();
         assert!(Path::new(&note).exists());
         back(log);
         assert!(sub.is_dir() && std::fs::read_to_string(&file).unwrap() == "данные");
         assert!(!Path::new(&note).exists());
+
+        // одного из двух уже нет: второй всё равно возвращается
+        let log = recycle(0, &[s(&file), s(&root.join("нет такого"))]).unwrap();
+        assert!(log.len() == 1 && !file.exists());
+        let mut u = super::back("delete", &log).unwrap();
+        u.back.push((s(&root.join("пропало")), s(&root.join("и это"))));
+        assert_eq!(undo(0, &u).unwrap().len(), 1);
+        assert!(file.exists());
+
+        // папку кладём туда, где такая уже есть: старое её содержимое отмена не трогает
+        let quiet = FOF_NOCONFIRMATION | FOF_SILENT;
+        let (one, two) = (root.join("a").join("Фото"), root.join("b").join("Фото"));
+        std::fs::create_dir_all(one.join("лето")).unwrap();
+        std::fs::create_dir_all(&two).unwrap();
+        for (p, t) in [(one.join("новое.txt"), "1"), (one.join("общее.txt"), "1"), (one.join("лето").join("море.txt"), "1"), (two.join("старое.txt"), "2"), (two.join("общее.txt"), "2")] {
+            std::fs::write(p, t).unwrap();
+        }
+        let (src, to) = (item(&s(&one)).unwrap(), item(&s(&root.join("b"))).unwrap());
+        let log = operate(0, quiet, |op| unsafe { op.CopyItem(&src, &to, None, None) }).unwrap();
+        let mut drop: Vec<_> = super::back("copy", &log).unwrap().drop.iter().map(|p| file_name(p)).collect();
+        drop.sort();
+        assert_eq!(drop, ["лето", "новое.txt"]);
+        std::fs::remove_dir_all(two.join("лето")).unwrap();
+        std::fs::remove_file(two.join("новое.txt")).unwrap();
+        let log = operate(0, quiet, |op| unsafe { op.MoveItem(&src, &to, None, None) }).unwrap();
+        assert!(!one.exists() && two.join("лето").join("море.txt").exists());
+        back(log);
+        assert!(one.join("новое.txt").exists() && one.join("лето").join("море.txt").exists() && two.join("старое.txt").exists() && !two.join("новое.txt").exists());
+        std::fs::remove_dir_all(root.join("a")).unwrap();
+        std::fs::remove_dir_all(root.join("b")).unwrap();
 
         let first = new_item(&s(&root), false).unwrap();
         assert!(first.ends_with("Новая папка") && new_item(&s(&root), false).unwrap().ends_with("Новая папка (2)"));

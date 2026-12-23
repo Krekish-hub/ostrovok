@@ -150,6 +150,12 @@ pub fn watch(p: EventLoopProxy<Msg>, commands: Receiver<Cmd>) {
         }
         wait = EVERY;
         if let (Some(Cmd::Install), Some(f)) = (&cmd, &found) {
+            // установщик не дождётся проводника и уйдёт ни с чем, а островок уже закроется
+            if crate::files::copying() {
+                say(json!({"t": "update", "state": "busy"}));
+                wait = Duration::from_secs(60);
+                continue;
+            }
             if install(f).is_some() {
                 let _ = p.send_event(Msg::Ipc(json!({"t": "quit"})));
                 return;

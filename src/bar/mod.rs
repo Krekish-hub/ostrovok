@@ -337,6 +337,8 @@ struct View {
     width: f32,
     left0: f32,
     width0: f32,
+    /// Во сколько раз ужаты значки, когда программ больше, чем помещается.
+    tight: f32,
 
     over: bool,
     mouse: Option<f32>,
@@ -421,7 +423,7 @@ impl View {
             h, shown: false, solid: false, room: None, panes: Vec::new(), pane_k: 1.0, rear: HWND::default(), stale: Vec::new(),
             act, p: None, w: 1500.0, tall: 520.0, z: 0.8, spot, calm, hide: true, grow: GROWS[2], tint: [0x17171bf2, 0x060608f2], blue: 0x6ea8ffff, keep: Value::Null,
             names: HashMap::new(), pins: Vec::new(), run: Vec::new(), alive: HashSet::new(), aside: Vec::new(), strip: false, front: 0, lang: String::new(), ready: false, gone: false, icons: HashMap::new(), asked: HashMap::new(),
-            items: Vec::new(), order: Vec::new(), born: 0, left: 0.0, width: 0.0, left0: 0.0, width0: 0.0,
+            items: Vec::new(), order: Vec::new(), born: 0, left: 0.0, width: 0.0, left0: 0.0, width0: 0.0, tight: 1.0,
             over: false, mouse: None, at: (0.0, 0.0), eye: None, wake: 0.0, drag: None, press: None, hot: None, warm: HashMap::new(), firm: HashMap::new(), hits: Vec::new(),
             up: false, slide: Glide::at(0.0), held: None, area: [0; 4],
             leaf: Default::default(), at_x: [0.0; 5], rows: Vec::new(), menu_key: String::new(), marks: Vec::new(), out: None, out_was: 0,
@@ -520,13 +522,14 @@ impl View {
     /// Спрятанная панель выезжает к курсору у нижнего края и на пустом рабочем столе.
     fn reveal(&mut self) {
         let need = !self.gone && (!self.hide || self.over || self.out.is_some() || self.open().is_some() || self.drag.is_some() || self.later.early.is_some() || !self.ready || self.front == 0);
-        self.later.down = None;
+        // срок не продлеваем: заголовок окна может меняться без конца, и панель не ушла бы никогда
+        let down = self.later.down.take();
         if need {
             self.lift(self.ready);
         } else if self.gone {
             self.lift(false);
         } else if self.up {
-            self.later.down = Some(Instant::now() + LEAVE);
+            self.later.down = down.or_else(|| Some(Instant::now() + LEAVE));
         }
     }
 
@@ -645,6 +648,16 @@ impl View {
             (i.w0, i.r0) = (i.room() * i.a, total);
             total += i.w0;
         }
+        // программ больше, чем помещается: значки становятся меньше, а «Пуск» и часы остаются на экране
+        let room = self.w - 34.0 - REACH * self.grow;
+        self.tight = if total > room { room / total } else { 1.0 };
+        if self.tight < 1.0 {
+            for n in &all {
+                let i = &mut self.items[*n];
+                (i.w0, i.r0) = (i.w0 * self.tight, i.r0 * self.tight);
+            }
+            total = room;
+        }
         let left0 = self.w / 2.0 - total / 2.0;
         let (m, g) = self.eye.map_or((0.0, 0.0), |e| ((e - left0).clamp(0.0, total), self.grow * self.wake));
         let at = |u: f32| {
@@ -657,7 +670,7 @@ impl View {
             let (a, b) = (at(i.r0), at(i.r0 + i.w0));
             let s = if i.w0 > 0.01 { (b - a) / i.w0 } else { 1.0 };
             (i.w, i.x) = (b - a, (a + b) / 2.0);
-            i.s = if i.sep { 1.0 } else if i.tool == Some(Tool::Clock) { 1.0 + (s - 1.0) * 0.4 } else { s };
+            i.s = if i.sep { 1.0 } else if i.tool == Some(Tool::Clock) { 1.0 + (s - 1.0) * 0.4 } else { s } * if i.sep { 1.0 } else { self.tight };
         }
         (self.left, self.width, self.left0, self.width0) = (at(0.0), at(total) - at(0.0), left0, total);
     }
@@ -1215,13 +1228,14 @@ impl View {
         let first = |k: &str| self.left0 + self.item(k).map_or(0.0, |i| i.r0);
         // свою ячейку программа из второй половины получает, только когда её принесли к закреплённым
         let from = pins.first().map_or_else(|| first("|1") + 15.0, |p| first(p));
-        let to = from + pins.len() as f32 * SLOT;
+        let slot = SLOT * self.tight;
+        let to = from + pins.len() as f32 * slot;
         let here = old.contains(&key) || (self.names.contains_key(&key) || is_exe(&key)) && x < to + if pins.contains(&key) { 4.0 } else { -4.0 };
         let slot = |list: &[String], start: f32| {
             let now = list.iter().position(|k| *k == key);
             let most = list.len() - now.is_some() as usize;
-            let n = (((x - start - SLOT / 2.0) / SLOT).round().max(0.0) as usize).min(most);
-            let far = |i: usize| (x - start - (i as f32 + 0.5) * SLOT).abs();
+            let n = (((x - start - slot / 2.0) / slot).round().max(0.0) as usize).min(most);
+            let far = |i: usize| (x - start - (i as f32 + 0.5) * slot).abs();
             now.filter(|w| far(n) > far(*w) - 6.0).unwrap_or(n)
         };
         let put = |list: &[String], n: usize| {
@@ -1421,6 +1435,11 @@ impl View {
             "names" => {
                 self.names = m["map"].as_object().into_iter().flatten().map(|(k, v)| (k.clone(), text(v))).collect();
                 self.gather();
+            }
+            // Проводник перезапустился и забыл, что внизу экрана занято место
+            "again" => {
+                self.room = None;
+                self.seat();
             }
             "run" => {
                 self.run = list("list").iter().map(|w| Win { h: w["h"].as_i64().unwrap_or(0), title: text(&w["title"]), key: text(&w["key"]), name: text(&w["name"]) }).collect();
