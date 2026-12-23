@@ -113,6 +113,28 @@ fn battery(container: GUID) -> Option<u8> {
     None
 }
 
+/// Заряд Bluetooth-мыши, если она сообщает его Windows.
+pub fn mouse_battery() -> Option<u8> {
+    const MOUSE: windows::core::PCWSTR = w!("{4d36e96f-e325-11ce-bfc1-08002be10318}");
+    let flags = CM_GETIDLIST_FILTER_CLASS | CM_GETIDLIST_FILTER_PRESENT;
+    let mut size = 0;
+    if unsafe { CM_Get_Device_ID_List_SizeW(&mut size, MOUSE, flags) } != CR_SUCCESS || size < 2 {
+        return None;
+    }
+    let mut ids = vec![0u16; size as usize];
+    if unsafe { CM_Get_Device_ID_ListW(MOUSE, &mut ids, flags) } != CR_SUCCESS {
+        return None;
+    }
+    ids.split(|c| *c == 0).filter(|s| !s.is_empty()).find_map(|one| {
+        let path: Vec<u16> = one.iter().copied().chain([0]).collect();
+        let mut node = 0;
+        if unsafe { CM_Locate_DevNodeW(&mut node, PCWSTR(path.as_ptr()), CM_LOCATE_DEVNODE_NORMAL) } != CR_SUCCESS {
+            return None;
+        }
+        battery(property::<16>(node, &DEVPKEY_Device_ContainerId).map(|b| unsafe { std::mem::transmute::<[u8; 16], GUID>(b) })?)
+    })
+}
+
 pub fn watch(p: EventLoopProxy<Msg>) {
     let ui = |v: Value| p.send_event(Msg::ToUi(v)).is_ok();
     let Ok(all) = enumerator() else { return };

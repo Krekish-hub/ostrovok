@@ -15,7 +15,7 @@ mod update;
 
 use serde_json::{json, Value};
 use std::borrow::Cow;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tao::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
@@ -60,11 +60,17 @@ pub struct Hit {
     pub bottom: i32,
 }
 
-/// Ставит окно по центру главного экрана. Если оно уже там, ничего не трогает.
+/// На сколько человек сдвинул островок от середины вдоль верхнего края.
+static SHIFT: AtomicI32 = AtomicI32::new(0);
+
+/// Ставит окно на его место вверху главного экрана. Если оно уже там, ничего не трогает.
 fn place(window: &Window) {
     if let Some(m) = window.primary_monitor() {
         let size: PhysicalSize<u32> = LogicalSize::new(STAGE.0, STAGE.1).to_physical(m.scale_factor());
-        let x = m.position().x + (m.size().width as i32 - size.width as i32) / 2;
+        // раскрытый островок (404) всегда остаётся на экране целиком
+        let room = (m.size().width as i32 / 2 - (212.0 * m.scale_factor()) as i32).max(0);
+        let shift = ((SHIFT.load(Ordering::Relaxed) as f64 * m.scale_factor()) as i32).clamp(-room, room);
+        let x = m.position().x + (m.size().width as i32 - size.width as i32) / 2 + shift;
         let target = PhysicalPosition::new(x, m.position().y);
         if window.outer_position().ok() != Some(target) {
             window.set_outer_position(target);
@@ -360,6 +366,11 @@ fn main() {
                 }
                 "rect" => {
                     size = (v["w"].as_f64().unwrap_or(124.0), v["h"].as_f64().unwrap_or(34.0), v["right"].as_f64().unwrap_or(0.0));
+                    *hit.lock().unwrap() = hit_area(&window, size);
+                }
+                "move" => {
+                    SHIFT.store(v["x"].as_f64().unwrap_or(0.0) as i32, Ordering::Relaxed);
+                    place(&window);
                     *hit.lock().unwrap() = hit_area(&window, size);
                 }
                 "volume" => sys::set_volume(v["v"].as_f64().unwrap_or(0.0) as f32 / 100.0),

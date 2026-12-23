@@ -273,7 +273,15 @@ nav button.icon sup{position:absolute;right:1px;top:-1px;margin:0;line-height:1}
 .nest{flex:none;width:28px;height:28px}
 #v-idle .nest{width:24px;height:24px}
 #p-home .nest{width:42px;height:42px;margin-left:12px}
+nav .nest{display:block;width:24px;height:24px;margin:0 auto}
 .nopet .nest{display:none}
+/* слабый компьютер: без размытия, мягких теней и света, движение остаётся */
+.lite .view,.lite .page{filter:none!important}
+.lite #island,.lite #sat{box-shadow:0 0 0 .5px #0008}
+.lite #shine{display:none}
+.lite #glow{transition:none}
+.lite .ring circle+circle,.lite .stat{animation:none!important}
+.warm{visibility:visible!important;opacity:.001!important;transition:none!important}
 #pet{position:absolute;left:50%;top:0;width:32px;height:32px;margin:-16px 0 0 -16px;opacity:0;visibility:hidden;
   transition:transform .3s ease-in,opacity .18s,visibility 0s .3s}
 #pet.here{opacity:1;visibility:visible;transition:transform .6s cubic-bezier(.3,1.35,.4,1),opacity .2s}
@@ -347,7 +355,7 @@ nav button.icon sup{position:absolute;right:1px;top:-1px;margin:0;line-height:1}
       <button data-tab="music" hidden>Музыка</button>
       <button data-tab="timer">Таймер</button>
       <button data-tab="shelf">Полка<sup id="s-count" style="color:var(--shelf)"></sup></button>
-      <span class="gap"></span>
+      <span class="gap"><span class="nest"></span></span>
       <button class="icon" data-tab="notes" aria-label="Уведомления"><svg width="17" height="17" viewBox="0 0 24 24"><path d="M6 10a6 6 0 0 1 12 0c0 5 2 6 2 7H4c0-1 2-2 2-7M10 20.5h4"/></svg><sup id="count"></sup></button>
       <button class="icon" data-tab="settings" aria-label="Настройки"><svg width="17" height="17" viewBox="0 0 24 24"><path d="M4 7h9M19 7h1M4 17h1M11 17h9"/><circle cx="16" cy="7" r="2.6"/><circle cx="8" cy="17" r="2.6"/></svg></button>
     </nav>
@@ -436,8 +444,21 @@ const island = $('#island');
 /* ---------- пружина: ширина, высота и скругление ---------- */
 const spring = { w:{x:148,v:0,to:148}, h:{x:34,v:0,to:34}, r:{x:17,v:0,to:17}, sat:{x:0,v:0,to:0} };   // sat: насколько вышел кружок, 0..100
 let k = 260, c = 24, raf = 0, last = 0;
+/* ---------- слабый компьютер: замечаем рывки и убираем самое тяжёлое ---------- */
+const pace = { n:0, slow:0, bad:0 };
+let lite = Date.now() - store.get('lite', 0) < 7 * 864e5;   // через неделю проверим заново
+const haze = px => lite ? 'none' : `blur(${px}px)`;
+function goLite(on){ lite = on; document.body.classList.toggle('lite', on); store.set('lite', on ? Date.now() : 0) }
+if (lite) document.body.classList.add('lite');
+function judge(){
+  const { n, slow } = pace; pace.n = pace.slow = 0;
+  if (lite || n < 6 || performance.now() < 15000) return;   // сразу после запуска подтормаживает у всех
+  pace.bad = slow / n > .3 ? pace.bad + 1 : Math.max(0, pace.bad - .5);
+  if (pace.bad >= 2) goLite(true);
+}
 function frame(now){
-  let dt = Math.min(.05, (now - last) / 1000), moving = false; last = now;
+  const gone = now - last; pace.n++; if (gone > 28) pace.slow++;
+  let dt = Math.min(.05, gone / 1000), moving = false; last = now;
   for (; dt > 0; dt -= .004) for (const s of Object.values(spring)){
     const h = Math.min(dt, .004);
     s.v += (k * (s.to - s.x) - c * s.v) * h; s.x += s.v * h;
@@ -445,7 +466,7 @@ function frame(now){
   for (const s of Object.values(spring)){
     if (Math.abs(s.to - s.x) < .05 && Math.abs(s.v) < 1){ s.x = s.to; s.v = 0 } else moving = true;
   }
-  paint(); raf = moving ? requestAnimationFrame(frame) : 0;
+  paint(); raf = moving ? requestAnimationFrame(frame) : 0; if (!moving) judge();
 }
 function paint(){
   const {w,h,r,sat} = spring, out = sat.x / 100;
@@ -484,8 +505,8 @@ function roll(el, text, dir = 1){
     if (!animate){ cell.replaceChildren(b); return }
     old.className = 'old'; cell.replaceChildren(old, b);
     const o = { duration: 380, easing: 'cubic-bezier(.22,1,.36,1)' }, d = dir * 55;
-    old.animate([{ opacity:1 }, { opacity:0, transform:`translateY(${-d}%)`, filter:'blur(3px)' }], o).onfinish = () => old.remove();
-    b.animate([{ opacity:0, transform:`translateY(${d}%)`, filter:'blur(3px)' }, { opacity:1, transform:'none', filter:'none' }], o);
+    old.animate([{ opacity:1 }, { opacity:0, transform:`translateY(${-d}%)`, filter: haze(3) }], o).onfinish = () => old.remove();
+    b.animate([{ opacity:0, transform:`translateY(${d}%)`, filter: haze(3) }, { opacity:1, transform:'none', filter:'none' }], o);
   });
 }
 
@@ -520,7 +541,7 @@ function arrange(){
   document.body.classList.toggle('four', list.length > 3);
   list.forEach(id => $('.stats').append($(`[data-stat=${id}]`)));
   $$('.pick').forEach(e => { e.hidden = !vals[e.dataset.pick]; e.ariaPressed = list.includes(e.dataset.pick) });
-  $('#r-hint').textContent = list.length >= maxRings ? 'Выбрано четыре, это максимум' + (S.pet ? '. Облачко прячется' : '') : 'До четырёх. Первый виден и в свёрнутом островке';
+  $('#r-hint').textContent = list.length >= maxRings ? 'Выбрано четыре, это максимум' : 'До четырёх. Первый виден и в свёрнутом островке';
   if (scene) render();
 }
 $('#picks').onclick = e => {
@@ -552,7 +573,7 @@ function ring(name, pct, color){
 /* ---------- состояние ---------- */
 const S = { hover:false, open:false, tab:'home', popup:null, access:null, list:[], seen:0,
   sys:{ cpu:0, ram:0, batt:null, ac:false }, vol:0, mute:false, bright:null, auto:false,
-  upd: store.get('upd', true), bar: ['none','dock'].includes(store.get('bar', 'win')) ? store.get('bar') : 'win', pet: store.get('pet', true), files:[], near:false, hint:false, over:false, media:null, live:false, track: store.get('track', true),
+  shift: store.get('shift', 0), upd: store.get('upd', true), bar: ['none','dock'].includes(store.get('bar', 'win')) ? store.get('bar') : 'win', pet: store.get('pet', true), files:[], near:false, hint:false, over:false, media:null, live:false, track: store.get('track', true),
   notes: store.get('notes', true), sound: store.get('sound', true), mins: store.get('mins', 5), timer: store.get('timer', null) };
 
 /* ---------- обложка перелетает между видами ---------- */
@@ -623,7 +644,9 @@ const pet = $('#pet'), petJump = $('#pet .jump'), petBody = $('#pet .body'), pet
 let blinkT, napT, joyT;
 function petHome(id){
   document.body.classList.toggle('nopet', !S.pet);
-  const view = $('#v-' + id), nest = !S.pet ? null : id === 'open' ? S.tab === 'home' && shown().length < 4 && $('#p-home .nest') : view.querySelector('.nest');
+  // в «Обзоре» сидит у часов, на остальных вкладках и при четырёх кружках переходит наверх, к вкладкам
+  const gap = $('nav .gap'), view = $('#v-' + id);
+  const nest = !S.pet ? null : id === 'open' ? S.tab === 'home' && shown().length < 4 ? $('#p-home .nest') : gap.offsetWidth >= 22 && $('nav .nest') : view.querySelector('.nest');
   if (nest && nest.offsetParent){
     // место считаем по вёрстке слева: сам островок ещё только растёт
     const w = nest.offsetWidth; let x = w / 2 - (id === 'idle' || id === 'peek' ? spring.w.to : view.offsetWidth) / 2, y = w / 2;
@@ -1045,7 +1068,7 @@ function pop(e){ if (!calm.matches) e.animate([{ transform:'scale(.4)', opacity:
 function slideNames(d){
   if (calm.matches) return;
   $$('.view.on .names .clip').filter(e => e.offsetParent).forEach((e, n) =>
-    e.animate([{ opacity:0, transform:`translateX(${d * 28}px)`, filter:'blur(4px)' }, { opacity:1, transform:'none', filter:'none' }], { duration: 420, delay: n * 45, easing: glide, fill:'backwards' }));
+    e.animate([{ opacity:0, transform:`translateX(${d * 28}px)`, filter: haze(4) }, { opacity:1, transform:'none', filter:'none' }], { duration: 420, delay: n * 45, easing: glide, fill:'backwards' }));
 }
 function slideArt(d){
   if (calm.matches || flight) return;
@@ -1324,10 +1347,24 @@ $('#quit').onclick = () => native({ t:'quit' });
 /* ---------- клики ---------- */
 $$('nav [data-tab]').forEach(b => b.onclick = e => { e.stopPropagation(); openTab(b.dataset.tab) });
 island.addEventListener('click', e => {
+  if (performance.now() - slid < 250) return;           // это было перетаскивание
   if (e.target.closest('button,.bar,.tile')) return;
   if (S.popup === 'note') openTab('notes'); else if (S.popup === 'power') openTab('home');
   else if (!S.open && S.popup !== 'done') openTab(S.popup === 'track' ? 'music' : S.timer ? 'timer' : S.live ? 'music' : 'home');
 });
+/* ---------- островок можно сдвинуть вдоль верхнего края ---------- */
+let slide = null, slid = 0, slideRaf = 0;
+const shove = () => { slideRaf = 0; native({ t:'move', x: S.shift }) };
+island.addEventListener('pointerdown', e => { if (!e.button && !S.open && !e.target.closest('button,.bar,.tile')) slide = { x: e.screenX, from: S.shift, moved:false } });
+island.addEventListener('pointermove', e => {
+  if (!slide) return; const d = e.screenX - slide.x;
+  if (!slide.moved){ if (Math.abs(d) < 8) return; slide.moved = true; try{ island.setPointerCapture(e.pointerId) }catch{} }
+  const max = Math.max(0, screen.width / 2 - 212), x = Math.max(-max, Math.min(max, slide.from + d));
+  S.shift = Math.abs(x) < 24 ? 0 : Math.round(x);       // у середины прилипает
+  slideRaf ||= requestAnimationFrame(shove);
+});
+const endSlide = () => { if (slide?.moved){ slid = performance.now(); store.set('shift', S.shift); shove() } slide = null };
+island.addEventListener('pointerup', endSlide); island.addEventListener('pointercancel', endSlide);
 $('#sat').onclick = () => openTab('music');
 addEventListener('contextmenu', e => e.preventDefault());
 
@@ -1366,6 +1403,9 @@ window.fromNative = m => {
 if (!window.ipc){ island.onpointerenter = () => hover(true); island.onpointerleave = () => hover(false) }
 
 system(); volume(); settings(); fill(); runTimer(); addFiles(store.get('files', []), false); render(); paint(); wake(); blink(); native({ t:'ready' });
+if (S.shift) shove();
+// первое наведение не должно ждать, пока браузер впервые нарисует раскрытые виды
+setTimeout(() => { if (scene.startsWith('idle')){ const v = [$('#v-peek'), $('#v-open')]; v.forEach(e => e.classList.add('warm')); setTimeout(() => v.forEach(e => e.classList.remove('warm')), 300) } }, 1500);
 native({ t:'update', do:'auto', on: S.upd });
 native({ t:'taskbar', mode: S.bar });   // «win» вернёт панель Windows, если прошлый запуск оборвался
 </script>
