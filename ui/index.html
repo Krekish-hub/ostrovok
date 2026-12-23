@@ -226,6 +226,34 @@ nav button.icon sup{position:absolute;right:1px;top:-1px;margin:0;line-height:1}
 .four .stat{width:48px;font-size:11px;white-space:nowrap}
 .four .stat .ring{width:48px;height:48px}
 .four #p-home .nest{display:none}
+.find{flex:1;height:34px;padding:0 12px;gap:9px;border-radius:17px;background:var(--fill);color:var(--dim);transition:background .2s,box-shadow .25s}
+.find:focus-within{box-shadow:0 0 0 1.5px #6ea8ff90;color:var(--ink)}
+.find input{flex:1;min-width:0;font:inherit;font-size:14px;color:var(--ink);background:none;border:0;outline:0;user-select:text;cursor:text}
+.find input::placeholder{color:var(--dim)}
+.off{width:34px;height:34px;border-radius:17px;background:var(--fill);display:grid;place-items:center;transition:background .2s,color .2s,transform .3s var(--out)}
+.off:hover{background:#ffffff2b}.off:active{transform:scale(.9)}.off.on{background:var(--warn)}
+.stage{position:relative;height:136px;margin:8px -8px 0}
+#apps{position:absolute;inset:0;display:grid;grid-template-columns:repeat(5,1fr);grid-auto-rows:66px;gap:4px;align-content:start;transition:opacity .2s,transform .35s var(--out)}
+.app{position:relative;min-width:0;padding:7px 3px 0;border-radius:12px;font-size:11px;text-align:center;transition:background .2s,opacity .2s}
+.app:hover{background:var(--faint)}.app.sel{background:var(--fill)}
+.app img,.app .stub{width:32px;height:32px;margin:0 auto 5px;display:grid;place-items:center;border-radius:9px;transition:transform .35s var(--out);pointer-events:none}
+.app .stub{background:var(--fill);font-size:14px;font-weight:600}
+.app:hover img,.app.sel img{transform:translateY(-2px) scale(1.08)}.app:active img{transform:scale(.9)}
+.app.pin::after{content:"";position:absolute;right:9px;top:8px;width:5px;height:5px;border-radius:3px;background:var(--shelf)}
+.app.held{opacity:.45}
+.app.go img{transform:translateY(-16px) scale(1.35);opacity:0;transition:transform .4s var(--out),opacity .3s}
+#p-start.on .app.in{animation:rise .45s var(--out) backwards;animation-delay:calc(var(--n)*16ms)}
+#apps .none{grid-column:1/-1;padding-top:44px;text-align:center;color:var(--dim)}
+#powers{position:absolute;inset:0 8px;display:grid;grid-template-columns:repeat(4,1fr);gap:7px;align-content:center;opacity:0;visibility:hidden;transform:scale(.92);transition:opacity .2s,transform .35s var(--out),visibility 0s .3s}
+.power #powers{opacity:1;visibility:inherit;transform:none;transition:opacity .25s,transform .45s var(--out)}
+.power #apps{opacity:0;transform:scale(1.05);pointer-events:none}
+#powers button{height:84px;border-radius:16px;background:var(--fill);display:grid;place-items:center;align-content:center;gap:8px;font-size:11.5px;transition:background .2s,transform .3s var(--out)}
+#powers button:hover{background:#ffffff2b}#powers button:active{transform:scale(.94)}#powers button.sure{background:var(--warn)}
+#wins{height:36px;margin-top:8px;gap:4px}
+#wins button{position:relative;width:33px;height:33px;border-radius:10px;display:grid;place-items:center;flex:none;transition:background .2s}
+#wins button:hover{background:var(--fill)}
+#wins img{width:22px;height:22px;transition:transform .35s var(--out)}#wins button:hover img{transform:translateY(-1px) scale(1.12)}
+#w-name{flex:1;min-width:0;margin-left:5px;font-size:12px}
 #picks{display:grid;grid-template-columns:repeat(3,1fr);gap:7px;margin-top:9px}
 .pick{height:44px;min-width:0;padding:0 8px 0 7px;border-radius:14px;background:var(--faint);color:var(--dim);display:flex;align-items:center;gap:8px;font-size:12px;text-align:left;transition:background .25s,color .25s,transform .35s var(--out),box-shadow .25s}
 .pick:hover{color:var(--ink)}
@@ -310,6 +338,7 @@ nav button.icon sup{position:absolute;right:1px;top:-1px;margin:0;line-height:1}
 
   <div class="view" id="v-open">
     <nav class="row">
+      <button class="icon" data-tab="start" aria-label="Пуск"><svg width="16" height="16" viewBox="0 0 24 24"><rect x="4" y="4" width="6.500" height="6.500" rx="2"/><rect x="13.500" y="4" width="6.500" height="6.500" rx="2"/><rect x="4" y="13.500" width="6.500" height="6.500" rx="2"/><rect x="13.500" y="13.500" width="6.500" height="6.500" rx="2"/></svg></button>
       <button data-tab="home">Обзор</button>
       <button data-tab="music" hidden>Музыка</button>
       <button data-tab="timer">Таймер</button>
@@ -319,6 +348,12 @@ nav button.icon sup{position:absolute;right:1px;top:-1px;margin:0;line-height:1}
       <button class="icon" data-tab="settings" aria-label="Настройки"><svg width="17" height="17" viewBox="0 0 24 24"><path d="M4 7h9M19 7h1M4 17h1M11 17h9"/><circle cx="16" cy="7" r="2.6"/><circle cx="8" cy="17" r="2.6"/></svg></button>
     </nav>
     <div id="pages">
+      <section class="page" id="p-start">
+        <div class="row" style="gap:8px"><label class="row find"><svg width="15" height="15" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.500"/><path d="m16 16 4 4"/></svg><input id="a-find" placeholder="Найти программу" spellcheck="false" autocomplete="off" aria-label="Найти программу"></label><button class="off" id="a-power" aria-label="Питание"><svg width="16" height="16" viewBox="0 0 24 24"><path d="M12 4v7M7.500 6.800a7 7 0 1 0 9 0"/></svg></button></div>
+        <div class="stage"><div id="apps" class="scroll"></div><div id="powers"><button data-pw="lock"><svg width="20" height="20" viewBox="0 0 24 24"><rect x="5.500" y="11" width="13" height="9" rx="2.500"/><path d="M8.500 11V8a3.500 3.500 0 0 1 7 0v3"/></svg><span>Блокировка</span></button><button data-pw="sleep"><svg width="20" height="20" viewBox="0 0 24 24"><path d="M19.500 14.500A8 8 0 0 1 9.500 4.500a8 8 0 1 0 10 10z"/></svg><span>Сон</span></button><button data-pw="restart"><svg width="20" height="20" viewBox="0 0 24 24"><path d="M19 12a7 7 0 1 1-2-4.900L19.500 9.500M19.500 5v4.500H15"/></svg><span>Перезагрузка</span></button><button data-pw="off"><svg width="20" height="20" viewBox="0 0 24 24"><path d="M12 4v7M7.500 6.800a7 7 0 1 0 9 0"/></svg><span>Выключение</span></button></div></div>
+        <div id="wins" class="row"></div>
+      </section>
+
       <section class="page" id="p-home">
         <div class="row">
           <div><div class="row"><div class="num roll big" data-clock></div><span class="nest"></span></div><div class="dim" id="date"></div></div>
@@ -540,7 +575,7 @@ function fly(from, id){
 }
 function land(){ const a = flight; flight = null; document.body.classList.remove('flying'); a?.cancel() }
 
-const tabs = ['home','music','timer','shelf','notes','settings','rings'];
+const tabs = ['start','home','music','timer','shelf','notes','settings','rings'];
 function render(){
   if (S.tab === 'music' && !S.media) S.tab = 'home';
   const timing = !!S.timer, music = S.live && !timing;
@@ -556,7 +591,7 @@ function render(){
   const at = tabs.indexOf(S.tab);
   $$('.page').forEach((p, n) => { p.style.setProperty('--from', n < at ? '-14px' : '14px'); p.classList.toggle('on', n === at) });
   const rows = Math.min(2, Math.ceil(S.files.length / 4));
-  const pageH = { shelf: rows ? rows * 86 + 50 : 104, home: S.bright == null ? 128 : 164, music:154, timer:120, notes: S.list.length ? Math.min(3, S.list.length) * 46 + 6 : 104, settings:228, rings: 32 + 51 * Math.ceil(Object.keys(vals).length / 3) }[S.tab];
+  const pageH = { start:232, shelf: rows ? rows * 86 + 50 : 104, home: S.bright == null ? 128 : 164, music:154, timer:120, notes: S.list.length ? Math.min(3, S.list.length) * 46 + 6 : 104, settings:228, rings: 32 + 51 * Math.ceil(Object.keys(vals).length / 3) }[S.tab];
   const pw = S.pet ? 1 : 0;                              // место для питомца
   const sizes = {
     idle: timing ? [176 + 18 * pw,34,17] : music ? [152 + 18 * pw,34,17] : [124 + 16 * pw,34,17], track: [364,56,28], peek: timing ? [288 + 32 * pw,40,20] : [268 + 32 * pw,40,20],
@@ -574,7 +609,7 @@ function render(){
   progress();
   if (glow) $('#glow').style.setProperty('--g', glow);
   $('#glow').style.opacity = glow ? 1 : 0;
-  petHome(id); sense(id);
+  petHome(id); sense(id); startShown(id === 'open' && S.tab === 'start');
 }
 
 /* ---------- питомец Облачко ---------- */
@@ -644,7 +679,7 @@ island.addEventListener('pointermove', e => {
 
 let popT;
 function popup(id, ms){
-  if (S.popup === 'done' && id !== 'done') return;      // таймер важнее остальных
+  if ((S.popup === 'done' || A.held) && id !== 'done') return;      // таймер важнее остальных, а «Пуск» не прерываем на полуслове
   S.popup = id; clearTimeout(popT);
   if (ms) popT = setTimeout(() => S.hover && id === 'note' ? popup(id, 1200) : closePopup(), ms);
   render();
@@ -655,7 +690,8 @@ let leaveT;
 function hover(on){
   if (S.hover === on) return; S.hover = on; clearTimeout(leaveT);
   if (!on){ document.body.classList.remove('lit'); look(0, 0) }
-  if (!on && S.open) leaveT = setTimeout(() => { S.open = false; render() }, 450);
+  // «Пуск» с клавиатурой держится, пока не нажмут Esc или другое окно
+  if (!on && S.open) leaveT = setTimeout(() => { if (A.held && document.hasFocus() && window.ipc) return; S.open = false; render() }, 450);
   render();
   if (on && !S.open && !S.popup && !S.near){
     if (!calm.matches){ spring.w.v += 420; spring.h.v += 130; move() }     // лёгкий толчок навстречу курсору
@@ -663,6 +699,135 @@ function hover(on){
   }
 }
 function openTab(tab){ S.tab = tab; S.open = true; if (tab === 'notes') S.seen = 0; if (tab === 'shelf' && S.files.length) native({ t:'shelf', do:'check', paths: S.files.map(f => f.path) }); clearTimeout(popT); S.popup = null; fill(); render() }
+
+/* ---------- «Пуск» ---------- */
+const A = { all:[], icons:{}, wins:[], pins: store.get('pins', null), used: store.get('used', {}), sel:-1, power:false, held:false, grab:null };
+const find = $('#a-find'), grid = $('#apps');
+// забыли переключить раскладку: «сркщьу» это chrome
+const en = "qwertyuiop[]asdfghjkl;'zxcvbnm,.`", ru = 'йцукенгшщзхъфывапролджэячсмитьбюё';
+// пока человек ничего не закрепил сам, показываем самое ходовое из того, что у него стоит
+const common = [/^(file explorer|проводник)$/i, /^(google chrome|yandex|яндекс.?браузер|firefox|opera.*)$/i, /^microsoft edge$/i, /^telegram/i, /^discord$/i, /^steam$/i, /^(spotify|яндекс музыка)$/i, /^visual studio code$/i, /^(notepad|блокнот)$/i, /^(calculator|калькулятор)$/i, /^(settings|параметры)$/i, /^(terminal|терминал)$/i];
+const pinned = () => A.pins ?? common.map(r => A.all.find(a => r.test(a.name))?.id).filter(Boolean).slice(0, 10);
+const swap = s => [...s].map(c => { const e = en.indexOf(c), r = ru.indexOf(c); return r >= 0 ? en[r] : e >= 0 ? ru[e] : c }).join('');
+function match(name, q){
+  const n = name.toLowerCase(), at = n.indexOf(q);
+  return at === 0 ? 3 : at > 0 && /[\s(«".-]/.test(n[at - 1]) ? 2 : at > 0 ? 1 : 0;
+}
+function found(){
+  const q = find.value.trim().toLowerCase(), use = a => A.used[a.id] || 0;
+  if (q){
+    const other = swap(q), rate = a => Math.max(match(a.name, q) + .5 * !!match(a.name, q), match(a.name, other));
+    return A.all.map(a => [rate(a), a]).filter(x => x[0]).sort((x, y) => y[0] - x[0] || use(y[1]) - use(x[1]) || x[1].name.length - y[1].name.length).slice(0, 20).map(x => x[1]);
+  }
+  const ids = pinned(), pins = ids.map(id => A.all.find(a => a.id === id)).filter(Boolean), rest = A.all.filter(a => !ids.includes(a.id));
+  const often = rest.filter(use).sort((a, b) => use(b) - use(a)).slice(0, 5);
+  return [...pins, ...often, ...rest.filter(a => !often.includes(a))];
+}
+function appIcon(b, id, name){
+  const url = A.icons[id], el = document.createElement(url ? 'img' : 'span');
+  if (url){ el.src = url; el.alt = '' } else { el.className = 'stub'; el.textContent = name[0] }
+  b.firstChild ? b.firstChild.replaceWith(el) : b.append(el);
+}
+function drawApps(enter){
+  const list = found(), q = !!find.value.trim(), ids = pinned();
+  A.sel = q && list.length ? 0 : -1;
+  grid.replaceChildren(...list.map((a, n) => {
+    const b = document.createElement('button'), t = document.createElement('div');
+    b.className = 'app' + (ids.includes(a.id) ? ' pin' : '') + (enter && n < 10 ? ' in' : '') + (n === A.sel ? ' sel' : '');
+    b.style.setProperty('--n', n); b.tabIndex = -1; b._a = a; b.title = a.name + '\nПравая кнопка: ' + (ids.includes(a.id) ? 'открепить' : 'закрепить');
+    appIcon(b, a.id, a.name); t.className = 'clip'; t.textContent = a.name; b.append(t);
+    return b;
+  }));
+  if (!list.length){ const d = document.createElement('div'); d.className = 'none'; d.textContent = A.all.length ? 'Ничего не нашлось' : 'Собираю список программ'; grid.append(d) }
+  grid.scrollTop = 0;
+}
+function drawWins(){
+  const name = document.createElement('span'); name.id = 'w-name'; name.className = 'clip dim';
+  const idle = A.wins.length ? 'Открытые окна' : 'Нет открытых окон'; name.textContent = idle;
+  $('#wins').replaceChildren(...A.wins.slice(0, 7).map(w => {
+    const b = document.createElement('button'); b.tabIndex = -1; b.ariaLabel = w.title;
+    if (w.url){ const i = document.createElement('img'); i.src = w.url; i.alt = ''; b.append(i) } else b.textContent = w.title[0];
+    b.onpointerenter = () => name.textContent = w.title; b.onpointerleave = () => name.textContent = idle;
+    b.onclick = () => { native({ t:'start', do:'window', h: w.h }); closeStart(true) };
+    return b;
+  }), name);
+}
+function powers(on){
+  A.power = on; $('#p-start').classList.toggle('power', on); $('#a-power').classList.toggle('on', on);
+  $$('#powers button').forEach(b => { if (b._t){ clearTimeout(b._t); b._t = 0; b.classList.remove('sure'); b.lastChild.textContent = b._was } });
+}
+// зовётся из render(): клавиатуру берём, когда «Пуск» показан, и отдаём, когда закрыт
+function startShown(on){
+  if (A.held === on) return; A.held = on;
+  if (on){
+    A.keep = false; find.value = ''; powers(false); drawApps(true); drawWins();
+    native({ t:'focus', on:true }); native({ t:'start', do:'open' }); setTimeout(() => A.held && find.focus(), 30);
+  } else { find.blur(); native({ t:'focus', on:false, keep: !!A.keep }) }
+}
+function closeStart(keep){ A.keep = keep; S.open = false; render() }
+function launch(b){
+  const id = b._a.id; b.classList.add('go');
+  A.used[id] = (A.used[id] || 0) + 1; store.set('used', A.used);
+  native({ t:'start', do:'launch', id }); setTimeout(() => A.held && closeStart(true), calm.matches ? 0 : 170);
+}
+function pinApp(b){
+  const id = b._a.id, ids = pinned(), on = !ids.includes(id);
+  A.pins = on ? [...ids, id] : ids.filter(p => p !== id); store.set('pins', A.pins);
+  if (find.value.trim()) b.classList.toggle('pin', on); else drawApps();
+}
+function pick(n){
+  const all = [...grid.querySelectorAll('.app')]; if (!all.length) return;
+  all[A.sel]?.classList.remove('sel'); A.sel = Math.max(0, Math.min(all.length - 1, n));
+  all[A.sel].classList.add('sel'); all[A.sel].scrollIntoView({ block:'nearest', behavior: calm.matches ? 'auto' : 'smooth' });
+}
+find.oninput = () => { powers(false); drawApps() };
+addEventListener('keydown', e => {
+  if (!A.held) return;
+  const step = { ArrowRight:1, ArrowLeft:-1, ArrowDown:5, ArrowUp:-5 }[e.key];
+  if (e.key === 'Escape'){ if (A.power) powers(false); else if (find.value){ find.value = ''; drawApps() } else closeStart() }
+  else if (e.key === 'Enter' && !e.repeat && !A.power){ const b = grid.querySelectorAll('.app')[A.sel]; if (b) launch(b) }
+  else if (step && !A.power && !(find.value && A.sel <= 0 && step === -1)) pick(A.sel < 0 ? 0 : A.sel + step);
+  else return;
+  e.preventDefault();
+});
+// нажали в другое окно: «Пуск» закрывается, клавиатура уже там
+addEventListener('blur', () => { if (A.held && window.ipc) setTimeout(() => A.held && !document.hasFocus() && closeStart(true), 120) });
+$('#p-start').addEventListener('pointerdown', e => { if (e.target !== find) e.preventDefault() });   // поиск не теряет клавиатуру
+$('#a-power').onclick = () => powers(!A.power);
+$('#powers').onclick = e => {
+  const b = e.target.closest('button'); if (!b) return;
+  const what = b.dataset.pw, label = b.lastChild;
+  if ((what === 'restart' || what === 'off') && !b._t){           // второе нажатие подтверждает
+    b._was = label.textContent; label.textContent = 'Точно?'; b.classList.add('sure');
+    b._t = setTimeout(() => { b._t = 0; b.classList.remove('sure'); label.textContent = b._was }, 3000); return;
+  }
+  native({ t:'start', do:'power', id: what }); closeStart();
+};
+grid.addEventListener('contextmenu', e => { const b = e.target.closest('.app'); if (b) pinApp(b) });
+grid.addEventListener('click', e => { const b = e.target.closest('.app'); if (b && !A.moved) launch(b) });
+// закреплённые можно переставлять мышью
+grid.addEventListener('pointerdown', e => { A.moved = false; const b = e.target.closest('.app.pin'); if (b && !e.button && !find.value.trim()) A.grab = { b, x: e.clientX, y: e.clientY } });
+addEventListener('pointermove', e => {
+  const g = A.grab; if (!g) return;
+  if (!A.moved && Math.hypot(e.clientX - g.x, e.clientY - g.y) < 6) return;
+  A.moved = true; g.b.classList.add('held');
+  const over = document.elementFromPoint(e.clientX, e.clientY)?.closest?.('.app.pin');
+  if (!over || over === g.b || Date.now() - (g.at || 0) < 180) return;
+  g.at = Date.now();
+  const all = [...grid.querySelectorAll('.app')], was = new Map(all.map(b => [b, [b.offsetLeft, b.offsetTop]]));
+  all.indexOf(over) > all.indexOf(g.b) ? over.after(g.b) : over.before(g.b);
+  if (!calm.matches) was.forEach(([x, y], b) => { const dx = x - b.offsetLeft, dy = y - b.offsetTop; if (dx || dy) b.animate([{ transform:`translate(${dx}px,${dy}px)` }, { transform:'none' }], { duration:260, easing:'cubic-bezier(.22,1,.36,1)' }) });
+});
+addEventListener('pointerup', () => {
+  if (!A.grab) return; A.grab.b.classList.remove('held'); A.grab = null;
+  if (A.moved){ const here = [...grid.querySelectorAll('.app.pin')].map(b => b._a.id); A.pins = [...here, ...pinned().filter(p => !here.includes(p))]; store.set('pins', A.pins) }
+});
+function startEvent(m){
+  if (m.t === 'hotkey'){ if (A.held) closeStart(); else openTab('start') }
+  if (m.t === 'wins'){ A.wins = m.list; if (A.held) drawWins() }
+  if (m.t === 'apps'){ A.all = m.list.sort((a, b) => a.name.localeCompare(b.name)); if (A.held){ const n = A.sel; drawApps(); if (n > 0) pick(n) } }
+  if (m.t === 'icons'){ m.list.forEach(i => A.icons[i.id] = i.url); if (A.held) grid.querySelectorAll('.app').forEach(b => { if (b.firstChild.className === 'stub' && A.icons[b._a.id]) appIcon(b, b._a.id, b._a.name) }) }
+}
 
 /* ---------- часы ---------- */
 const two = n => String(n).padStart(2, '0');
@@ -1151,7 +1316,7 @@ addEventListener('contextmenu', e => e.preventDefault());
 window.fromNative = m => {
   if (wheeling && (m.t === 'vol' || m.t === 'bright')){ late[m.t] = { ...m, quiet:true }; return }
   if (m.t === 'hover'){ clearTimeout(backT); hover(m.on) }
-  shelfEvent(m);
+  shelfEvent(m); startEvent(m);
   if (m.t === 'sys'){
     const was = S.sys, first = was.seen === undefined; S.sys = { ...m, seen:1 }; system();
     if (!first && m.batt != null){

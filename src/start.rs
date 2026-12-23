@@ -1,0 +1,332 @@
+//! «Пуск» в островке: программы из списка Windows, открытые окна, питание и вызов по Alt + Пробел.
+use crate::{sys, Msg};
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::ffi::c_void;
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::time::Duration;
+use tao::event_loop::EventLoopProxy;
+use windows::core::{Interface, Result, BOOL, GUID, HSTRING, PWSTR};
+use windows::Security::Cryptography::CryptographicBuffer;
+use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
+use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::Security::*;
+use windows::Win32::System::Com::StructuredStorage::PropVariantToStringAlloc;
+use windows::Win32::System::Com::*;
+use windows::Win32::System::Power::SetSuspendState;
+use windows::Win32::System::Shutdown::LockWorkStation;
+use windows::Win32::System::Threading::*;
+use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows::Win32::Foundation::PROPERTYKEY;
+use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, SHGetPropertyStoreForWindow};
+use windows::Win32::UI::Shell::*;
+use windows::Win32::UI::WindowsAndMessaging::*;
+
+pub enum Cmd {
+    /// Открыли «Пуск»: нужны окна и свежий список программ.
+    Open,
+    Launch(String),
+    Window(isize),
+    Power(String),
+}
+
+const SIDE: i32 = 48;
+
+/// Имя, которое отдала оболочка, вместе с освобождением памяти.
+fn take(name: Result<PWSTR>) -> Option<String> {
+    let p = name.ok()?;
+    unsafe {
+        let s = p.to_string().ok();
+        CoTaskMemFree(Some(p.0 as _));
+        s
+    }
+}
+
+/// Значок как картинка BMP с прозрачностью: её понимает интерфейс, а отдельный кодировщик не нужен.
+fn icon(item: &IShellItem) -> Option<String> {
+    unsafe {
+        let bmp = item.cast::<IShellItemImageFactory>().ok()?.GetImage(SIZE { cx: SIDE, cy: SIDE }, SIIGBF_ICONONLY).ok()?;
+        let mut info = BITMAPINFO::default();
+        info.bmiHeader = BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: SIDE, biHeight: -SIDE, biPlanes: 1, biBitCount: 32, ..Default::default() };
+        let mut px = vec![0u8; (SIDE * SIDE * 4) as usize];
+        let dc = GetDC(None);
+        let lines = GetDIBits(dc, bmp, 0, SIDE as u32, Some(px.as_mut_ptr() as _), &mut info, DIB_RGB_COLORS);
+        ReleaseDC(None, dc);
+        let _ = DeleteObject(bmp.into());
+        if lines != SIDE {
+            return None;
+        }
+        let blank = px.chunks_exact(4).all(|p| p[3] == 0); // старые значки без прозрачности
+        for p in px.chunks_exact_mut(4) {
+            let a = p[3] as u32;
+            if blank {
+                p[3] = 255;
+            } else if a > 0 {
+                (0..3).for_each(|i| p[i] = (p[i] as u32 * 255 / a).min(255) as u8);
+            }
+        }
+        // заголовок V4: только в нём есть маска прозрачности
+        let mut file = Vec::with_capacity(122 + px.len());
+        let mut put = |n: u32| file.extend(n.to_le_bytes());
+        [108, SIDE as u32, (-SIDE) as u32, 1 | 32 << 16, 3, px.len() as u32, 0, 0, 0, 0, 0xFF0000, 0xFF00, 0xFF, 0xFF000000, 0x73524742].into_iter().for_each(&mut put);
+        (0..12).for_each(|_| put(0));
+        let mut all = b"BM".to_vec();
+        [122 + px.len() as u32, 0, 122].into_iter().for_each(|n| all.extend(n.to_le_bytes()));
+        all.extend(file);
+        all.extend(px);
+        let text = CryptographicBuffer::EncodeToBase64String(&CryptographicBuffer::CreateFromByteArray(&all).ok()?).ok()?;
+        Some(format!("data:image/bmp;base64,{text}"))
+    }
+}
+
+/// Тот же список, что в «Пуске» Windows: (идентификатор, название, сам элемент).
+fn apps() -> Result<Vec<(String, String, IShellItem)>> {
+    unsafe {
+        let folder: IShellItem = SHGetKnownFolderItem(&FOLDERID_AppsFolder, KF_FLAG_DEFAULT, None)?;
+        let all: IEnumShellItems = folder.BindToHandler(None, &BHID_EnumItems)?;
+        let mut out = Vec::new();
+        loop {
+            let mut one = [None];
+            let mut n = 0;
+            let _ = all.Next(&mut one, Some(&mut n));
+            let Some(item) = one[0].take().filter(|_| n == 1) else { break };
+            if let (Some(name), Some(id)) = (take(item.GetDisplayName(SIGDN_NORMALDISPLAY)), take(item.GetDisplayName(SIGDN_PARENTRELATIVEPARSING))) {
+                out.push((id, name, item));
+            }
+        }
+        Ok(out)
+    }
+}
+
+/// Идентификатор приложения, который задан самому окну (все приложения из магазина и многие обычные).
+fn window_app(h: HWND) -> Option<String> {
+    const KEY: PROPERTYKEY = PROPERTYKEY { fmtid: GUID::from_u128(0x9F4C2855_9F79_4B39_A8D0_E1D42DE1D5F3), pid: 5 };
+    unsafe {
+        let store: IPropertyStore = SHGetPropertyStoreForWindow(h).ok()?;
+        take(PropVariantToStringAlloc(&store.GetValue(&KEY).ok()?)).filter(|s| !s.is_empty())
+    }
+}
+
+fn window_exe(h: HWND) -> Option<String> {
+    unsafe {
+        let mut pid = 0;
+        GetWindowThreadProcessId(h, Some(&mut pid));
+        let p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let mut name = vec![0u16; 1024];
+        let mut n = name.len() as u32;
+        let ok = QueryFullProcessImageNameW(p, PROCESS_NAME_WIN32, PWSTR(name.as_mut_ptr()), &mut n).is_ok();
+        let _ = CloseHandle(p);
+        ok.then(|| String::from_utf16_lossy(&name[..n as usize]))
+    }
+}
+
+unsafe extern "system" fn each(h: HWND, out: LPARAM) -> BOOL {
+    unsafe { (*(out.0 as *mut Vec<HWND>)).push(h) };
+    true.into()
+}
+
+/// Окна, которые есть и на панели задач, от последнего к давним.
+fn windows() -> Vec<(HWND, String)> {
+    unsafe {
+        let mut all: Vec<HWND> = Vec::new();
+        let _ = EnumWindows(Some(each), LPARAM(&mut all as *mut _ as isize));
+        all.retain(|&h| {
+            let style = GetWindowLongPtrW(h, GWL_EXSTYLE) as u32;
+            let mut pid = 0;
+            GetWindowThreadProcessId(h, Some(&mut pid));
+            let mut cloaked = 0u32; // свёрнутые в фон приложения магазина и другие рабочие столы
+            let _ = DwmGetWindowAttribute(h, DWMWA_CLOAKED, &mut cloaked as *mut _ as *mut c_void, 4);
+            let own = GetWindow(h, GW_OWNER).is_ok_and(|o| !o.is_invalid());
+            IsWindowVisible(h).as_bool() && cloaked == 0 && pid != GetCurrentProcessId() && style & WS_EX_TOOLWINDOW.0 == 0
+                && style & WS_EX_NOACTIVATE.0 == 0 && (!own || style & WS_EX_APPWINDOW.0 != 0)
+        });
+        let title = |h| {
+            let mut t = [0u16; 200];
+            let n = GetWindowTextW(h, &mut t) as usize;
+            String::from_utf16_lossy(&t[..n])
+        };
+        all.into_iter().map(|h| (h, title(h))).filter(|(_, t)| !t.is_empty() && t != "Program Manager").collect()
+    }
+}
+
+fn allow_shutdown() {
+    unsafe {
+        let mut token = HANDLE::default();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &mut token).is_err() {
+            return;
+        }
+        let mut p = TOKEN_PRIVILEGES { PrivilegeCount: 1, ..Default::default() };
+        p.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
+        if LookupPrivilegeValueW(None, SE_SHUTDOWN_NAME, &mut p.Privileges[0].Luid).is_ok() {
+            let _ = AdjustTokenPrivileges(token, false, Some(&p), 0, None, None);
+        }
+        let _ = CloseHandle(token);
+    }
+}
+
+fn power(what: &str) {
+    // без ключа /f: если где-то не сохранён файл, Windows сначала спросит
+    let shutdown = |key: &str| {
+        use std::os::windows::process::CommandExt;
+        let root = std::env::var("SystemRoot").unwrap_or("C:\\Windows".into());
+        let _ = std::process::Command::new(format!("{root}\\System32\\shutdown.exe")).args([key, "/t", "0"]).creation_flags(0x0800_0000).spawn();
+    };
+    match what {
+        "lock" => unsafe {
+            let _ = LockWorkStation();
+        },
+        "sleep" => unsafe {
+            allow_shutdown();
+            let _ = SetSuspendState(false, false, false);
+        },
+        "restart" => shutdown("/r"),
+        "off" => shutdown("/s"),
+        _ => {}
+    }
+}
+
+pub fn watch(p: EventLoopProxy<Msg>, commands: Receiver<Cmd>) {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+    }
+    let say = |v: Value| p.send_event(Msg::ToUi(v)).is_ok();
+    let mut known: Vec<(String, String)> = Vec::new();
+    let mut icons: HashMap<String, Option<String>> = HashMap::new();
+    // первый список готовим заранее, но не мешаем запуску
+    let mut wait = Duration::from_secs(8);
+    loop {
+        let cmd = match commands.recv_timeout(wait) {
+            Ok(c) => c,
+            Err(RecvTimeoutError::Timeout) if known.is_empty() => Cmd::Open,
+            Err(RecvTimeoutError::Timeout) => continue,
+            Err(RecvTimeoutError::Disconnected) => return,
+        };
+        wait = Duration::from_secs(3600);
+        match cmd {
+            Cmd::Launch(id) => {
+                if known.iter().any(|(k, _)| *k == id) {
+                    unsafe {
+                        let _ = AllowSetForegroundWindow(ASFW_ANY);
+                    }
+                    sys::open(&format!("shell:AppsFolder\\{id}"));
+                }
+            }
+            Cmd::Window(h) => unsafe {
+                let h = HWND(h as _);
+                if IsIconic(h).as_bool() {
+                    let _ = ShowWindowAsync(h, SW_RESTORE);
+                }
+                let _ = SetForegroundWindow(h);
+            },
+            Cmd::Power(what) => power(&what),
+            Cmd::Open => {
+                let list: Vec<_> = windows().into_iter().take(10).map(|(h, title)| {
+                    let app = window_app(h).map(|a| format!("shell:AppsFolder\\{a}"));
+                    let url = [app, window_exe(h)].into_iter().flatten().find_map(|key| {
+                        icons.entry(key.clone()).or_insert_with(|| unsafe { SHCreateItemFromParsingName::<_, _, IShellItem>(&HSTRING::from(&key), None).ok().and_then(|i| icon(&i)) }).clone()
+                    });
+                    json!({"h": h.0 as i64, "title": title, "url": url})
+                }).collect();
+                if !say(json!({"t": "wins", "list": list})) {
+                    return;
+                }
+                let Ok(all) = apps() else { continue };
+                let names: Vec<_> = all.iter().map(|(id, name, _)| (id.clone(), name.clone())).collect();
+                if names == known {
+                    continue;
+                }
+                let fresh: Vec<_> = all.iter().filter(|(id, ..)| !known.iter().any(|(k, _)| k == id)).collect();
+                say(json!({"t": "apps", "list": names.iter().map(|(id, name)| json!({"id": id, "name": name})).collect::<Vec<_>>()}));
+                for part in fresh.chunks(8) {
+                    let list: Vec<_> = part.iter().filter_map(|(id, _, item)| Some(json!({"id": id, "url": icon(item)?}))).collect();
+                    if !say(json!({"t": "icons", "list": list})) {
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(15));
+                }
+                known = names;
+            }
+        }
+    }
+}
+
+/// Alt + Пробел. В игре на весь экран сочетание отпускаем: оно может быть нужно самой игре.
+pub fn watch_hotkey(p: EventLoopProxy<Msg>) {
+    unsafe {
+        let mut on = false;
+        let _ = SetTimer(None, 0, 1000, None);
+        let mut m = MSG { message: WM_TIMER, ..Default::default() };
+        loop {
+            if m.message == WM_HOTKEY {
+                if p.send_event(Msg::ToUi(json!({"t": "hotkey"}))).is_err() {
+                    return;
+                }
+            } else if m.message == WM_TIMER {
+                let want = !sys::fullscreen();
+                if want && !on {
+                    on = RegisterHotKey(None, 1, MOD_ALT | MOD_NOREPEAT, VK_SPACE.0 as u32).is_ok();
+                } else if !want && on {
+                    let _ = UnregisterHotKey(None, 1);
+                    on = false;
+                }
+            }
+            if GetMessageW(&mut m, None, 0, 0).0 <= 0 {
+                return;
+            }
+        }
+    }
+}
+
+/// Окно, в котором работали до «Пуска»: туда вернём клавиатуру.
+static BEFORE: AtomicIsize = AtomicIsize::new(0);
+static SHOWN: AtomicBool = AtomicBool::new(false);
+
+pub fn remember() {
+    SHOWN.store(true, Ordering::Relaxed);
+    unsafe {
+        let h = GetForegroundWindow();
+        let mut pid = 0;
+        GetWindowThreadProcessId(h, Some(&mut pid));
+        if pid != GetCurrentProcessId() {
+            BEFORE.store(h.0 as isize, Ordering::Relaxed);
+        }
+    }
+}
+
+/// «Пуск» закрыт. `keep`: вперёд должно выйти запущенное, но если окна так и не будет, вернём прежнее.
+pub fn closed(keep: bool) {
+    SHOWN.store(false, Ordering::Relaxed);
+    if !keep {
+        return give_back();
+    }
+    std::thread::spawn(|| {
+        std::thread::sleep(Duration::from_millis(2500));
+        if !SHOWN.load(Ordering::Relaxed) {
+            give_back();
+        }
+    });
+}
+
+/// Возвращаем, только если клавиатура ещё у островка: иначе человек уже выбрал другое окно.
+fn give_back() {
+    unsafe {
+        let mut pid = 0;
+        GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut pid));
+        let h = HWND(BEFORE.swap(0, Ordering::Relaxed) as _);
+        if pid == GetCurrentProcessId() && !h.is_invalid() {
+            let _ = SetForegroundWindow(h);
+        }
+    }
+}
+
+pub fn probe() -> String {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+    }
+    let all = apps().unwrap_or_default();
+    let pictures = all.iter().filter(|(_, _, i)| icon(i).is_some()).count();
+    format!("{} apps, {pictures} icons, {} windows", all.len(), windows().len())
+}
+

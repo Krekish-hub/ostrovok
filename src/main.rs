@@ -7,6 +7,7 @@ mod media;
 mod mouse;
 mod sensors;
 mod shelf;
+mod start;
 mod sys;
 mod update;
 
@@ -20,7 +21,7 @@ use tao::event::{Event, StartCause, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
 use tao::platform::windows::WindowBuilderExtWindows;
 use tao::window::{Window, WindowBuilder};
-use wry::{WebContext, WebViewBuilder};
+use wry::{WebContext, WebViewBuilder, WebViewBuilderExtWindows};
 
 const HTML: &str = include_str!("../ui/index.html");
 /// Окно всегда одного размера, меняется только островок внутри: так анимация не дёргается.
@@ -117,6 +118,8 @@ fn main() {
     let webview = WebViewBuilder::new_with_web_context(&mut context)
         .with_transparent(true)
         .with_focused(false)
+        // Ctrl+R, F5 и печать страницы островку не нужны
+        .with_browser_accelerator_keys(false)
         .with_custom_protocol("island".into(), |_, _| {
             wry::http::Response::builder()
                 .header("Content-Type", "text/html; charset=utf-8")
@@ -145,7 +148,8 @@ fn main() {
     let (player, commands) = std::sync::mpsc::channel::<media::Cmd>();
     let (keeper, files) = std::sync::mpsc::channel::<shelf::Cmd>();
     let (updater, updates) = std::sync::mpsc::channel::<update::Cmd>();
-    let mut queues = Some((wanted, commands, files, updates));
+    let (starter, starts) = std::sync::mpsc::channel::<start::Cmd>();
+    let mut queues = Some((wanted, commands, files, updates, starts));
     let mut meter = false; // интерфейс показывает полоски музыки
     let mut fullscreen = false;
     let mut started = false;
@@ -200,7 +204,9 @@ fn main() {
                         spawn(&proxy, mouse::watch);
                         spawn(&proxy, sensors::watch);
                         spawn(&proxy, sys::watch_meter);
-                        if let Some((wanted, commands, files, updates)) = queues.take() {
+                        spawn(&proxy, start::watch_hotkey);
+                        if let Some((wanted, commands, files, updates, starts)) = queues.take() {
+                            spawn(&proxy, move |p| start::watch(p, starts));
                             spawn(&proxy, move |p| update::watch(p, updates));
                             spawn(&proxy, move |p| shelf::watch(p, files));
                             spawn(&proxy, move |p| bright::watch(p, wanted));
@@ -252,6 +258,27 @@ fn main() {
                 "autostart" => {
                     sys::set_autostart(v["on"].as_bool().unwrap_or(false));
                     to_ui(json!({"t": "autostart", "on": sys::autostart()}));
+                }
+                "start" => {
+                    let id = || v["id"].as_str().unwrap_or("").to_string();
+                    let _ = starter.send(match v["do"].as_str().unwrap_or("") {
+                        "launch" => start::Cmd::Launch(id()),
+                        "window" => start::Cmd::Window(v["h"].as_i64().unwrap_or(0) as isize),
+                        "power" => start::Cmd::Power(id()),
+                        _ => start::Cmd::Open,
+                    });
+                }
+                // клавиатура нужна островку только в «Пуске», в остальное время он её не забирает
+                "focus" => {
+                    if v["on"].as_bool().unwrap_or(false) {
+                        start::remember();
+                        window.set_focusable(true);
+                        window.set_focus();
+                        let _ = webview.focus();
+                    } else {
+                        start::closed(v["keep"].as_bool().unwrap_or(false));
+                        window.set_focusable(false);
+                    }
                 }
                 "update" => {
                     let _ = updater.send(if v["do"] == "install" { update::Cmd::Install } else { update::Cmd::Check });

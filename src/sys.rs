@@ -420,6 +420,7 @@ pub fn selftest() {
     let report = format!("{report}brightness: {}\n", crate::bright::probe());
     let report = format!("{report}sound:{}\n", crate::audio::probe());
     let report = format!("{report}mouse: {}\n", crate::mouse::probe());
+    let report = format!("{report}start: {}\n", crate::start::probe());
     let report = format!("{report}sensors: {}\n", crate::sensors::probe());
     let exe = std::env::current_exe().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
     let folder = data_dir().to_string_lossy().into_owned();
