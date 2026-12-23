@@ -611,6 +611,7 @@ fn main() {
             dock = None;
             taskbar::restore();
             bright::restore();
+            folders::unveil();
             return;
         }
         // установщик просит закрыться перед обновлением или удалением

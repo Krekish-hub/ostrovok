@@ -314,6 +314,7 @@ unsafe fn swap(all: &IShellWindows, h: HWND) {
             _ => std::thread::sleep(Duration::from_millis(15)),
         }
     }
+    veil(h, false);
     let _ = ShowWindow(h, SW_SHOW);
     let _ = SetForegroundWindow(h);
 }
@@ -323,21 +324,64 @@ static ON: AtomicBool = AtomicBool::new(false);
 static REAL: Mutex<Option<Instant>> = Mutex::new(None);
 const CAUGHT: u32 = WM_APP + 1;
 
+/// Окна, которые мы сделали прозрачными. Оставлять их такими нельзя: человек не увидел бы своё окно.
+static VEILS: Mutex<Vec<isize>> = Mutex::new(Vec::new());
+
+/// Островок закрывается или папки снова за Windows: вернуть окнам Проводника обычный вид.
+pub fn unveil() {
+    let all = VEILS.lock().unwrap().clone();
+    all.into_iter().for_each(|h| unsafe { veil(HWND(h as _), false) });
+}
+
 /// Окна Проводника, которые мы уже видели, и когда. Прячем только новое: к прежнему человек просто вернулся.
 /// Windows держит ещё одно окно скрытым про запас: пока его не показали, оно не считается.
 static KNOWN: Mutex<Vec<(isize, Instant)>> = Mutex::new(Vec::new());
 
-unsafe extern "system" fn appeared(_: HWINEVENTHOOK, _: u32, h: HWND, object: i32, _: i32, _: u32, _: u32) {
-    if object == OBJID_WINDOW.0 {
-        spotted(h);
+unsafe extern "system" fn appeared(_: HWINEVENTHOOK, event: u32, h: HWND, object: i32, child: i32, _: u32, _: u32) {
+    if object != OBJID_WINDOW.0 || child != 0 || !cabinet(h) {
+        return;
+    }
+    if event != EVENT_OBJECT_CREATE {
+        return spotted(h);
+    }
+    // окно только создано, на экране его ещё нет: делаем прозрачным, чтобы оно не мелькнуло, пока мы узнаём, что в нём
+    if wanted(h) {
+        veil(h, true);
+    }
+}
+
+unsafe fn cabinet(h: HWND) -> bool {
+    // зовётся на каждое новое окно в системе, поэтому без лишней работы
+    let mut name = [0u16; 16];
+    GetClassNameW(h, &mut name) == 13 && name[..13].iter().zip(b"CabinetWClass").all(|(a, b)| *a == *b as u16)
+}
+
+/// Это окно должно стать нашим. Рядом уже есть окно Проводника: человек работает в нём, не мешаем.
+unsafe fn wanted(h: HWND) -> bool {
+    let asked = REAL.lock().unwrap().is_some_and(|t| t.elapsed() < Duration::from_secs(8));
+    ON.load(Ordering::Relaxed) && !asked && !others(h)
+}
+
+/// Прозрачность чужого окна. Прятать его нельзя, пока Проводник не закончил: он просто покажет его снова.
+unsafe fn veil(h: HWND, on: bool) {
+    let style = GetWindowLongPtrW(h, GWL_EXSTYLE);
+    let layer = WS_EX_LAYERED.0 as isize;
+    let mut veils = VEILS.lock().unwrap();
+    let ours = veils.contains(&(h.0 as isize));
+    veils.retain(|w| *w != h.0 as isize);
+    if on {
+        veils.push(h.0 as isize);
+        SetWindowLongPtrW(h, GWL_EXSTYLE, style | layer);
+        let _ = SetLayeredWindowAttributes(h, COLORREF(0), 0, LWA_ALPHA);
+    } else if ours {
+        let _ = SetLayeredWindowAttributes(h, COLORREF(0), 255, LWA_ALPHA);
+        SetWindowLongPtrW(h, GWL_EXSTYLE, style & !layer);
     }
 }
 
 /// Новое окно. О каждом узнаём дважды, второй раз отсеет `KNOWN`.
 unsafe fn spotted(h: HWND) {
-    let mut name = [0u16; 16];
-    let n = GetClassNameW(h, &mut name) as usize;
-    if String::from_utf16_lossy(&name[..n]) != "CabinetWClass" {
+    if !cabinet(h) {
         return;
     }
     let mut known = KNOWN.lock().unwrap();
@@ -347,12 +391,35 @@ unsafe fn spotted(h: HWND) {
         return;
     }
     known.push((h.0 as isize, Instant::now()));
-    let asked = REAL.lock().unwrap().is_some_and(|t| t.elapsed() < Duration::from_secs(8));
-    // рядом уже есть окно Проводника: человек работает в нём, не мешаем
-    if ON.load(Ordering::Relaxed) && !asked && !others(h) {
+    if wanted(h) {
         let _ = ShowWindow(h, SW_HIDE);
         let _ = PostThreadMessageW(GetCurrentThreadId(), CAUGHT, WPARAM(h.0 as usize), LPARAM(0));
+    } else {
+        veil(h, false);
     }
+}
+
+/// Скрытые окна про запас. По Win + E Windows показывает такое сразу, не спрашивая, чем открывать папки, и оно
+/// мелькало перед нашим. Без запаса она смотрит в записи и сразу зовёт нас. Недавно созданное не трогаем: на
+/// медленном компьютере обычное окно тоже какое-то время скрыто.
+unsafe fn spares(hidden: &mut Vec<(isize, Instant)>, age: Duration) {
+    let (mut now, mut h) = (Vec::new(), HWND::default());
+    while let Ok(next) = FindWindowExW(None, Some(h), w!("CabinetWClass"), None) {
+        h = next;
+        let id = h.0 as isize;
+        if IsWindowVisible(h).as_bool() {
+            // показалось, а нам о нём не сказали: пусть его видно
+            veil(h, false);
+            continue;
+        }
+        let since = hidden.iter().find(|w| w.0 == id).map_or_else(Instant::now, |w| w.1);
+        if since.elapsed() >= age {
+            let _ = PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0));
+        }
+        now.push((id, since));
+    }
+    VEILS.lock().unwrap().retain(|w| IsWindow(Some(HWND(*w as _))).as_bool());
+    *hidden = now;
 }
 
 /// Ждёт новых окон Проводника. Клавиши при этом никто не слушает.
@@ -372,6 +439,11 @@ pub fn eye() {
             }
             // окно выходит вперёд: событие редкое, и приходит оно из любого процесса Проводника, а их бывает несколько
             let hook = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, None, Some(appeared), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+            let born = SetWinEventHook(EVENT_OBJECT_CREATE, EVENT_OBJECT_CREATE, None, Some(appeared), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+            // «вышло вперёд» приходит до трети секунды позже, чем окно показалось
+            let shown = SetWinEventHook(EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW, None, Some(appeared), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+            let mut hidden = Vec::new();
+            spares(&mut hidden, Duration::ZERO);
             // а если впереди осталась другая программа, о новом окне скажет сама оболочка
             let ear = CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), None, WINDOW_STYLE(0), 0, 0, 0, 0, None, None, None, None).unwrap_or_default();
             let shell = RegisterWindowMessageW(w!("SHELLHOOK"));
@@ -389,11 +461,17 @@ pub fn eye() {
                         Err(_) => drop(ShowWindow(HWND(m.wParam.0 as _), SW_SHOW)),
                     }
                 }
-                if m.message == WM_TIMER && !ON.load(Ordering::Relaxed) {
-                    break;
+                if m.message == WM_TIMER {
+                    if !ON.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    spares(&mut hidden, Duration::from_secs(8));
                 }
                 DispatchMessageW(&m);
             }
+            unveil();
+            let _ = UnhookWinEvent(born);
+            let _ = UnhookWinEvent(shown);
             let _ = DeregisterShellHookWindow(ear);
             let _ = DestroyWindow(ear);
             let _ = KillTimer(None, timer);
@@ -654,6 +732,15 @@ pub fn job(word: &str, next: &str) -> Option<bool> {
         }
         "--menu" => show_menu().is_ok(),
         "--folders" => replace(next == "on"),
+        // проверка без самого островка: столько секунд следить за окнами Проводника
+        "--eye" if cfg!(debug_assertions) => {
+            ON.store(true, Ordering::Relaxed);
+            let _ = std::thread::spawn(eye);
+            std::thread::sleep(Duration::from_secs(next.parse().unwrap_or(30)));
+            ON.store(false, Ordering::Relaxed);
+            std::thread::sleep(Duration::from_secs(5));
+            true
+        }
         _ => return None,
     })
 }
