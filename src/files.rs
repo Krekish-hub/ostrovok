@@ -1,14 +1,13 @@
 //! Проводник: папки, поиск, миниатюры. Всё, что меняет файлы, делает сама Windows (IFileOperation):
 //! её вопросы о заменах, её корзина. Последнее действие можно отменить.
-use crate::{folders, shelf, start, sys, Msg};
+use crate::{folders, shelf, start, sys};
 use serde_json::{json, Value};
 use std::collections::{HashSet, VecDeque};
 use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, UNIX_EPOCH};
-use tao::event_loop::EventLoopProxy;
 use windows::core::{implement, w, Interface, Ref, Result, HRESULT, HSTRING, PCWSTR};
 use windows::Win32::Foundation::*;
 use windows::Win32::Globalization::{MultiByteToWideChar, CP_ACP, MULTI_BYTE_TO_WIDE_CHAR_FLAGS};
@@ -21,15 +20,33 @@ use windows::Win32::System::Ole::*;
 use windows::Win32::System::SystemServices::SFGAO_FOLDER;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
-use wry::RequestAsyncResponder;
 
-pub const HTML: &str = include_str!("../ui/files.html");
+/// Куда отвечать.
+pub type Out = Arc<dyn Fn(Value) -> bool + Send + Sync>;
 
 /// Какая папка сейчас открыта: прежняя, увидев другой номер, перестаёт следить за своей.
 static LIST: AtomicU64 = AtomicU64::new(0);
 static FIND: AtomicU64 = AtomicU64::new(0);
 /// Вес какой папки сейчас считаем.
 static WEIGH: AtomicU64 = AtomicU64::new(0);
+/// Сколько действий с файлами идёт сейчас: окно закрыли, а копирование должно дойти до конца.
+pub static WORK: AtomicUsize = AtomicUsize::new(0);
+
+struct Working;
+
+impl Working {
+    fn begin() -> Working {
+        WORK.fetch_add(1, Ordering::Relaxed);
+        Working
+    }
+}
+
+impl Drop for Working {
+    fn drop(&mut self) {
+        WORK.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
 /// Мы сами что-то изменили: перечитать папку сразу.
 static POKE: AtomicBool = AtomicBool::new(false);
 static WINDOW: AtomicIsize = AtomicIsize::new(0);
@@ -120,6 +137,7 @@ fn unpack(owner: isize, path: &str) -> Result<String> {
 
 /// Извлекает архив целиком в папку с его именем рядом с ним.
 fn extract(owner: isize, path: &str) -> Result<Vec<(String, String)>> {
+    let _busy = Working::begin();
     let from = archive(path).ok_or(windows::core::Error::from(E_INVALIDARG))?;
     let name = Path::new(from).file_stem().unwrap_or_default().to_string_lossy().trim_end_matches(".tar").to_string();
     let home = PathBuf::from(parent(from));
@@ -137,13 +155,13 @@ fn extract(owner: isize, path: &str) -> Result<Vec<(String, String)>> {
 }
 
 /// Отдельный поток со своим доступом к оболочке: сетевой диск может отвечать секундами.
-fn aside(p: &EventLoopProxy<Msg>, f: impl FnOnce(&dyn Fn(Value) -> bool) + Send + 'static) {
+fn aside(p: &Out, f: impl FnOnce(&dyn Fn(Value) -> bool) + Send + 'static) {
     let p = p.clone();
     std::thread::spawn(move || {
         unsafe {
             let _ = OleInitialize(None);
         }
-        f(&|v| p.send_event(Msg::ToFiles(v)).is_ok());
+        f(&|v| p(v));
     });
 }
 
@@ -315,99 +333,6 @@ fn find(roots: Vec<String>, texts: Vec<String>, id: u64, wide: bool, say: &dyn F
 
 // ---------- картинки для страницы ----------
 
-struct Job {
-    query: String,
-    answer: RequestAsyncResponder,
-}
-
-/// Свежие просьбы важнее: пролистанное уже не видно, поэтому берём с конца.
-fn jobs() -> &'static (Mutex<Vec<Job>>, Condvar) {
-    static JOBS: OnceLock<(Mutex<Vec<Job>>, Condvar)> = OnceLock::new();
-    JOBS.get_or_init(|| {
-        for _ in 0..3 {
-            std::thread::spawn(|| {
-                unsafe {
-                    let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-                }
-                let (list, more) = jobs();
-                loop {
-                    let job = {
-                        let mut l = list.lock().unwrap();
-                        loop {
-                            if let Some(j) = l.pop() {
-                                break j;
-                            }
-                            l = more.wait(l).unwrap();
-                        }
-                    };
-                    let (kind, body) = make(&job.query).unwrap_or_default();
-                    respond(job.answer, kind, body);
-                }
-            });
-        }
-        (Mutex::new(Vec::new()), Condvar::new())
-    })
-}
-
-fn respond(answer: RequestAsyncResponder, kind: &str, body: Vec<u8>) {
-    let r = wry::http::Response::builder().status(if kind.is_empty() { 404 } else { 200 }).header("Content-Type", kind).header("Cache-Control", "max-age=600");
-    if let Ok(r) = r.body(body) {
-        answer.respond(r);
-    }
-}
-
-/// Запросы страницы: сама страница, значок, миниатюра, начало текста.
-pub fn serve(uri: &wry::http::Uri, answer: RequestAsyncResponder) {
-    let Some(query) = uri.query() else {
-        return respond(answer, "text/html; charset=utf-8", HTML.as_bytes().to_vec());
-    };
-    let (list, more) = jobs();
-    list.lock().unwrap().push(Job { query: query.into(), answer });
-    more.notify_one();
-}
-
-fn decode(text: &str) -> String {
-    let b = text.as_bytes();
-    let (mut out, mut i) = (Vec::with_capacity(b.len()), 0);
-    while i < b.len() {
-        let hex = (b[i] == b'%').then(|| text.get(i + 1..i + 3)).flatten().and_then(|h| u8::from_str_radix(h, 16).ok());
-        out.push(hex.unwrap_or(b[i]));
-        i += if hex.is_some() { 3 } else { 1 };
-    }
-    String::from_utf8_lossy(&out).into()
-}
-
-fn make(query: &str) -> Option<(&'static str, Vec<u8>)> {
-    let get = |k: &str| query.split('&').find_map(|p| p.strip_prefix(k)?.strip_prefix('=')).map(decode);
-    let path = get("p")?;
-    let side = get("side").and_then(|s| s.parse().ok()).unwrap_or(96).clamp(16, 1600);
-    match get("do")?.as_str() {
-        "icon" => image(&path, side, SIIGBF_ICONONLY).map(|b| ("image/bmp", b)),
-        "thumb" => image(&path, side, SIIGBF_THUMBNAILONLY).map(|b| ("image/bmp", b)),
-        // картинку в быстром просмотре браузер рисует сам: так живы анимации и мелкие детали
-        "raw" => {
-            let kind = match Path::new(&path).extension()?.to_string_lossy().to_lowercase().as_str() {
-                "jpg" | "jpeg" | "jfif" => "image/jpeg",
-                "png" => "image/png",
-                "gif" => "image/gif",
-                "webp" => "image/webp",
-                "avif" => "image/avif",
-                "svg" => "image/svg+xml",
-                "bmp" => "image/bmp",
-                _ => return None,
-            };
-            (std::fs::metadata(&path).ok()?.len() < 60 << 20).then(|| std::fs::read(&path).ok()).flatten().map(|b| (kind, b))
-        }
-        "text" => {
-            use std::io::Read;
-            let mut b = Vec::new();
-            std::fs::File::open(&path).ok()?.take(1 << 16).read_to_end(&mut b).ok()?;
-            text(&b).map(|t| ("text/plain; charset=utf-8", t.into_bytes()))
-        }
-        _ => None,
-    }
-}
-
 /// Начало файла как текст: UTF-8, UTF-16 или кодировка Windows. Двоичный файл это не текст.
 fn text(b: &[u8]) -> Option<String> {
     let wide = |b: &[u8], f: fn([u8; 2]) -> u16| String::from_utf16_lossy(&b.chunks_exact(2).map(|c| f([c[0], c[1]])).collect::<Vec<_>>());
@@ -433,7 +358,29 @@ fn text(b: &[u8]) -> Option<String> {
     }
 }
 
-fn image(path: &str, side: i32, how: SIIGBF) -> Option<Vec<u8>> {
+/// Картинка для Direct2D: точки, умноженные на прозрачность.
+pub fn pixels(path: &str, side: i32, thumb: bool) -> Option<(Vec<u8>, u32, u32)> {
+    let (mut px, w, h) = points(path, side, if thumb { SIIGBF_THUMBNAILONLY } else { SIIGBF_ICONONLY })?;
+    if px.chunks_exact(4).all(|p| p[3] == 0) {
+        px.chunks_exact_mut(4).for_each(|p| p[3] = 255);
+    }
+    Some((px, w as u32, h as u32))
+}
+
+/// Начало файла, если это текст.
+pub fn start_of(path: &str) -> Option<String> {
+    use std::io::Read;
+    let mut b = Vec::new();
+    std::fs::File::open(path).ok()?.take(1 << 16).read_to_end(&mut b).ok()?;
+    text(&b)
+}
+
+/// Папки человека и диски: для первого кадра, сразу.
+pub fn home() -> (Value, Value) {
+    (places().into_iter().map(|(k, p)| json!({"k": k, "path": p})).collect(), drives().into())
+}
+
+fn points(path: &str, side: i32, how: SIIGBF) -> Option<(Vec<u8>, i32, i32)> {
     unsafe {
         let bmp = start::by_path(path)?.cast::<IShellItemImageFactory>().ok()?.GetImage(SIZE { cx: side, cy: side }, how | SIIGBF_BIGGERSIZEOK).ok()?;
         let mut b = BITMAP::default();
@@ -449,8 +396,7 @@ fn image(path: &str, side: i32, how: SIIGBF) -> Option<Vec<u8>> {
         if lines != h || w == 0 {
             return None;
         }
-        start::straight(&mut px);
-        Some(start::bmp(&px, w, h))
+        Some((px, w, h))
     }
 }
 
@@ -502,6 +448,7 @@ impl IFileOperationProgressSink_Impl for Log_Impl {
 
 /// Одно действие Windows над файлами. Вопросы и ход работы показывает она сама.
 fn operate(owner: isize, extra: FILEOPERATION_FLAGS, plan: impl FnOnce(&IFileOperation) -> Result<()>) -> Result<Vec<(String, String)>> {
+    let _busy = Working::begin();
     let log = Arc::new(Mutex::new(Vec::new()));
     unsafe {
         let op: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)?;
@@ -660,14 +607,8 @@ fn finish(say: &dyn Fn(Value) -> bool, what: &str, r: Result<Vec<(String, String
     }
 }
 
-pub fn closed() {
-    LIST.fetch_add(1, Ordering::Relaxed);
-    FIND.fetch_add(1, Ordering::Relaxed);
-    WEIGH.store(0, Ordering::Relaxed);
-}
-
 /// Просьбы страницы. Зовётся в главном потоке, поэтому всё долгое уходит в отдельные.
-pub fn handle(p: &EventLoopProxy<Msg>, owner: isize, v: &Value) {
+pub fn handle(p: &Out, owner: isize, v: &Value) {
     WINDOW.store(owner, Ordering::Relaxed);
     let text = |k: &str| v[k].as_str().unwrap_or("").to_string();
     let (path, to, paths, id) = (text("path"), text("to"), shelf::paths(v), v["id"].as_u64().unwrap_or(0));
@@ -790,7 +731,15 @@ pub fn handle(p: &EventLoopProxy<Msg>, owner: isize, v: &Value) {
         }
         "undo" => aside(p, move |say| {
             let Some(u) = UNDO.lock().unwrap().take() else { return };
-            finish(say, "undo", undo(owner, u).map(|l| l.into_iter().map(|p| (String::new(), p)).collect()))
+            // скопированное ушло в корзину: показать нечего, но сказать надо
+            let gone = if u.back.is_empty() { u.drop.len() } else { 0 };
+            match undo(owner, u) {
+                Ok(_) if gone > 0 => {
+                    POKE.store(true, Ordering::Relaxed);
+                    say(json!({"t": "done", "what": "undo", "n": gone, "paths": []}));
+                }
+                r => finish(say, "undo", r.map(|l| l.into_iter().map(|p| (String::new(), p)).collect())),
+            }
         }),
         _ => {}
     }
@@ -802,7 +751,6 @@ mod tests {
 
     #[test]
     fn texts() {
-        assert_eq!(decode("C%3A%5C%D0%9C%D0%BE%D0%B9%20%D1%84%D0%B0%D0%B9%D0%BB%2B100%"), "C:\\Мой файл+100%");
         assert_eq!(text("привет".as_bytes()).as_deref(), Some("привет"));
         assert_eq!(text(&"привет".as_bytes()[..11]).as_deref(), Some("приве"));
         assert_eq!(text(&[0xFF, 0xFE, 0x3F, 0x04]).as_deref(), Some("п"));

@@ -81,18 +81,38 @@ begin
   Result := False;
 end;
 
+// Окно проводника это тот же файл программы. Если в нём идёт копирование, оно закроется, когда закончит.
+function FilesClosed: Boolean;
+var I: Integer; H: HWND;
+begin
+  for I := 1 to 50 do
+  begin
+    if not CheckForMutexes('Local\OstrovokFiles') then
+    begin
+      Result := True;
+      Exit;
+    end;
+    H := FindWindowByClassName('OstrovokFiles');
+    if (H <> 0) and (I mod 10 = 1) then PostMessage(H, WM_CLOSE, 0, 0);
+    Sleep(200);
+  end;
+  Result := False;
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
   Result := '';
   if not IslandClosed then
-    Result := 'Островок сейчас открыт. Закройте его: настройки островка, кнопка «Закрыть». Потом запустите установку снова.';
+    Result := 'Островок сейчас открыт. Закройте его: настройки островка, кнопка «Закрыть». Потом запустите установку снова.'
+  else if not FilesClosed then
+    Result := 'Проводник островка ещё копирует файлы. Дождитесь конца и запустите установку снова.';
 end;
 
 function InitializeUninstall: Boolean;
 begin
-  Result := IslandClosed;
+  Result := IslandClosed and FilesClosed;
   if not Result and not UninstallSilent then
-    MsgBox('Островок сейчас открыт. Закройте его и повторите удаление.', mbInformation, MB_OK);
+    MsgBox('Островок или его проводник сейчас открыт. Закройте их и повторите удаление.', mbInformation, MB_OK);
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);

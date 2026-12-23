@@ -1,17 +1,15 @@
 //! Наш проводник вместо Проводника Windows. Записи только для этого пользователя (HKCU\Software\Classes),
 //! права администратора не нужны. Папки, которых мы не умеем (Корзина, телефон, Панель управления), остаются за Windows.
 //! Здесь же меню Windows с пунктами чужих программ: оно живёт в отдельном процессе, чтобы их сбой не закрыл островок.
-use crate::{pose, shelf, Msg};
+use crate::{pose, shelf, view};
 use serde_json::{json, Value};
 use std::io::{Read, Write};
 use std::os::windows::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::sync::mpsc::{channel, Sender};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
-use tao::event_loop::EventLoopProxy;
 use windows::core::{s, w, Interface, Result, HSTRING, PCWSTR, PSTR};
 use windows::Win32::Foundation::*;
 use windows::Win32::System::Com::*;
@@ -110,6 +108,7 @@ pub fn replace(on: bool) -> bool {
     // дождаться, пока Проводник услышит: свои копии этих записей он иначе не обновит
     unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST | SHCNF_FLUSH, None, None) };
     ON.store(replaced(), Ordering::Relaxed);
+    tell(4);
     done
 }
 
@@ -160,7 +159,7 @@ pub fn refresh() {
 // ---------- папку открыли в Windows ----------
 
 const CLASS: PCWSTR = w!("OstrovokFolders");
-static ASKED: Mutex<Option<(EventLoopProxy<Msg>, Sender<()>)>> = Mutex::new(None);
+
 
 /// Путь из командной строки. У корня диска последняя черта съедает кавычку: `"C:\"` приходит как `C:"`.
 fn clean(arg: &str) -> String {
@@ -176,29 +175,46 @@ fn clean(arg: &str) -> String {
 /// без папок человек остаться не должен.
 pub fn open(arg: Option<&str>) {
     let path = clean(arg.unwrap_or(""));
-    unsafe {
+    let called = path.clone();
+    // «Показать в папке»: Windows ждёт окно с этой папкой и говорит ему, что выделить
+    let answer = move || unsafe {
+        let _ = OleInitialize(None);
+        if let Some(list) = pose::pose(&called).filter(|_| !called.is_empty()) {
+            view::ask(2, &list.join("\n"));
+        }
+    };
+    // папку открывают внутри окна самого Проводника: пусть откроет у себя
+    let there = path.clone();
+    if !path.is_empty() && std::thread::spawn(move || unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-        // папку открывают внутри окна самого Проводника: пусть откроет у себя
-        if !path.is_empty() && inside(&path).is_some() {
-            return;
-        }
-        let ask = || {
-            let h = FindWindowExW(Some(HWND_MESSAGE), None, CLASS, None).ok()?;
-            let mut pid = 0;
-            GetWindowThreadProcessId(h, Some(&mut pid));
-            let _ = AllowSetForegroundWindow(pid);
-            (send(h, 1, &path) != 0).then_some(h)
-        };
-        match ask() {
-            None => original(&path),
-            Some(h) if !path.is_empty() => {
-                if let Some(list) = pose::pose(&path) {
-                    send(h, 2, &list.join("\n"));
-                }
-            }
-            _ => {}
-        }
+        inside(&there).is_some()
+    }).join().unwrap_or(false) {
+        return;
     }
+    if view::ask(1, &path) {
+        return answer();
+    }
+    // окна ещё нет: им станет этот процесс
+    if view::run(&path, |_| drop(std::thread::spawn(answer))).is_err() {
+        original(&path);
+    }
+}
+
+/// Наш проводник из островка и дока: в своём процессе, чтобы закрытое окно не стоило ничего.
+pub fn show(path: &str, picked: &[String]) {
+    if view::ask(1, path) {
+        if !picked.is_empty() {
+            view::ask(2, &picked.join("\n"));
+        }
+        return;
+    }
+    let Ok(exe) = std::env::current_exe() else { return };
+    // длиннее 32 тысяч знаков строка запуска быть не может
+    let mut room = 30_000;
+    let _ = Command::new(exe).arg("--files").arg(path).args(picked.iter().take_while(|p| {
+        room -= p.encode_utf16().count() as i32 + 3;
+        room > 0
+    })).spawn();
 }
 
 /// Сообщение островку. Ответ 0: он закрыт или занят.
@@ -276,7 +292,7 @@ unsafe fn shows(all: &IShellWindows, h: HWND) -> Option<std::result::Result<(Str
 
 /// Новое окно Проводника, пока папки открываем мы: `explorer.exe путь`, `/select`, Win + E. Записи в реестре
 /// на них не действуют, поэтому прячем окно, узнаём, что в нём, и открываем то же у себя.
-unsafe fn swap(p: &EventLoopProxy<Msg>, all: &IShellWindows, h: HWND) {
+unsafe fn swap(all: &IShellWindows, h: HWND) {
     let began = Instant::now();
     let mut seen: Option<Instant> = None;
     while began.elapsed() < Duration::from_millis(2500) && IsWindow(Some(h)).as_bool() {
@@ -285,11 +301,7 @@ unsafe fn swap(p: &EventLoopProxy<Msg>, all: &IShellWindows, h: HWND) {
             // выделение появляется чуть позже самой папки
             Some(Ok((path, picked))) if !picked.is_empty() || path.is_empty() || seen.get_or_insert_with(Instant::now).elapsed() > Duration::from_millis(250) => {
                 let _ = PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0));
-                let _ = p.send_event(Msg::Ipc(json!({"t": "files", "path": path, "tab": true})));
-                if !picked.is_empty() {
-                    let _ = p.send_event(Msg::Ipc(json!({"t": "files", "do": "pick", "paths": picked})));
-                }
-                return;
+                return show(&path, &picked);
             }
             _ => std::thread::sleep(Duration::from_millis(15)),
         }
@@ -330,7 +342,7 @@ unsafe extern "system" fn appeared(_: HWINEVENTHOOK, _: u32, h: HWND, object: i3
 }
 
 /// Ждёт новых окон Проводника. Клавиши при этом никто не слушает.
-pub fn eye(p: EventLoopProxy<Msg>) {
+pub fn eye() {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         loop {
@@ -350,7 +362,7 @@ pub fn eye(p: EventLoopProxy<Msg>) {
                 if m.message == CAUGHT {
                     // список окон спрашиваем каждый раз заново: Проводник могли перезапустить
                     match CoCreateInstance::<_, IShellWindows>(&ShellWindows, None, CLSCTX_ALL) {
-                        Ok(all) => swap(&p, &all, HWND(m.wParam.0 as _)),
+                        Ok(all) => swap(&all, HWND(m.wParam.0 as _)),
                         Err(_) => drop(ShowWindow(HWND(m.wParam.0 as _), SW_SHOW)),
                     }
                 }
@@ -368,6 +380,20 @@ pub fn eye(p: EventLoopProxy<Msg>) {
 /// Папку просят показать именно в Проводнике Windows: следующее его окно не трогаем.
 pub fn spare() {
     *REAL.lock().unwrap() = Some(Instant::now());
+    tell(3);
+}
+
+/// Следит за окнами островок, а просят из проводника, то есть из другого процесса.
+fn tell(kind: usize) {
+    unsafe {
+        if let Ok(h) = FindWindowExW(Some(HWND_MESSAGE), None, CLASS, None) {
+            let mut pid = 0;
+            GetWindowThreadProcessId(h, Some(&mut pid));
+            if pid != std::process::id() {
+                send(h, kind, "");
+            }
+        }
+    }
 }
 
 /// Настоящий Проводник. Своей программой он открывает папку сам, на наши записи не глядя.
@@ -385,35 +411,18 @@ unsafe extern "system" fn heard(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESUL
         return DefWindowProcW(h, m, w, l);
     }
     let d = &*(l.0 as *const COPYDATASTRUCT);
-    let path = if d.cbData == 0 { String::new() } else { String::from_utf16_lossy(std::slice::from_raw_parts(d.lpData as *const u16, d.cbData as usize / 2)) };
-    let (tell, told) = channel();
-    let Some(p) = ({
-        let mut a = ASKED.lock().unwrap();
-        a.as_mut().map(|a| {
-            a.1 = tell;
-            a.0.clone()
-        })
-    }) else { return LRESULT(0) };
-    if d.dwData == 2 {
-        let list: Vec<&str> = path.split('\n').collect();
-        return LRESULT(p.send_event(Msg::Ipc(json!({"t": "files", "do": "pick", "paths": list}))).is_ok() as isize);
+    match d.dwData {
+        3 => *REAL.lock().unwrap() = Some(Instant::now()),
+        4 => ON.store(replaced(), Ordering::Relaxed),
+        _ => return LRESULT(0),
     }
-    let sent = p.send_event(Msg::Ipc(json!({"t": "files", "path": path, "tab": true, "call": true}))).is_ok();
-    LRESULT(if sent { told.recv_timeout(Duration::from_millis(3500)).is_ok() as isize } else { 0 })
+    LRESULT(1)
 }
 
-/// Наше окно показано: помощник может закрываться.
-pub fn shown() {
-    if let Some(a) = &*ASKED.lock().unwrap() {
-        let _ = a.1.send(());
-    }
-}
-
-/// Ждёт просьб от `--open`.
-pub fn watch(p: EventLoopProxy<Msg>) {
+/// Ждёт вестей из окна проводника.
+pub fn watch() {
     refresh();
     ON.store(replaced(), Ordering::Relaxed);
-    *ASKED.lock().unwrap() = Some((p, channel().0));
     unsafe {
         let Ok(module) = GetModuleHandleW(None) else { return };
         RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(heard), hInstance: module.into(), lpszClassName: CLASS, ..Default::default() });
@@ -611,6 +620,12 @@ pub fn job(word: &str, next: &str) -> Option<bool> {
         "--open" => {
             open(Some(next));
             true
+        }
+        // проводник в своём процессе; окно уже есть, тогда показываем папку в нём
+        "--files" => {
+            let (path, picked) = (clean(next), std::env::args().skip(3).collect::<Vec<_>>());
+            let pick = move || picked.is_empty() || view::ask(2, &picked.join("\n"));
+            if view::ask(1, &path) { pick() } else { view::run(&path, |_| drop(std::thread::spawn(pick))).is_ok() }
         }
         "--menu" => show_menu().is_ok(),
         "--folders" => replace(next == "on"),

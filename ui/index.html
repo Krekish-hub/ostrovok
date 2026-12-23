@@ -1447,6 +1447,12 @@ window.fromNative = m => {
 if (!window.ipc){ island.onpointerenter = () => hover(true); island.onpointerleave = () => hover(false) }
 
 system(); volume(); settings(); fill(); runTimer(); addFiles(store.get('files', []), false); render(); paint(); wake(); blink(); native({ t:'ready' });
+// проводник был страницей и хранил своё здесь: отдаём один раз
+if (localStorage['files.pins'] || localStorage['files.grid']){
+  const old = {};
+  for (const k of ['grid','side','by','up','hidden','pins']){ const v = store.get('files.' + k); if (v != null) old[k] = v; localStorage.removeItem('files.' + k) }
+  native({ t:'files', old });
+}
 if (S.shift || S.screen) native({ t:'move', x: S.shift, screen: S.screen });
 // первое наведение не должно ждать, пока браузер впервые нарисует раскрытые виды
 setTimeout(() => { if (scene.startsWith('idle')){ const v = [$('#v-peek'), $('#v-open')]; v.forEach(e => e.classList.add('warm')); setTimeout(() => v.forEach(e => e.classList.remove('warm')), 300) } }, 1500);

@@ -66,7 +66,7 @@ pub fn icon(item: &IShellItem, side: i32) -> Option<String> {
 }
 
 /// Windows отдаёт цвет, уже умноженный на прозрачность, а браузеру нужен обычный.
-pub fn straight(px: &mut [u8]) {
+fn straight(px: &mut [u8]) {
     let blank = px.chunks_exact(4).all(|p| p[3] == 0); // старые значки без прозрачности
     for p in px.chunks_exact_mut(4) {
         let a = p[3] as u32;
@@ -79,7 +79,7 @@ pub fn straight(px: &mut [u8]) {
 }
 
 /// Точки BGRA как файл BMP.
-pub fn bmp(px: &[u8], w: i32, h: i32) -> Vec<u8> {
+fn bmp(px: &[u8], w: i32, h: i32) -> Vec<u8> {
     // заголовок V4: только в нём есть маска прозрачности
     let mut all = Vec::with_capacity(122 + px.len());
     all.extend(b"BM");

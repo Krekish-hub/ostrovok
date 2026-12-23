@@ -1331,6 +1331,7 @@ dependencies = [
  "webview2-com",
  "windows",
  "windows-core",
+ "windows-numerics",
  "winresource",
  "wry",
 ]
