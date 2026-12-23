@@ -1,0 +1,196 @@
+//! Панель задач, спрятанная целиком. Уезжает и выезжает её сама Windows (режим автоскрытия),
+//! а мы убираем окно, когда оно уже за краем: иначе внизу остаётся полоска.
+//! Прежний режим лежит в файле, пока панель спрятана: по нему вернём всё и после сбоя.
+use crate::{start, sys, Msg};
+use std::path::PathBuf;
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+use tao::event_loop::EventLoopProxy;
+use windows::core::w;
+use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
+use windows::Win32::UI::Shell::*;
+use windows::Win32::UI::WindowsAndMessaging::*;
+
+pub enum Cmd {
+    Hide(bool),
+    /// Показать ненадолго: понадобились значки у часов.
+    Peek,
+}
+
+/// Панель сейчас прячем мы. Замок не даёт спрятать её снова, пока программа закрывается.
+static HIDING: Mutex<bool> = Mutex::new(false);
+
+fn note() -> PathBuf {
+    sys::data_dir().join("taskbar")
+}
+
+fn main_bar() -> Option<HWND> {
+    unsafe { FindWindowW(w!("Shell_TrayWnd"), None).ok() }
+}
+
+/// Панели на всех мониторах.
+fn bars() -> Vec<HWND> {
+    let mut all: Vec<HWND> = main_bar().into_iter().collect();
+    let mut last = None;
+    while let Ok(h) = unsafe { FindWindowExW(None, last, w!("Shell_SecondaryTrayWnd"), None) } {
+        all.push(h);
+        last = Some(h);
+    }
+    all
+}
+
+fn mode() -> u32 {
+    let mut d = APPBARDATA { cbSize: size_of::<APPBARDATA>() as u32, ..Default::default() };
+    unsafe { SHAppBarMessage(ABM_GETSTATE, &mut d) as u32 }
+}
+
+fn set_mode(state: u32) {
+    let mut d = APPBARDATA { cbSize: size_of::<APPBARDATA>() as u32, hWnd: main_bar().unwrap_or_default(), lParam: LPARAM(state as isize), ..Default::default() };
+    unsafe { SHAppBarMessage(ABM_SETSTATE, &mut d) };
+}
+
+fn show(on: bool) {
+    for h in bars() {
+        unsafe {
+            if IsWindowVisible(h).as_bool() != on {
+                let _ = ShowWindowAsync(h, if on { SW_SHOWNA } else { SW_HIDE });
+            }
+        }
+    }
+}
+
+/// Вернуть панель, как была. Ничего не делает, если мы её не прятали.
+pub fn restore() {
+    let mut hiding = HIDING.lock().unwrap_or_else(|e| e.into_inner());
+    *hiding = false;
+    if let Ok(was) = std::fs::read_to_string(note()) {
+        show(true);
+        set_mode(was.trim().parse().unwrap_or(0));
+        let _ = std::fs::remove_file(note());
+    }
+}
+
+fn hide() -> bool {
+    let mut hiding = HIDING.lock().unwrap_or_else(|e| e.into_inner());
+    // файл уже есть после сбоя: в нём настоящий прежний режим, а не наш
+    if !note().exists() && std::fs::write(note(), mode().to_string()).is_err() {
+        return false; // не сможем вернуть, значит и не прячем
+    }
+    *hiding = true;
+    true
+}
+
+fn monitor(p: POINT) -> RECT {
+    let mut i = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+    unsafe {
+        let _ = GetMonitorInfoW(MonitorFromPoint(p, MONITOR_DEFAULTTONEAREST), &mut i);
+    }
+    i.rcMonitor
+}
+
+fn inside(p: POINT, r: RECT) -> bool {
+    p.x >= r.left && p.x < r.right && p.y >= r.top && p.y < r.bottom
+}
+
+/// Видимая часть панели на её мониторе. None: панель уже за краем.
+fn on_screen(h: HWND) -> Option<RECT> {
+    let mut r = RECT::default();
+    unsafe { GetWindowRect(h, &mut r).ok()? };
+    let m = monitor(POINT { x: (r.left + r.right) / 2, y: r.top.min(r.bottom - 1) });
+    let seen = m.bottom.min(r.bottom) - r.top;
+    (seen > 6).then_some(r)
+}
+
+/// Открыто то, что выезжает из самой панели: скрытые значки, быстрые настройки, «Пуск».
+fn flyout() -> bool {
+    let mut name = [0u16; 80];
+    let front = unsafe { GetForegroundWindow() };
+    let n = unsafe { GetClassNameW(front, &mut name) } as usize;
+    match String::from_utf16_lossy(&name[..n]).as_str() {
+        "TopLevelWindowForOverflowXamlIsland" | "NotifyIconOverflowWindow" | "XamlExplorerHostIslandWindow" | "ControlCenterWindow" | "#32768" => true,
+        // такой же класс у экрана блокировки и у приложений, поэтому смотрим, чьё окно
+        "Windows.UI.Core.CoreWindow" => start::window_exe(front).is_some_and(|exe| {
+            let exe = exe.to_lowercase();
+            ["startmenuexperiencehost.exe", "searchhost.exe", "shellexperiencehost.exe"].iter().any(|n| exe.ends_with(n))
+        }),
+        _ => false,
+    }
+}
+
+pub fn watch(_: EventLoopProxy<Msg>, commands: Receiver<Cmd>) {
+    let mut on = false;
+    let mut peek: Option<Instant> = None; // до какого времени показываем
+    let mut slide = Instant::now(); // даём анимации доиграть
+    let mut edge = 0;
+    loop {
+        // выключено: просто ждём и ничего не тратим
+        let cmd = if on { commands.recv_timeout(Duration::from_millis(80)) } else { commands.recv().map_err(|_| RecvTimeoutError::Disconnected) };
+        match cmd {
+            Ok(Cmd::Hide(true)) => {
+                on = hide();
+                slide = Instant::now();
+            }
+            Ok(Cmd::Hide(false)) => {
+                on = false;
+                peek = None;
+                restore();
+            }
+            Ok(Cmd::Peek) if on => {
+                peek = Some(Instant::now() + Duration::from_secs(5));
+                show(true);
+                if let Some(h) = main_bar() {
+                    std::thread::sleep(Duration::from_millis(60));
+                    unsafe {
+                        let _ = SetForegroundWindow(h); // активная панель выезжает сама
+                    }
+                }
+            }
+            Ok(Cmd::Peek) | Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return,
+        }
+        if !on {
+            continue;
+        }
+        let hiding = HIDING.lock().unwrap_or_else(|e| e.into_inner());
+        if !*hiding {
+            return; // программа закрывается
+        }
+        if mode() & ABS_AUTOHIDE == 0 {
+            set_mode(ABS_AUTOHIDE); // и в первый раз, и после перезапуска Проводника
+            slide = Instant::now();
+        }
+        let mut c = POINT::default();
+        let _ = unsafe { GetCursorPos(&mut c) };
+        let bars = bars();
+        let over = bars.iter().any(|&h| unsafe { IsWindowVisible(h) }.as_bool() && on_screen(h).is_some_and(|r| inside(c, r)));
+        if let Some(until) = peek {
+            if over || flyout() {
+                peek = Some(until.max(Instant::now() + Duration::from_millis(600)));
+            } else if Instant::now() > until {
+                peek = None;
+                slide = Instant::now();
+                // активная панель сама не уедет: отдаём клавиатуру последнему окну
+                if bars.contains(&unsafe { GetForegroundWindow() }) {
+                    start::front();
+                }
+            }
+            continue;
+        }
+        // курсор задержался у самого нижнего края
+        let pressed = unsafe { GetAsyncKeyState(VK_LBUTTON.0 as i32) } < 0;
+        edge = if c.y >= monitor(c).bottom - 1 && !pressed { edge + 1 } else { 0 };
+        if edge >= 4 && !sys::fullscreen() {
+            edge = 0;
+            peek = Some(Instant::now() + Duration::from_millis(1500));
+            show(true);
+            continue;
+        }
+        let gone = bars.iter().all(|&h| on_screen(h).is_none());
+        if !over && !flyout() && (gone || slide.elapsed() > Duration::from_millis(1500)) {
+            show(false);
+        }
+    }
+}

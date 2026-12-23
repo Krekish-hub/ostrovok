@@ -9,6 +9,7 @@ mod sensors;
 mod shelf;
 mod start;
 mod sys;
+mod taskbar;
 mod update;
 
 use serde_json::{json, Value};
@@ -149,7 +150,8 @@ fn main() {
     let (keeper, files) = std::sync::mpsc::channel::<shelf::Cmd>();
     let (updater, updates) = std::sync::mpsc::channel::<update::Cmd>();
     let (starter, starts) = std::sync::mpsc::channel::<start::Cmd>();
-    let mut queues = Some((wanted, commands, files, updates, starts));
+    let (hider, hides) = std::sync::mpsc::channel::<taskbar::Cmd>();
+    let mut queues = Some((wanted, commands, files, updates, starts, hides));
     let mut meter = false; // интерфейс показывает полоски музыки
     let mut fullscreen = false;
     let mut started = false;
@@ -163,6 +165,11 @@ fn main() {
         let to_ui = |v: Value| {
             let _ = webview.evaluate_script(&format!("fromNative({v})"));
         };
+        // без островка панель задач должна быть на месте
+        if let Event::LoopDestroyed = event {
+            taskbar::restore();
+            return;
+        }
         // установщик просит закрыться перед обновлением или удалением
         if let Event::WindowEvent { event: WindowEvent::CloseRequested, .. } = event {
             *flow = ControlFlow::Exit;
@@ -205,7 +212,8 @@ fn main() {
                         spawn(&proxy, sensors::watch);
                         spawn(&proxy, sys::watch_meter);
                         spawn(&proxy, start::watch_hotkey);
-                        if let Some((wanted, commands, files, updates, starts)) = queues.take() {
+                        if let Some((wanted, commands, files, updates, starts, hides)) = queues.take() {
+                            spawn(&proxy, move |p| taskbar::watch(p, hides));
                             spawn(&proxy, move |p| start::watch(p, starts));
                             spawn(&proxy, move |p| update::watch(p, updates));
                             spawn(&proxy, move |p| shelf::watch(p, files));
@@ -258,6 +266,9 @@ fn main() {
                 "autostart" => {
                     sys::set_autostart(v["on"].as_bool().unwrap_or(false));
                     to_ui(json!({"t": "autostart", "on": sys::autostart()}));
+                }
+                "taskbar" => {
+                    let _ = hider.send(if v["do"] == "peek" { taskbar::Cmd::Peek } else { taskbar::Cmd::Hide(v["on"].as_bool().unwrap_or(false)) });
                 }
                 "start" => {
                     let id = || v["id"].as_str().unwrap_or("").to_string();

@@ -116,7 +116,7 @@ nav sup:empty{display:none}
 .note time{color:var(--dim);font-size:12px;align-self:flex-start;margin-top:5px}
 .empty{height:92px;flex-direction:column;justify-content:center;gap:10px;color:var(--dim);text-align:center}
 
-.set{height:35px;justify-content:space-between}
+.set{height:30px;justify-content:space-between}
 .sw{width:42px;height:24px;border-radius:12px;background:#48484d;position:relative;transition:background .25s}
 .sw::after{content:"";position:absolute;left:3px;top:3px;width:18px;height:18px;border-radius:9px;background:#fff;transition:transform .4s var(--out),width .2s}
 .sw:active::after{width:21px}
@@ -391,6 +391,7 @@ nav button.icon sup{position:absolute;right:1px;top:-1px;margin:0;line-height:1}
         <div class="row set">Показывать уведомления<button class="sw" role="switch" id="s-notes" aria-label="Показывать уведомления"></button></div>
         <div class="row set">Показывать новый трек<button class="sw" role="switch" id="s-track" aria-label="Показывать новый трек"></button></div>
         <div class="row set">Питомец Облачко<button class="sw" role="switch" id="s-pet" aria-label="Питомец Облачко"></button></div>
+        <div class="row set">Прятать панель задач<button class="sw" role="switch" id="s-bar" aria-label="Прятать панель задач"></button></div>
         <div class="row set">Звук таймера<button class="sw" role="switch" id="s-sound" aria-label="Звук таймера"></button></div>
         <div class="row" style="gap:8px;margin-top:8px"><button class="pill" id="to-rings" style="flex:1;padding:0">Кружки</button><button class="pill" id="s-update" style="flex:1.5;padding:0">Обновления</button><button class="pill" id="quit" style="flex:1;padding:0" aria-label="Закрыть островок">Закрыть</button></div>
       </section>
@@ -546,7 +547,7 @@ function ring(name, pct, color){
 /* ---------- состояние ---------- */
 const S = { hover:false, open:false, tab:'home', popup:null, access:null, list:[], seen:0,
   sys:{ cpu:0, ram:0, batt:null, ac:false }, vol:0, mute:false, bright:null, auto:false,
-  pet: store.get('pet', true), files:[], near:false, hint:false, over:false, media:null, live:false, track: store.get('track', true),
+  bar: store.get('bar', false), pet: store.get('pet', true), files:[], near:false, hint:false, over:false, media:null, live:false, track: store.get('track', true),
   notes: store.get('notes', true), sound: store.get('sound', true), mins: store.get('mins', 5), timer: store.get('timer', null) };
 
 /* ---------- обложка перелетает между видами ---------- */
@@ -751,6 +752,12 @@ function drawWins(){
     b.onclick = () => { native({ t:'start', do:'window', h: w.h }); closeStart(true) };
     return b;
   }), name);
+  if (S.bar){
+    const b = document.createElement('button'); b.tabIndex = -1; b.id = 'w-bar'; b.ariaLabel = b.title = 'Показать панель задач';
+    b.innerHTML = '<svg width="18" height="18" viewBox="0 0 24 24"><path d="M12 4v8M8.500 7.500 12 4l3.500 3.500"/><rect x="3.500" y="15.500" width="17" height="5" rx="2"/></svg>';
+    b.onclick = () => { native({ t:'taskbar', do:'peek' }); closeStart(true) };
+    $('#wins').append(b);
+  }
 }
 function powers(on){
   A.power = on; $('#p-start').classList.toggle('power', on); $('#a-power').classList.toggle('on', on);
@@ -1295,10 +1302,11 @@ $('#s-update').onclick = () => { if (newer) return getUpdate(); updButton('Пр�
 
 /* ---------- настройки ---------- */
 $('#s-track').onclick = () => { S.track = !S.track; store.set('track', S.track); settings() };
-function settings(){ $('#s-track').ariaChecked = S.track; $('#s-pet').ariaChecked = S.pet; $('#s-auto').ariaChecked = S.auto; $('#s-notes').ariaChecked = S.notes; $('#s-sound').ariaChecked = S.sound }
+function settings(){ $('#s-bar').ariaChecked = S.bar; $('#s-track').ariaChecked = S.track; $('#s-pet').ariaChecked = S.pet; $('#s-auto').ariaChecked = S.auto; $('#s-notes').ariaChecked = S.notes; $('#s-sound').ariaChecked = S.sound }
 $('#s-auto').onclick = () => { S.auto = !S.auto; native({ t:'autostart', on: S.auto }); settings() };
 $('#s-notes').onclick = () => { S.notes = !S.notes; store.set('notes', S.notes); settings() };
 $('#s-pet').onclick = () => { S.pet = !S.pet; store.set('pet', S.pet); settings(); render(); wake(); blink() };
+$('#s-bar').onclick = () => { S.bar = !S.bar; store.set('bar', S.bar); native({ t:'taskbar', on: S.bar }); settings() };
 $('#s-sound').onclick = () => { S.sound = !S.sound; store.set('sound', S.sound); settings() };
 $('#quit').onclick = () => native({ t:'quit' });
 
@@ -1347,6 +1355,7 @@ window.fromNative = m => {
 if (!window.ipc){ island.onpointerenter = () => hover(true); island.onpointerleave = () => hover(false) }
 
 system(); volume(); settings(); fill(); runTimer(); addFiles(store.get('files', []), false); render(); paint(); wake(); blink(); native({ t:'ready' });
+native({ t:'taskbar', on: S.bar });   // выключено: вернёт панель, если прошлый запуск оборвался
 </script>
 </body>
 </html>

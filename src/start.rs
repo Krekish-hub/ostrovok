@@ -109,7 +109,7 @@ fn window_app(h: HWND) -> Option<String> {
     }
 }
 
-fn window_exe(h: HWND) -> Option<String> {
+pub fn window_exe(h: HWND) -> Option<String> {
     unsafe {
         let mut pid = 0;
         GetWindowThreadProcessId(h, Some(&mut pid));
@@ -148,6 +148,15 @@ fn windows() -> Vec<(HWND, String)> {
             String::from_utf16_lossy(&t[..n])
         };
         all.into_iter().map(|h| (h, title(h))).filter(|(_, t)| !t.is_empty() && t != "Program Manager").collect()
+    }
+}
+
+/// Вернуть клавиатуру последнему обычному окну.
+pub fn front() {
+    if let Some((h, _)) = windows().into_iter().find(|(h, _)| !unsafe { IsIconic(*h) }.as_bool()) {
+        unsafe {
+            let _ = SetForegroundWindow(h);
+        }
     }
 }
 
