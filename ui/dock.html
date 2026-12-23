@@ -182,7 +182,7 @@ const items = new Map();                                 // ключ -> элем
 let order = [];
 const wins = key => D.run.filter(w => w.key === key);
 function wanted(){
-  const pins = D.pins.filter(id => D.names[id] || D.drag?.it.key === id), run = [...new Set(D.run.map(w => w.key))].filter(k => !pins.includes(k));
+  const pins = D.pins.filter(id => D.names[id] || D.drag?.it.key === id), run = [...new Set(D.run.map(w => w.key))].filter(k => k[0] !== '#' && !pins.includes(k));
   // новые программы встают в конец и потом места не меняют
   run.sort((a, b) => (items.get(a)?.born ?? Infinity) - (items.get(b)?.born ?? Infinity));
   return ['#start', '#files', '|1', ...pins, ...(run.length ? ['|2', ...run] : []), '|3', '#tasks', '#tray', '#lang', '#quick', '#clock'];
@@ -206,9 +206,9 @@ function draw(){
   for (const k of list){
     const it = items.get(k) || make(k); if (it.sep) continue;
     if (it.tool === 'lang') it.pic.firstChild.textContent = D.lang || '··';
+    const w = wins(k); it.el.classList.toggle('run', !!w.length); it.el.classList.toggle('front', w.some(x => x.h === D.front));
     if (it.tool) continue;
-    const w = wins(k); it.name = D.names[k] || w[0]?.name || '';
-    it.el.classList.toggle('run', !!w.length); it.el.classList.toggle('front', w.some(x => x.h === D.front));
+    it.name = D.names[k] || w[0]?.name || '';
     it.back = !w.length && D.alive.includes(k); it.el.classList.toggle('back', it.back);   // окна закрыты, но программа работает
     if (w.length && it.wait) it.wait = false;
     const url = D.icons[k];
@@ -306,8 +306,9 @@ function tip(){
 function press(it){
   if (it.tool === 'quick') return quick(!D.quick, it);
   if (it.tool === 'tray' || it.tool === 'clock'){ const id = it.tool === 'tray' ? 'tray' : 'cal'; return box(D.box === id ? null : id, it) }
-  if (it.tool === 'tasks' || it.tool === 'files') return native({ t: it.tool });
-  if (it.tool){ native({ t:'dock', do: it.tool }); if (!calm.matches && it.tool === 'start'){ it.hop = performance.now(); it.n = 0; kick() } return }
+  const own = it.tool === 'tasks' || it.tool === 'files', open = own && wins(it.key).length;   // своё открытое окно ведёт себя как любая программа
+  if (own && !open) return native({ t: it.tool });
+  if (it.tool && !open){ native({ t:'dock', do: it.tool }); if (!calm.matches && it.tool === 'start'){ it.hop = performance.now(); it.n = 0; kick() } return }
   const w = wins(it.key);
   if (!w.length){ native({ t:'dock', do:'launch', id: it.key }); it.wait = true; it.n = 0; if (!calm.matches) it.hop = performance.now(); setTimeout(() => it.wait = false, 5000); kick(); return }
   const at = w.findIndex(x => x.h === D.front);
@@ -426,7 +427,7 @@ function shots(it){
 }
 function aim(e){
   if (e.target.closest?.('#peek')){ clearTimeout(peekT); peekT = 0; return }
-  const it = innerHeight - e.clientY < 96 ? under() : null, can = it && !it.tool && !D.menu && !D.quick && !D.drag && (!D.box || D.box === 'peek') && wins(it.key).length ? it : null;
+  const it = innerHeight - e.clientY < 96 ? under() : null, can = it && !D.menu && !D.quick && !D.drag && (!D.box || D.box === 'peek') && wins(it.key).length ? it : null;
   if (can === D.peek || !can && !D.peek){ clearTimeout(peekT); peekT = 0; return }
   if (peekT && peekWant === can) return;
   clearTimeout(peekT); peekWant = can; peekT = setTimeout(() => { peekT = 0; can ? box('peek', can) : box(null) }, D.peek ? can ? 90 : 240 : 420);
@@ -549,7 +550,7 @@ addEventListener('pointerup', e => {
 });
 addEventListener('pointercancel', () => { const g = D.drag; D.drag = null; if (g?.moved){ D.pins = g.pins; g.it.el.classList.remove('held'); draw() } });
 addEventListener('auxclick', e => { if (e.target.closest('.box')) return; const it = under(); if (e.button === 1 && it && !it.tool && D.names[it.key]) native({ t:'dock', do:'launch', id: it.key }) });
-addEventListener('contextmenu', e => { e.preventDefault(); if (e.target.closest('.box')) return; const it = under(); if (it && !it.tool) menu(it) });
+addEventListener('contextmenu', e => { e.preventDefault(); if (e.target.closest('.box')) return; const it = under(); if (it && (!it.tool || wins(it.key).length)) menu(it) });
 addEventListener('wheel', e => e.preventDefault(), { passive:false });
 addEventListener('storage', e => { if (e.key === 'dock'){ look(); D.early = true; reveal(); clearTimeout(earlyT); earlyT = setTimeout(() => { D.early = false; reveal() }, 1800) } });
 addEventListener('storage', e => { if (e.key === 'pins' && !D.drag){ D.pins = store.get('pins', []); draw() } });

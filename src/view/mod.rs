@@ -1535,9 +1535,12 @@ impl View {
         if g.on && g.band.is_some() {
             return;
         }
-        if let Some(p) = g.solo.filter(|_| self.sel.len() > 1) {
-            self.sel = HashSet::from([p]);
-            return self.status();
+        if let Some(p) = g.solo {
+            (self.at, self.from) = (Some(p.clone()), Some(p.clone()));
+            if self.sel.len() > 1 {
+                self.sel = HashSet::from([p]);
+                return self.status();
+            }
         }
         if id.is_none() || id != g.id {
             return;
@@ -2070,7 +2073,7 @@ impl View {
             "toast": self.toast.as_ref().filter(|t| t.until > Instant::now()).map(|t| t.text.clone()), "void": self.page.void.as_ref().map(|v| v.0.clone()), "edit": self.edit.as_ref().map(|_| self.name.string()), "typed": self.typed, "busy": self.busy,
             "menu": self.menu.as_ref().filter(|m| m.shut.is_none()).map(|m| m.rows.iter().map(|r| r.text.clone()).collect::<Vec<_>>()), "look": self.look.as_ref().filter(|l| l.shut.is_none()).map(|l| l.item.n.clone()),
             "paces": self.paces,
-            "scroll": [self.page.scroll.x, self.page.to, self.page.tall], "grid": self.page.grid, "live": self.live, "glass": self.glass, "drop": self.over.as_ref().map(|_| self.drop_text.clone()),
+            "scroll": [self.page.scroll.x, self.page.to, self.page.tall], "grid": self.page.grid, "live": self.live, "glass": self.glass, "drop": self.over.as_ref().and_then(|o| o.to.as_ref()).map(|_| self.drop_text.clone()),
             "pics": self.pics.values().filter(|s| s.bmp.is_some()).count(), "hits": self.hits.iter().map(|h| json!([format!("{:?}", h.id), h.a.x, h.a.y, h.a.w, h.a.h, h.to])).collect::<Vec<_>>(),
         })
     }

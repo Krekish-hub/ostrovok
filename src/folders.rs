@@ -29,6 +29,9 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 const CLASSES: &str = "Software\\Classes\\";
 /// Папка и диск. У Windows для них записи нет, они идут как «любая папка вообще»; наша запись ближе и потому главнее.
 const KINDS: [&str; 2] = ["Directory", "Drive"];
+/// Архивы, которые Windows открывает как папки: zip и, в новых Windows, остальные.
+/// Открывает их только тот, у кого для архивов не выбрана своя программа.
+const PACKS: [&str; 2] = ["CompressedFolder", "ArchiveFolder"];
 /// Win + E и «Этот компьютер».
 const NEW_WINDOW: &str = "CLSID\\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}\\shell\\opennewwindow\\command";
 const COMPUTER: &str = "CLSID\\{20D04FE0-3AEA-1069-A2D8-08002B30309D}";
@@ -122,6 +125,7 @@ fn install() -> bool {
     }) && put(NEW_WINDOW, &format!("\"{exe}\" --open"))
         // пустое значение перекрывает обработчик Windows, иначе команда не действует
         && write(NEW_WINDOW, "DelegateExecute", "")
+        && PACKS.iter().map(|k| format!("{k}\\shell\\open\\command")).all(|k| put(&k, &format!("\"{exe}\" --open \"%1\"")) && write(&k, "DelegateExecute", ""))
 }
 
 fn uninstall() -> bool {
@@ -140,18 +144,22 @@ fn uninstall() -> bool {
         }
         prune(&command);
     }
-    if read(NEW_WINDOW, "").is_some_and(|c| ours(&c)) {
-        take(NEW_WINDOW);
-        remove(NEW_WINDOW, "DelegateExecute");
+    for k in PACKS.iter().map(|k| format!("{k}\\shell\\open\\command")).chain([NEW_WINDOW.to_string()]) {
+        if read(&k, "").is_some_and(|c| ours(&c)) {
+            take(&k);
+            remove(&k, "DelegateExecute");
+        }
+        prune(&k);
     }
-    prune(NEW_WINDOW);
     !replaced()
 }
 
 /// Островок переехал (обновление, другая папка): поправить путь в записях.
 pub fn refresh() {
     let (Some(now), Ok(exe)) = (current(), std::env::current_exe()) else { return };
-    if !now.to_lowercase().contains(&exe.to_string_lossy().to_lowercase()) {
+    // записи прежней версии: об архивах она ещё не знала
+    let short = read(&format!("{}\\shell\\open\\command", PACKS[0]), "").is_none();
+    if short || !now.to_lowercase().contains(&exe.to_string_lossy().to_lowercase()) {
         replace(true);
     }
 }
@@ -319,10 +327,14 @@ const CAUGHT: u32 = WM_APP + 1;
 static KNOWN: Mutex<Vec<isize>> = Mutex::new(Vec::new());
 
 unsafe extern "system" fn appeared(_: HWINEVENTHOOK, _: u32, h: HWND, object: i32, _: i32, _: u32, _: u32) {
-    let mut name = [0u16; 16];
-    if object != OBJID_WINDOW.0 {
-        return;
+    if object == OBJID_WINDOW.0 {
+        spotted(h);
     }
+}
+
+/// Новое окно. О каждом узнаём дважды, второй раз отсеет `KNOWN`.
+unsafe fn spotted(h: HWND) {
+    let mut name = [0u16; 16];
     let n = GetClassNameW(h, &mut name) as usize;
     if String::from_utf16_lossy(&name[..n]) != "CabinetWClass" {
         return;
@@ -356,9 +368,16 @@ pub fn eye() {
             }
             // окно выходит вперёд: событие редкое, и приходит оно из любого процесса Проводника, а их бывает несколько
             let hook = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, None, Some(appeared), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+            // а если впереди осталась другая программа, о новом окне скажет сама оболочка
+            let ear = CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), None, WINDOW_STYLE(0), 0, 0, 0, 0, None, None, None, None).unwrap_or_default();
+            let shell = RegisterWindowMessageW(w!("SHELLHOOK"));
+            let _ = RegisterShellHookWindow(ear);
             let timer = SetTimer(None, 0, 3000, None);
             let mut m = MSG::default();
             while GetMessageW(&mut m, None, 0, 0).as_bool() {
+                if m.message == shell && m.wParam.0 as u32 == HSHELL_WINDOWCREATED {
+                    spotted(HWND(m.lParam.0 as _));
+                }
                 if m.message == CAUGHT {
                     // список окон спрашиваем каждый раз заново: Проводник могли перезапустить
                     match CoCreateInstance::<_, IShellWindows>(&ShellWindows, None, CLSCTX_ALL) {
@@ -371,6 +390,8 @@ pub fn eye() {
                 }
                 DispatchMessageW(&m);
             }
+            let _ = DeregisterShellHookWindow(ear);
+            let _ = DestroyWindow(ear);
             let _ = KillTimer(None, timer);
             let _ = UnhookWinEvent(hook);
         }

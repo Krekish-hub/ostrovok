@@ -220,8 +220,16 @@ fn modal(h: HWND, on: bool) {
     }
 }
 
+/// Проверки, пока за компьютером работают: окно далеко за краем экрана и вперёд не лезет.
+fn quiet() -> bool {
+    cfg!(debug_assertions) && std::env::var_os("OSTROVOK_QUIET").is_some()
+}
+
 /// Окно вперёд. Просит об этом другой процесс, поэтому Windows может отказать: тогда как в tao, через нажатие Alt.
 fn front(h: HWND) {
+    if quiet() {
+        return;
+    }
     unsafe {
         if IsIconic(h).as_bool() {
             let _ = ShowWindow(h, SW_RESTORE);
@@ -368,8 +376,17 @@ impl View {
             "key" => self.key(VIRTUAL_KEY(n("k") as u16), v["ctrl"] == true, v["shift"] == true, v["alt"] == true),
             "move" => self.moved(n("x"), n("y")),
             "clear" => self.paces.clear(),
+            // то же, что делает Target, но без мыши
+            "over" => {
+                let paths = v["paths"].as_array().into_iter().flatten().filter_map(|p| p.as_str().map(String::from)).collect();
+                self.over = Some(Over { paths, own: v["own"] == true, x: 0.0, y: 0.0, to: None, el: None, copy: true, since: Instant::now() });
+                self.aim(n("x"), n("y"), v["ctrl"] == true, v["shift"] == true);
+            }
+            "land" => self.landed(),
+            "down" => self.down(1, n("x"), n("y"), false, v["ctrl"] == true, v["shift"] == true),
+            "up" => self.up_(1, n("x"), n("y"), false),
             "click" => {
-                let b = if v["right"] == true { 2 } else { 1 };
+                let b = if v["right"] == true { 2 } else if v["mid"] == true { 3 } else { 1 };
                 self.moved(n("x"), n("y"));
                 self.down(b, n("x"), n("y"), v["twice"] == true, v["ctrl"] == true, v["shift"] == true);
                 self.up_(b, n("x"), n("y"), false);
@@ -538,7 +555,7 @@ pub fn run(path: &str, begin: impl FnOnce(isize)) -> Result<()> {
         let icon = |side: i32| LoadImageW(Some(module.into()), PCWSTR(1 as _), IMAGE_ICON, side, side, LR_DEFAULTCOLOR).ok().map(|i| HICON(i.0)).unwrap_or_default();
         let class = WNDCLASSEXW { cbSize: size_of::<WNDCLASSEXW>() as u32, style: CS_DBLCLKS, lpfnWndProc: Some(heard), hInstance: module.into(), lpszClassName: CLASS, hIcon: icon(GetSystemMetrics(SM_CXICON)), hIconSm: icon(GetSystemMetrics(SM_CXSMICON)), ..Default::default() };
         RegisterClassExW(&class);
-        let h = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP, CLASS, w!("Проводник"), WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, 0, 100, 100, None, None, Some(module.into()), None)?;
+        let h = CreateWindowExW(if quiet() { WS_EX_NOREDIRECTIONBITMAP | WS_EX_NOACTIVATE } else { WS_EX_NOREDIRECTIONBITMAP }, CLASS, w!("Проводник"), WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, 0, 100, 100, None, None, Some(module.into()), None)?;
         let set = |what, v: u32| DwmSetWindowAttribute(h, what, &v as *const _ as _, 4).is_ok();
         set(DWMWA_USE_IMMERSIVE_DARK_MODE, 1);
         let glass = set(DWMWA_SYSTEMBACKDROP_TYPE, DWMSBT_TRANSIENTWINDOW.0 as u32);
@@ -564,7 +581,10 @@ pub fn run(path: &str, begin: impl FnOnce(isize)) -> Result<()> {
         }).unwrap_or(false) {
             std::thread::sleep(Duration::from_millis(2));
         }
-        let _ = ShowWindow(h, if full { SW_SHOWMAXIMIZED } else { SW_SHOW });
+        if quiet() {
+            let _ = SetWindowPos(h, None, -4000, 100, 1076, 739, SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+        let _ = ShowWindow(h, if quiet() { SW_SHOWNOACTIVATE } else if full { SW_SHOWMAXIMIZED } else { SW_SHOW });
         front(h);
         let (mut m, mut moving) = (MSG::default(), true);
         loop {
