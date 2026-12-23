@@ -480,6 +480,7 @@ fn main() {
                         window.set_focusable(false);
                     }
                 }
+                "update" if v["do"] == "auto" => update::AUTO.store(v["on"].as_bool().unwrap_or(false), Ordering::Relaxed),
                 "update" => {
                     let _ = updater.send(if v["do"] == "install" { update::Cmd::Install } else { update::Cmd::Check });
                 }

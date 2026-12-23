@@ -120,7 +120,7 @@ nav sup:empty{display:none}
 .seg button{position:relative;width:62px;height:22px;border-radius:11px;color:var(--dim);transition:color .2s}
 .seg button[aria-checked=true]{color:var(--ink)}
 .seg i{position:absolute;left:2px;top:2px;width:62px;height:22px;border-radius:11px;background:#5a5a61;transform:translateX(calc(var(--at,0)*62px));transition:transform .4s var(--out)}
-.set{height:30px;justify-content:space-between}
+.set{height:26px;justify-content:space-between}
 .sw{width:42px;height:24px;border-radius:12px;background:#48484d;position:relative;transition:background .25s}
 .sw::after{content:"";position:absolute;left:3px;top:3px;width:18px;height:18px;border-radius:9px;background:#fff;transition:transform .4s var(--out),width .2s}
 .sw:active::after{width:21px}
@@ -397,7 +397,8 @@ nav button.icon sup{position:absolute;right:1px;top:-1px;margin:0;line-height:1}
         <div class="row set">Питомец Облачко<button class="sw" role="switch" id="s-pet" aria-label="Питомец Облачко"></button></div>
         <div class="row set">Панель внизу<div class="row seg" id="s-bar" role="radiogroup" aria-label="Панель внизу"><i></i><button role="radio" data-bar="win">Windows</button><button role="radio" data-bar="none">Нет</button><button role="radio" data-bar="dock">Док</button></div></div>
         <div class="row set">Звук таймера<button class="sw" role="switch" id="s-sound" aria-label="Звук таймера"></button></div>
-        <div class="row" style="gap:8px;margin-top:8px"><button class="pill" id="to-rings" style="flex:1;padding:0">Кружки</button><button class="pill" id="s-update" style="flex:1.5;padding:0">Обновления</button><button class="pill" id="quit" style="flex:1;padding:0" aria-label="Закрыть островок">Закрыть</button></div>
+        <div class="row set">Обновляться без вопросов<button class="sw" role="switch" id="s-upd" aria-label="Обновляться без вопросов"></button></div>
+        <div class="row" style="gap:8px;margin-top:7px"><button class="pill" id="to-rings" style="flex:1;padding:0">Кружки</button><button class="pill" id="s-update" style="flex:1.5;padding:0">Обновления</button><button class="pill" id="quit" style="flex:1;padding:0" aria-label="Закрыть островок">Закрыть</button></div>
       </section>
 
       <section class="page" id="p-rings"><div class="dim" id="r-hint"></div><div id="picks"></div></section>
@@ -551,7 +552,7 @@ function ring(name, pct, color){
 /* ---------- состояние ---------- */
 const S = { hover:false, open:false, tab:'home', popup:null, access:null, list:[], seen:0,
   sys:{ cpu:0, ram:0, batt:null, ac:false }, vol:0, mute:false, bright:null, auto:false,
-  bar: ['none','dock'].includes(store.get('bar', 'win')) ? store.get('bar') : 'win', pet: store.get('pet', true), files:[], near:false, hint:false, over:false, media:null, live:false, track: store.get('track', true),
+  upd: store.get('upd', true), bar: ['none','dock'].includes(store.get('bar', 'win')) ? store.get('bar') : 'win', pet: store.get('pet', true), files:[], near:false, hint:false, over:false, media:null, live:false, track: store.get('track', true),
   notes: store.get('notes', true), sound: store.get('sound', true), mins: store.get('mins', 5), timer: store.get('timer', null) };
 
 /* ---------- обложка перелетает между видами ---------- */
@@ -596,7 +597,7 @@ function render(){
   const at = tabs.indexOf(S.tab);
   $$('.page').forEach((p, n) => { p.style.setProperty('--from', n < at ? '-14px' : '14px'); p.classList.toggle('on', n === at) });
   const rows = Math.min(2, Math.ceil(S.files.length / 4));
-  const pageH = { start:232, shelf: rows ? rows * 86 + 50 : 104, home: S.bright == null ? 128 : 164, music:154, timer:120, notes: S.list.length ? Math.min(3, S.list.length) * 46 + 6 : 104, settings:228, rings: 32 + 51 * Math.ceil(Object.keys(vals).length / 3) }[S.tab];
+  const pageH = { start:232, shelf: rows ? rows * 86 + 50 : 104, home: S.bright == null ? 128 : 164, music:154, timer:120, notes: S.list.length ? Math.min(3, S.list.length) * 46 + 6 : 104, settings:232, rings: 32 + 51 * Math.ceil(Object.keys(vals).length / 3) }[S.tab];
   const pw = S.pet ? 1 : 0;                              // место для питомца
   const sizes = {
     idle: timing ? [176 + 18 * pw,34,17] : music ? [152 + 18 * pw,34,17] : [124 + 16 * pw,34,17], track: [364,56,28], peek: timing ? [288 + 32 * pw,40,20] : [268 + 32 * pw,40,20],
@@ -1293,7 +1294,7 @@ function offer(){
 }
 function getUpdate(){ S.open = false; updView('Скачиваю обновление', 'Островок сам откроется снова', 'busy', 180000); native({ t:'update', do:'install' }) }
 function onUpdate(m){
-  if (m.state === 'found'){ newer = m; updButton(); if (!m.asked) offer() }
+  if (m.state === 'found'){ newer = m; updButton(); if (!m.asked && !m.own) offer() }       // own: поставится само, когда за компьютером никого нет
   if (m.state === 'none'){ newer = null; updButton('Новее нет', 3000) }
   if (m.state === 'offline') updButton('Нет связи', 3000);
   if (m.state === 'failed') updView('Не удалось обновить', 'Проверьте интернет и попробуйте позже', 'info', 6000);
@@ -1306,8 +1307,9 @@ $('#u-later').onclick = closePopup; $('#u-go').onclick = getUpdate;
 $('#s-update').onclick = () => { if (newer) return getUpdate(); updButton('Проверяю…', 60000); native({ t:'update', do:'check' }) };
 
 /* ---------- настройки ---------- */
+$('#s-upd').onclick = () => { S.upd = !S.upd; store.set('upd', S.upd); native({ t:'update', do:'auto', on: S.upd }); settings(); if (!S.upd) offer() };
 $('#s-track').onclick = () => { S.track = !S.track; store.set('track', S.track); settings() };
-function settings(){ $$('#s-bar button').forEach((b, n) => { b.ariaChecked = b.dataset.bar === S.bar; if (b.dataset.bar === S.bar) $('#s-bar').style.setProperty('--at', n) }); $('#s-track').ariaChecked = S.track; $('#s-pet').ariaChecked = S.pet; $('#s-auto').ariaChecked = S.auto; $('#s-notes').ariaChecked = S.notes; $('#s-sound').ariaChecked = S.sound }
+function settings(){ $('#s-upd').ariaChecked = S.upd; $$('#s-bar button').forEach((b, n) => { b.ariaChecked = b.dataset.bar === S.bar; if (b.dataset.bar === S.bar) $('#s-bar').style.setProperty('--at', n) }); $('#s-track').ariaChecked = S.track; $('#s-pet').ariaChecked = S.pet; $('#s-auto').ariaChecked = S.auto; $('#s-notes').ariaChecked = S.notes; $('#s-sound').ariaChecked = S.sound }
 $('#s-auto').onclick = () => { S.auto = !S.auto; native({ t:'autostart', on: S.auto }); settings() };
 $('#s-notes').onclick = () => { S.notes = !S.notes; store.set('notes', S.notes); settings() };
 $('#s-pet').onclick = () => { S.pet = !S.pet; store.set('pet', S.pet); settings(); render(); wake(); blink() };
@@ -1364,6 +1366,7 @@ window.fromNative = m => {
 if (!window.ipc){ island.onpointerenter = () => hover(true); island.onpointerleave = () => hover(false) }
 
 system(); volume(); settings(); fill(); runTimer(); addFiles(store.get('files', []), false); render(); paint(); wake(); blink(); native({ t:'ready' });
+native({ t:'update', do:'auto', on: S.upd });
 native({ t:'taskbar', mode: S.bar });   // «win» вернёт панель Windows, если прошлый запуск оборвался
 </script>
 </body>

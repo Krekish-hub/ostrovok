@@ -1,11 +1,12 @@
 //! Обновления из выпусков на GitHub. В каждом выпуске лежит `update.json`: { version, sha256, notes }.
-//! Сами ничего не ставим: сообщаем интерфейсу, а установщик скачиваем и запускаем по кнопке.
+//! Ставим сами, когда за компьютером никого нет, или сразу по кнопке. Автоматику можно выключить в настройках.
 use crate::{sys, Msg};
 use serde_json::{json, Value};
 use std::os::windows::process::CommandExt;
 use std::process::Command;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 use tao::event_loop::EventLoopProxy;
 use windows::core::{Result, HSTRING};
 use windows::Foundation::Uri;
@@ -14,6 +15,8 @@ use windows::Security::Cryptography::CryptographicBuffer;
 use windows::Storage::Streams::{DataReader, IBuffer};
 use windows::Web::Http::Filters::{HttpBaseProtocolFilter, HttpCacheReadBehavior, HttpCacheWriteBehavior};
 use windows::Web::Http::HttpClient;
+use windows::Win32::System::SystemInformation::GetTickCount;
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
 
 const RELEASES: &str = "https://github.com/Krekish-hub/ostrovok/releases";
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -21,6 +24,25 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub enum Cmd {
     Check,
     Install,
+}
+
+/// Обновляться самому. Включает интерфейс: выбор человека хранится у него.
+pub static AUTO: AtomicBool = AtomicBool::new(false);
+
+/// К компьютеру не прикасались три минуты, и на весь экран ничего не открыто: никому не помешаем.
+fn quiet() -> bool {
+    let mut i = LASTINPUTINFO { cbSize: size_of::<LASTINPUTINFO>() as u32, ..Default::default() };
+    unsafe { GetLastInputInfo(&mut i) }.as_bool() && unsafe { GetTickCount() }.wrapping_sub(i.dwTime) > 180_000 && !sys::fullscreen()
+}
+
+fn tried() -> std::path::PathBuf {
+    sys::data_dir().join("update-tried")
+}
+
+/// Эту версию уже ставили за последние сутки, а она не встала. По кругу не пробуем, лучше спросим человека.
+fn stuck(version: &str) -> bool {
+    let age = std::fs::metadata(tried()).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
+    age.is_some_and(|a| a < Duration::from_secs(24 * 3600)) && std::fs::read_to_string(tried()).is_ok_and(|v| v == version)
 }
 
 struct Found {
@@ -84,6 +106,8 @@ pub fn watch(p: EventLoopProxy<Msg>, commands: Receiver<Cmd>) {
     // установщик прошлого обновления больше не нужен
     let _ = std::fs::remove_dir_all(sys::data_dir().join("update"));
     let mut found: Option<Found> = None;
+    const EVERY: Duration = Duration::from_secs(6 * 3600);
+    let mut checked = Instant::now();
     let mut wait = Duration::from_secs(20);
     loop {
         let cmd = match commands.recv_timeout(wait) {
@@ -91,7 +115,39 @@ pub fn watch(p: EventLoopProxy<Msg>, commands: Receiver<Cmd>) {
             Err(RecvTimeoutError::Timeout) => None,
             Err(RecvTimeoutError::Disconnected) => return,
         };
-        wait = Duration::from_secs(6 * 3600);
+        let own = cmd.is_none() && AUTO.load(Ordering::Relaxed) && found.as_ref().is_some_and(|f| !stuck(&f.version));
+        if own && checked.elapsed() < EVERY {
+            wait = Duration::from_secs(20);
+            if !quiet() {
+                continue;
+            }
+            // пока ждали, могла выйти ещё более новая
+            match look() {
+                Ok(Some(f)) => found = Some(f),
+                Ok(None) => {
+                    found = None;
+                    continue;
+                }
+                Err(()) => {
+                    wait = Duration::from_secs(1800);
+                    continue;
+                }
+            }
+            let Some(f) = &found else { continue };
+            let _ = std::fs::write(tried(), &f.version);
+            if install(f).is_some() {
+                let _ = p.send_event(Msg::Ipc(json!({"t": "quit"})));
+                return;
+            }
+            let _ = std::fs::remove_file(tried()); // не скачалось: попробуем позже
+            wait = Duration::from_secs(1800);
+            continue;
+        }
+        if cmd.is_none() && found.is_some() && checked.elapsed() < EVERY {
+            wait = Duration::from_secs(60); // автоматику могут включить в любой момент
+            continue;
+        }
+        wait = EVERY;
         if let (Some(Cmd::Install), Some(f)) = (&cmd, &found) {
             if install(f).is_some() {
                 let _ = p.send_event(Msg::Ipc(json!({"t": "quit"})));
@@ -103,16 +159,22 @@ pub fn watch(p: EventLoopProxy<Msg>, commands: Receiver<Cmd>) {
         let asked = cmd.is_some();
         let v = match look() {
             Ok(Some(f)) => {
-                let v = json!({"t": "update", "state": "found", "v": f.version, "notes": f.notes, "asked": asked});
+                let own = AUTO.load(Ordering::Relaxed) && !stuck(&f.version);
+                let v = json!({"t": "update", "state": "found", "v": f.version, "notes": f.notes, "asked": asked, "own": own});
                 found = Some(f);
+                wait = Duration::from_secs(20);
                 v
             }
-            Ok(None) => json!({"t": "update", "state": "none"}),
+            Ok(None) => {
+                found = None;
+                json!({"t": "update", "state": "none"})
+            }
             Err(()) => {
                 wait = Duration::from_secs(1800); // нет связи: попробуем раньше
                 json!({"t": "update", "state": "offline"})
             }
         };
+        checked = Instant::now();
         // в игре на весь экран островок спрятан, сообщим после неё
         while !asked && sys::fullscreen() {
             std::thread::sleep(Duration::from_secs(10));
