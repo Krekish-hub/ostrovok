@@ -216,7 +216,9 @@ impl Isle {
             s.last = new.clone();
         }
         (s.answer, s.copied) = (new, false);
-        let words = words(&low);
+        // список программ мог прийти и к закрытому «Пуску»: тогда искать не для кого
+        let words = if self.launch.held { words(&low) } else { Vec::new() };
+        let s = &mut self.launch.seek;
         s.files.retain(|f| fits(&f.name, &words));
         if words != s.words {
             s.n += 1;
