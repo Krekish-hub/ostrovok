@@ -287,13 +287,14 @@ impl Isle {
         l.seek.files = v["list"].as_array().into_iter().flatten().map(|f| File { path: text(&f["path"]), name: text(&f["name"]), dir: text(&f["dir"]), pic: text(&f["pic"]) }).filter(|f| !f.path.is_empty() && !f.name.is_empty()).take(6).collect();
         l.seek.wait = 0.0;
         let was = self.seek_seats();
+        let picked = self.launch.sel.and_then(|n| if let Item::Row(n) = self.shape().item(n) { self.launch.seek.rows.get(n).map(|r| r.what.clone()) } else { None });
         self.seek_rows();
         let (long, view) = (self.seek_long(), self.launch_view());
         self.launch.roll.fit(long - view);
-        // выбранное осталось на месте: файлы встают в самый конец
-        if self.launch.sel.is_none_or(|n| n >= self.shape().all()) {
-            self.launch.sel = (self.shape().all() > 0).then_some(0);
-        }
+        // выбран тот же файл, даже если он сменил место; пропал: снова первое в списке
+        let (all, rows) = (self.shape(), &self.launch.seek.rows);
+        let same = picked.map(|w| rows.iter().position(|r| r.what == w).map_or(0, |n| all.all() - all.rows + n));
+        self.launch.sel = same.or(self.launch.sel).or(Some(0)).filter(|_| all.all() > 0);
         self.seek_flow(&was, 0);
         self.live = true;
     }

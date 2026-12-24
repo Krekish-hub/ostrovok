@@ -765,7 +765,7 @@ impl Isle {
         let mine = |k: Option<Key>| k == Some(key) || k == Some(off);
         let down = mine(self.ui.held);
         let over = mine(self.ui.over) && (self.ui.held.is_none() || down) || drag.is_some();
-        let sel = l.sel == Some(n);
+        let sel = l.sel == Some(n + l.seek.answer.is_some() as usize);
         let hot = self.ui.tw(key, 0, over as u8 as f32, 0.2, EASE);
         let lit = self.ui.tw(key, 1, sel as u8 as f32, 0.2, EASE);
         let to = if drag.is_some() { (1.12, 0.0) } else if down { (0.9, 0.0) } else if over || sel { (1.08, -2.0) } else { (1.0, 0.0) };
