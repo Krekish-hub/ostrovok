@@ -5,6 +5,17 @@ use crate::paint::{r, Align, R, S, TEXT};
 
 const KINDS: [&str; 8] = ["cloud", "cat", "fox", "penguin", "slime", "ghost", "robot", "owl"];
 const WEARS: [&str; 6] = ["none", "hat", "bow", "crown", "cap", "glasses"];
+
+/// Подпись плитки на странице питомца.
+pub(super) fn about(name: &str, n: usize) -> Option<&'static str> {
+    Some(match name {
+        "kind" => pet::who(KINDS.get(n)?).0,
+        "wear" => ["Без наряда", "Колпак", "Бантик", "Корона", "Цилиндр", "Очки"].get(n)?,
+        "trick" => "Покажет, что умеет",
+        _ => return None,
+    })
+}
+
 /// Как у остальных слабых плиток: фон до того, как навели.
 const FAINT: C = 0xffffff14;
 /// Лужайка: высота, скругление, где стоит питомец.
@@ -380,7 +391,7 @@ impl Isle {
         let tip = if self.pet_on { "Гладьте курсором или возьмите мышью" } else { "Питомец спрятан" };
         p.text(tip, TEXT.size(120), r(x, a.y + 32.05, 232.0, 16.0), DIM);
         let mut bx = x;
-        for (key, text) in [("feed", format!("{food} Угостить")), ("ball", "🎾 Мяч".into()), ("trick", "Номер".into())] {
+        for (key, text) in [("feed", format!("{food} Угостить")), ("ball", "🎾 Мяч".into()), ("trick", "Трюк".into())] {
             let s = TEXT.size(120);
             let b = r(bx, a.y + 59.0, p.exact(&text, s) + 22.0, 28.0);
             // спрятанному предлагать нечего
@@ -423,7 +434,9 @@ impl Isle {
                 }
                 _ => {
                     let k = 4.0 / 3.0;
-                    p.bend([k, 0.0, 0.0, k, (9.0 - 16.0) * k, (10.0 - 8.4) * k + 2.0]);
+                    // бантик у питомца сбоку, а в плитке стоит посередине
+                    let (dx, dy) = if id == "bow" { (-6.0, -4.0) } else { (0.0, 0.0) };
+                    p.bend([k, 0.0, 0.0, k, (9.0 - 16.0) * k + dx, (10.0 - 8.4) * k + 2.0 + dy]);
                     pet::portrait(p, "cloud", id);
                     p.pop();
                 }

@@ -200,7 +200,8 @@ impl Isle {
         let (mut x, end) = (STAGE.0 / 2.0 - 192.0, STAGE.0 / 2.0 + 192.0);
         let mut all = vec![(Tab::Start, r(x, y, 30.0, 30.0))];
         x += 32.0;
-        for (t, name) in [(Tab::Home, "Обзор"), (Tab::Music, "Музыка"), (Tab::Timer, "Таймер"), (Tab::Shelf, "Полка")] {
+        for t in [Tab::Home, Tab::Music, Tab::Timer, Tab::Shelf] {
+            let name = t.name();
             if t == Tab::Music && !self.media {
                 continue;
             }
@@ -232,9 +233,25 @@ impl Isle {
     /// Раскрытый островок: шапка и страница под ней.
     fn opened(&mut self, p: &mut Paint) {
         let lit = if self.tab.inner() { Tab::Settings } else { self.tab };
+        // на странице из настроек вместо вкладок видно, где мы и куда ведёт «назад»
+        let deep = self.ui.tw(Key(Part::Nav, "back", 0), 0, self.tab.inner() as u8 as f32, 0.26, EASE);
+        let usual = p.alpha;
         for (t, a) in self.header(p).0 {
             let key = Key(Part::Nav, "tab", t as usize);
-            self.ui.hit(a, key, Kind::Push);
+            let word = matches!(t, Tab::Home | Tab::Music | Tab::Timer | Tab::Shelf);
+            if t == Tab::Home && deep > 0.004 {
+                p.alpha = usual * deep;
+                self.path(p, r(a.x + 10.0 * (1.0 - deep), a.y, 0.0, a.h));
+            }
+            p.alpha = if word { usual * (1.0 - deep) } else { usual };
+            if word && self.tab.inner() {
+                if deep > 0.996 {
+                    continue;
+                }
+            } else {
+                self.ui.hit(a, key, Kind::Push);
+            }
+            let a = if word { r(a.x - 10.0 * deep, a.y, a.w, a.h) } else { a };
             let on = self.ui.tw(key, 0, (t == lit) as u8 as f32, 0.2, EASE);
             let ink = self.ui.tw(key, 1, (t == lit || self.ui.over == Some(key)) as u8 as f32, 0.2, EASE);
             let k = self.ui.sink(key, 0.94);
@@ -255,12 +272,7 @@ impl Isle {
                     p.text(&new.to_string(), SUP.right(), r(a.x, a.y - 1.0, 29.0, 11.0), AMBER);
                 }
             } else {
-                let name = match t {
-                    Tab::Home => "Обзор",
-                    Tab::Music => "Музыка",
-                    Tab::Timer => "Таймер",
-                    _ => "Полка",
-                };
+                let name = t.name();
                 p.text(name, TEXT, r(a.x + 11.0, a.y, a.w, a.h), c);
                 if t == Tab::Shelf && self.shelf_count() > 0 {
                     let x = a.x + 15.0 + p.exact(name, TEXT);
@@ -269,6 +281,7 @@ impl Isle {
             }
             p.pop();
         }
+        p.alpha = usual;
         let (now, was, deaf) = (self.now, p.alpha, self.ui.deaf);
         for t in TABS {
             let v = &self.pages[t as usize];
@@ -299,6 +312,32 @@ impl Isle {
         }
         self.ui.deaf = deaf;
         p.alpha = was;
+        if !deaf {
+            self.tips(p);
+        }
+    }
+
+    /// «‹ Настройки  Вид островка»: кнопка назад и название страницы. `a`: левый край и высота строки.
+    fn path(&mut self, p: &mut Paint, a: R) {
+        let (key, name) = (Key(Part::Nav, "back", 0), self.from.name());
+        let b = r(a.x, a.y, p.exact(name, TEXT) + 34.0, a.h);
+        if self.tab.inner() {
+            self.ui.hit(b, key, Kind::Push);
+        }
+        let (hot, k) = (self.ui.warm(key), self.ui.sink(key, 0.94));
+        p.push(b.mid(), (k, k), (0.0, 0.0));
+        p.fill(b, 15.0, crate::paint::mix(FILL, 0xffffff2e, hot));
+        // стрелка под курсором чуть подаётся назад
+        p.icon("M14.5 6l-6 6 6 6", r(b.x + 7.0 - 2.0 * hot, b.mid().1 - 8.0, 16.0, 16.0), INK, 2.0);
+        p.text(name, TEXT, r(b.x + 23.0, b.y, b.w, b.h), INK);
+        p.pop();
+        let at = if self.tab.inner() { self.tab } else { self.last_inner() };
+        p.text(at.name(), TEXT.bold(), r(b.right() + 11.0, b.y, 160.0, b.h), INK);
+    }
+
+    /// Страница из настроек, которая ещё исчезает.
+    fn last_inner(&self) -> Tab {
+        TABS.into_iter().filter(|t| t.inner()).max_by(|a, b| self.pages[*a as usize].since.total_cmp(&self.pages[*b as usize].since)).unwrap_or(Tab::Look)
     }
 
     /// Сколько секунд назад страница появилась вместе с раскрытием: от этого идут её движения внутри.

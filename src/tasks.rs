@@ -317,6 +317,8 @@ fn cpu_name() -> String {
 struct About {
     key: String,
     name: String,
+    /// Названием пока стоит имя файла.
+    rough: bool,
 }
 
 #[derive(Default)]
@@ -339,15 +341,30 @@ struct Known {
 }
 
 impl Known {
-    fn meet(&mut self, all: &[Proc]) {
+    /// Узнаёт программы, которых ещё не видел: сначала с окнами. Название лежит внутри exe, и на медленном диске
+    /// их чтение тянется секунду. После `until` берём имя файла, а название дочитываем в следующий раз.
+    fn meet(&mut self, all: &[Proc], open: &HashSet<u32>, until: Instant) {
         let Known { names, by } = self;
-        for p in all {
-            by.entry((p.pid, p.created)).or_insert_with(|| {
-                let key = path(p.pid).unwrap_or_default();
-                let short = p.name.trim_end_matches(".exe").to_string();
-                let name = if key.is_empty() { short } else { names.entry(key.clone()).or_insert_with(|| describe(&key).unwrap_or(short)).clone() };
-                About { key: if key.is_empty() { p.name.clone() } else { key }, name }
-            });
+        let (front, rest): (Vec<_>, Vec<_>) = all.iter().partition(|p| open.contains(&p.pid));
+        for p in front.into_iter().chain(rest) {
+            let id = (p.pid, p.created);
+            if by.get(&id).is_some_and(|a| !a.rough) {
+                continue;
+            }
+            let key = by.remove(&id).map(|a| a.key).or_else(|| path(p.pid)).unwrap_or_default();
+            let short = p.name.trim_end_matches(".exe").to_string();
+            let (name, rough) = if !key.contains('\\') {
+                (short, false)
+            } else if let Some(n) = names.get(&key) {
+                (n.clone(), false)
+            } else if Instant::now() < until {
+                let n = describe(&key).unwrap_or(short);
+                names.insert(key.clone(), n.clone());
+                (n, false)
+            } else {
+                (short, true)
+            };
+            by.insert(id, About { key: if key.is_empty() { p.name.clone() } else { key }, name, rough });
         }
     }
 }
@@ -375,7 +392,9 @@ pub fn watch(tell: Tell, commands: Receiver<Cmd>, window: isize) {
     let first = processes();
     let mut last = counted(&first);
     tell(json!({"t": "about", "cpu": cpu_name(), "cores": cores, "ours": startup::replaced(), "old": startup::stale()}));
-    known.meet(&first);
+    // список должен появиться вместе с окном, а не после последнего названия
+    let soon = at + Duration::from_millis(300);
+    known.meet(&first, &windowed(), soon);
     let (mut next, mut turn) = (at + Duration::from_millis(200), 0);
     loop {
         let wait = next.saturating_duration_since(Instant::now());
@@ -439,9 +458,9 @@ pub fn watch(tell: Tell, commands: Receiver<Cmd>, window: isize) {
         let spent = at.elapsed().as_secs_f64().max(0.05);
         at = Instant::now();
         let by: HashMap<u32, usize> = all.iter().enumerate().map(|(n, p)| (p.pid, n)).collect();
-        known.meet(&all);
-        known.by.retain(|k, _| by.get(&k.0).is_some_and(|n| all[*n].created == k.1));
         let open = windowed();
+        known.meet(&all, &open, if turn == 1 { soon } else { at + Duration::from_millis(250) });
+        known.by.retain(|k, _| by.get(&k.0).is_some_and(|n| all[*n].created == k.1));
         let mut groups: HashMap<String, Group> = HashMap::new();
         for p in &all {
             // страницы WebView2 показываем у программы, которая их открыла

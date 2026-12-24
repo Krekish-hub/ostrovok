@@ -65,6 +65,21 @@ pub struct Ui {
     tws: HashMap<(Key, u8), Tw>,
     pub now: f64,
     pub still: bool,
+    pub tip: Tip,
+}
+
+/// Подпись у кнопки, на которой только рисунок: чья, слова, место кнопки, видимость.
+pub struct Tip {
+    pub key: Option<Key>,
+    pub text: String,
+    pub at: R,
+    pub seen: Tw,
+}
+
+impl Default for Tip {
+    fn default() -> Tip {
+        Tip { key: None, text: String::new(), at: r(0.0, 0.0, 0.0, 0.0), seen: Tw::at(0.0) }
+    }
 }
 
 impl Ui {
@@ -111,6 +126,7 @@ impl Ui {
     /// Островок закрыли: переходы кнопок больше не нужны.
     pub fn forget(&mut self) {
         self.tws.clear();
+        self.tip = Tip::default();
     }
 }
 
@@ -225,6 +241,62 @@ pub fn say(p: &mut Paint, t: &str, s: S, a: R, c: C) {
 }
 
 impl Isle {
+    /// Что сказать о кнопке, если по рисунку этого не понять.
+    fn about(&self, k: Key) -> Option<&'static str> {
+        Some(match (k.0, k.1, k.2) {
+            (Part::Nav, "tab", n) if [Tab::Start, Tab::Notes, Tab::Settings].contains(&TABS[n]) => TABS[n].name(),
+            (Part::Loud, "mute", _) => if self.loud.mute { "Включить звук" } else { "Выключить звук" },
+            (Part::Home, "rings", _) => "Выбрать, что показывать",
+            (Part::Launch, "power", _) => "Выключить или перезагрузить",
+            (Part::Launch, "peek", _) => "Показать панель Windows",
+            (Part::Options, "bar", n) => ["Обычная панель задач", "Внизу пусто", "Своя панель с крупными значками"].get(n)?,
+            (Part::Options, "live", _) => "Счётчики и ход загрузки на значках",
+            (Part::Options, "load", _) => "Папка «Загрузки» в доке",
+            (Part::Options, "tray", n) => ["За стрелкой у часов", "Рядом с остальными, с колечком"].get(n)?,
+            (Part::Options, "calm", n) => ["Двигаются, только пока ведёте курсор", "Двигаются всегда"].get(n)?,
+            (Part::Options, "quit", _) => "Выключить островок",
+            (Part::Yard, name, n) => yard::about(name, n)?,
+            _ => return None,
+        })
+    }
+
+    /// Подпись появляется, когда курсор задержался на кнопке; на соседнюю переезжает сразу.
+    pub(super) fn tips(&mut self, p: &mut Paint) {
+        let now = self.now;
+        let found = self.ui.over.filter(|_| self.ui.held.is_none()).and_then(|k| Some((k, self.about(k)?, self.ui.hits.iter().rev().find(|h| h.1 == k)?.0)));
+        let t = &mut self.ui.tip;
+        let shown = t.seen.x(now) > 0.0;
+        if let Some((k, text, at)) = found {
+            if t.key != Some(k) || t.text != text {
+                (t.key, t.text) = (Some(k), text.into());
+            }
+            t.at = at;
+        }
+        let long = if self.still { 0.0 } else { 0.16 };
+        t.seen.go(now, found.is_some() as u8 as f32, long, if found.is_some() && !shown { 0.45 } else { 0.0 }, EASE);
+        self.live |= t.seen.busy(now);
+        let (k, at) = (t.seen.x(now), t.at);
+        if k <= 0.004 {
+            return;
+        }
+        const WORDS: S = TEXT.size(115);
+        let text = std::mem::take(&mut self.ui.tip.text);
+        let w = p.exact(&text, WORDS) + 20.0;
+        let (left, foot) = (STAGE.0 / 2.0 - 192.0, TOP + self.tall.to);
+        // под кнопкой, а у нижнего края над ней
+        let (y, from) = if at.bottom() + 34.0 < foot { (at.bottom() + 6.0, -4.0) } else { (at.y - 30.0, 4.0) };
+        let a = r(p.snap((at.mid().0 - w / 2.0).clamp(left, (left + 384.0 - w).max(left))), p.snap(y), w, 24.0);
+        let was = p.alpha;
+        p.alpha = was * k;
+        p.push(a.mid(), (1.0, 1.0), (0.0, from * (1.0 - k)));
+        p.fill(a, 12.0, 0x313136ff);
+        p.border(a, 12.0, 1.0, 0xffffff1f);
+        say(p, &text, S { align: Align::Mid, ..WORDS }, a, INK);
+        p.pop();
+        p.alpha = was;
+        self.ui.tip.text = text;
+    }
+
     /// Кнопка-таблетка на всё место `a`.
     pub(super) fn pill(&mut self, p: &mut Paint, key: Key, a: R, t: &str, how: Skin) {
         self.ui.hit(a, key, Kind::Push);

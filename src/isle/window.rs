@@ -583,6 +583,8 @@ impl Isle {
             "hits": self.ui.hits.iter().map(|(a, k, kind)| json!([k.1, k.2, a.x, a.y, a.w, a.h, format!("{kind:?}")])).collect::<Vec<_>>(),
         });
         all["launch"] = self.launch_report();
+        all["tip"] = json!([self.ui.tip.text, self.ui.tip.seen.x(now)]);
+        all["from"] = json!(format!("{:?}", self.from));
         all["shelf"] = self.shelf_report();
         // отдельно: в одном `json!` столько полей уже не помещается
         all["tune"] = self.tune_report();
