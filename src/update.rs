@@ -1,4 +1,5 @@
-//! Обновления из выпусков на GitHub. В каждом выпуске лежит `update.json`: { version, sha256, notes }.
+//! Обновления из выпусков на GitHub. В каждом выпуске лежит `update.json`: { version, sha256, notes, sign }.
+//! `sign`: подпись автора, без неё чужой установщик не поставится, даже если его подложат прямо в выпуск. См. `KEYS`.
 //! Ставим сами: сразу после включения компьютера и выхода из сна, позже когда за ним никого нет. Или по кнопке. Автоматику можно выключить в настройках.
 use crate::{sys, Msg};
 use serde_json::{json, Value};
@@ -16,6 +17,7 @@ use windows::Storage::Streams::{DataReader, IBuffer};
 use windows::Web::Http::Filters::{HttpBaseProtocolFilter, HttpCacheReadBehavior, HttpCacheWriteBehavior};
 use windows::Web::Http::HttpClient;
 use windows::Win32::Foundation::POINT;
+use windows::Win32::Security::Cryptography::*;
 use windows::Win32::System::SystemInformation::{GetTickCount, GetTickCount64};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
 use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
@@ -26,6 +28,11 @@ const RELEASES: &str = "https://github.com/Krekish-hub/ostrovok/releases";
 fn releases() -> String {
     std::env::var("OSTROVOK_RELEASES").ok().filter(|_| cfg!(debug_assertions)).unwrap_or(RELEASES.into())
 }
+/// Открытые ключи автора (P-256, X и Y подряд, 128 знаков): подойдёт подпись любым из них. Второй нужен для смены ключа.
+/// Делает ключ и подписывает выпуск `installer/sign.ps1`, сам закрытый ключ с компьютера автора не уходит.
+/// Пока ключа нет, обновление сверяем только по sha256. Выпуск на GitHub смотрит сюда же и без подписи не публикуется.
+const KEYS: &[&str] = &[];
+
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub enum Cmd {
@@ -77,6 +84,7 @@ fn stuck(version: &str) -> bool {
     age.is_some_and(|a| a < Duration::from_secs(24 * 3600)) && std::fs::read_to_string(tried()).is_ok_and(|v| v == version)
 }
 
+#[derive(Debug)]
 struct Found {
     version: String,
     sha256: String,
@@ -109,17 +117,56 @@ fn parse(v: &str) -> Option<[u32; 3]> {
     n.try_into().ok()
 }
 
-/// `Ok(None)`: стоит последняя версия.
-fn look() -> std::result::Result<Option<Found>, ()> {
-    let raw = fetch(&format!("{}/latest/download/update.json", releases())).and_then(|b| bytes(&b)).map_err(|_| ())?;
-    let v: Value = serde_json::from_slice(&raw).map_err(|_| ())?;
+/// Почему об обновлении ничего не узнали.
+#[derive(Debug, PartialEq)]
+enum Miss {
+    Offline,
+    /// Подпись не сошлась: такое обновление не предлагаем и не ставим.
+    Forged,
+}
+
+fn unhex(t: &str) -> Option<Vec<u8>> {
+    (t.len() % 2 == 0 && t.is_ascii()).then(|| (0..t.len() / 2).map(|n| u8::from_str_radix(&t[n * 2..n * 2 + 2], 16).ok()).collect()).flatten()
+}
+
+/// Подпись `sign` под текстом сделана этим ключом. ECDSA P-256 с SHA-256, считает Windows.
+fn signed(key: &str, text: &str, sign: &str) -> Option<()> {
+    let (key, sign) = (unhex(key).filter(|k| k.len() == 64)?, unhex(sign).filter(|s| s.len() == 64)?);
+    let blob = [&BCRYPT_ECDSA_PUBLIC_P256_MAGIC.to_le_bytes()[..], &32u32.to_le_bytes(), &key].concat();
+    let mut sum = [0u8; 32];
+    let mut k = BCRYPT_KEY_HANDLE::default();
+    unsafe {
+        BCryptHash(BCRYPT_SHA256_ALG_HANDLE, None, text.as_bytes(), &mut sum).ok().ok()?;
+        BCryptImportKeyPair(BCRYPT_ECDSA_P256_ALG_HANDLE, None, BCRYPT_ECCPUBLIC_BLOB, &mut k, &blob, 0).ok().ok()?;
+        let good = BCryptVerifySignature(k, None, &sum, &sign, BCRYPT_FLAGS(0));
+        let _ = BCryptDestroyKey(k);
+        good.ok().ok()
+    }
+}
+
+/// Что в `update.json`. `Ok(None)`: стоит последняя версия.
+fn read(raw: &[u8], keys: &[&str]) -> std::result::Result<Option<Found>, Miss> {
+    let v: Value = serde_json::from_slice(raw).map_err(|_| Miss::Offline)?;
     let text = |k: &str| v[k].as_str().unwrap_or("").to_string();
-    let there = parse(&text("version")).ok_or(())?;
+    let there = parse(&text("version")).ok_or(Miss::Offline)?;
     if Some(there) <= parse(VERSION) {
         return Ok(None);
     }
     let [a, b, c] = there;
-    Ok(Some(Found { version: format!("{a}.{b}.{c}"), sha256: text("sha256").to_lowercase(), notes: text("notes") }))
+    let f = Found { version: format!("{a}.{b}.{c}"), sha256: text("sha256").to_lowercase(), notes: text("notes") };
+    // подписано всё, чему мы верим: подменить нельзя ни версию, ни файл, ни слова о нём
+    let all = format!("ostrovok\n{}\n{}\n{}", f.version, f.sha256, f.notes);
+    if !keys.is_empty() && !keys.iter().any(|k| signed(k, &all, &text("sign")).is_some()) {
+        crate::log::note(format!("версия {} без настоящей подписи, не ставим", f.version));
+        return Err(Miss::Forged);
+    }
+    Ok(Some(f))
+}
+
+/// `Ok(None)`: стоит последняя версия.
+fn look() -> std::result::Result<Option<Found>, Miss> {
+    let raw = fetch(&format!("{}/latest/download/update.json", releases())).and_then(|b| bytes(&b)).map_err(|_| Miss::Offline)?;
+    read(&raw, KEYS)
 }
 
 /// Скачивает установщик, сверяет его и запускает. Дальше островок закрывается, а установщик откроет новый.
@@ -196,7 +243,12 @@ pub fn watch(p: EventLoopProxy<Msg>, commands: Receiver<Cmd>) {
                     found = None;
                     json!({"t": "update", "state": "none"})
                 }
-                Err(()) => {
+                // дело не в сети: спрашивать чаще незачем
+                Err(Miss::Forged) => {
+                    found = None;
+                    json!({"t": "update", "state": if asked { "forged" } else { "none" }})
+                }
+                Err(Miss::Offline) => {
                     // после включения сеть появляется не сразу
                     next = now + if now < fresh { secs(10) } else { AGAIN };
                     json!({"t": "update", "state": "offline"})
@@ -234,7 +286,7 @@ pub fn watch(p: EventLoopProxy<Msg>, commands: Receiver<Cmd>) {
         if now >= fresh {
             match look() {
                 Ok(f) => found = f,
-                Err(()) => {
+                Err(_) => {
                     retry = now + AGAIN;
                     continue;
                 }
@@ -268,6 +320,31 @@ mod tests {
         assert!(!may(false, s(100), s(500)));
         assert!(may(false, s(181), s(181)));
         assert!(may(false, s(1), s(901))); // устройство шлёт пустые сигналы, а курсор давно стоит
+    }
+
+    /// Ключ сделан только для проверки, закрытая половина нигде не хранится.
+    #[test]
+    fn signs() {
+        const KEY: &str = "ebfc5f35b89316057ed19aa455de60a6193d2da97a250d0c613724321abacfc024d3866cd9b68bfc081b6c1fe96899f516bda24e31b1031c2fcef426cb43ec89";
+        const SIGN: &str = "f7e45f300a552cbb4ebea9074883e584df2ebef6f326ca8d95721243ae515b5cbea14c5d3935000b44cb02210920fa2a33ca4293d815008c7d7798d557cbb0c7";
+        let sum = "ab".repeat(32);
+        let page = |v: &str, sum: &str, notes: &str, sign: &str| json!({"version": v, "sha256": sum, "notes": notes, "sign": sign}).to_string().into_bytes();
+        let good = page("99.0.1", &sum, "Новое: «волны»", SIGN);
+        assert!(read(&good, &[KEY]).unwrap().is_some_and(|f| f.version == "99.0.1" && f.sha256 == sum));
+        // подойдёт любой из ключей, а чужой нет
+        let other = format!("{}{}", &KEY[64..], &KEY[..64]);
+        assert!(read(&good, &[&other, KEY]).unwrap().is_some());
+        assert_eq!(read(&good, &[&other]).err(), Some(Miss::Forged));
+        // поменяли что угодно, и подпись уже не та
+        for bad in [page("99.0.2", &sum, "Новое: «волны»", SIGN), page("99.0.1", &"ac".repeat(32), "Новое: «волны»", SIGN), page("99.0.1", &sum, "Новое", SIGN), page("99.0.1", &sum, "Новое: «волны»", ""), page("99.0.1", &sum, "Новое: «волны»", &"я".repeat(64)), page("99.0.1", &sum, "Новое: «волны»", &"00".repeat(64))] {
+            assert_eq!(read(&bad, &[KEY]).err(), Some(Miss::Forged));
+        }
+        // ключа ещё нет: как раньше, по sha256
+        assert!(read(&page("99.0.1", &sum, "", ""), &[]).unwrap().is_some());
+        assert!(read(&page("0.0.1", &sum, "", ""), &[KEY]).unwrap().is_none());
+        assert_eq!(read(b"<html>", &[]).err(), Some(Miss::Offline));
+        // вписанный ключ должен быть целым: с опечаткой не обновился бы уже никто
+        assert!(KEYS.iter().all(|k| unhex(k).is_some_and(|k| k.len() == 64)));
     }
 
     #[test]

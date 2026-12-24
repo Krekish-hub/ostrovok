@@ -1,24 +1,38 @@
 # Выпуск: тег v1.2.3 собирает установщик и кладёт его в Releases, откуда его берут обновления.
+# Сборка чужой код запускает (зависимости), поэтому писать в репозиторий ей нельзя: выпуск создаёт отдельная работа.
 name: release
 on:
   push:
     tags: ["v*"]
-permissions:
-  contents: write
+permissions: {}
 jobs:
-  release:
+  build:
     runs-on: windows-latest
+    permissions:
+      contents: read
+      # свидетельство GitHub: этот файл собран этим release.yml из этого коммита
+      id-token: write
+      attestations: write
+    outputs:
+      v: ${{ steps.v.outputs.v }}
+      sign: ${{ steps.v.outputs.sign }}
     defaults:
       run:
         shell: pwsh
     steps:
-      - uses: actions/checkout@v5
+      # чужие действия берём по коммиту: тег могут переставить на другой код
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
       - name: Версия
         id: v
         run: |
           $v = (Select-String -Path Cargo.toml -Pattern '^version = "(\d+\.\d+\.\d+)"').Matches[0].Groups[1].Value
           if ("v$v" -ne $env:GITHUB_REF_NAME) { throw "Тег $env:GITHUB_REF_NAME не совпадает с версией $v в Cargo.toml" }
           "v=$v" >> $env:GITHUB_OUTPUT
+          # ключ автора вписан: выпуск ждёт подписи черновиком, см. installer\sign.ps1
+          $free = Select-String -Path src\update.rs -SimpleMatch 'const KEYS: &[&str] = &[];' -Quiet
+          "sign=$(if ($free) { 'no' } else { 'yes' })" >> $env:GITHUB_OUTPUT
       - name: Сборка
         run: |
           cargo test --release --locked
@@ -26,24 +40,57 @@ jobs:
           cargo build --release --locked
           if ($LASTEXITCODE) { exit 1 }
       - name: Установщик
+        env:
+          V: ${{ steps.v.outputs.v }}
         run: |
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
-          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress }
-          & $iscc "/DAppVersion=${{ steps.v.outputs.v }}" installer\ostrovok.iss
+          if (-not (Test-Path $iscc)) {
+            Invoke-WebRequest https://github.com/jrsoftware/issrc/releases/download/is-6_7_1/innosetup-6.7.1.exe -OutFile inno.exe
+            if ((Get-FileHash inno.exe -Algorithm SHA256).Hash -ne '4d11e8050b6185e0d49bd9e8cc661a7a59f44959a621d31d11033124c4e8a7b0') { throw 'Inno Setup не тот' }
+            Start-Process .\inno.exe -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait
+          }
+          & $iscc "/DAppVersion=$env:V" installer\ostrovok.iss
           if ($LASTEXITCODE) { exit 1 }
-      - name: Выпуск
+      - name: Что нового
         env:
-          GH_TOKEN: ${{ github.token }}
+          V: ${{ steps.v.outputs.v }}
         run: |
-          $v = "${{ steps.v.outputs.v }}"
-          $setup = "target\installer\ostrovok-setup-$v.exe"
+          $v = $env:V
+          New-Item -ItemType Directory out | Out-Null
+          Copy-Item "target\installer\ostrovok-setup-$v.exe" out
           # что нового: раздел этой версии из CHANGELOG.md
           $log = Get-Content CHANGELOG.md -Raw
           $m = [regex]::Match($log, "(?ms)^## $([regex]::Escape($v))\s*\r?\n(.*?)(?=^## |\z)")
           $notes = $m.Groups[1].Value.Trim()
           if (-not $notes) { throw "В CHANGELOG.md нет раздела $v" }
-          $notes | Set-Content notes.md
+          $notes | Set-Content out\notes.md
           $first = ($notes -split "\r?\n")[0] -replace '^[-*]\s*', ''
-          @{ version = $v; sha256 = (Get-FileHash $setup -Algorithm SHA256).Hash.ToLower(); notes = $first } | ConvertTo-Json | Set-Content update.json
-          gh release create "v$v" $setup update.json --title "Островок $v" --notes-file notes.md
-          if ($LASTEXITCODE) { exit 1 }
+          @{ version = $v; sha256 = (Get-FileHash "out\ostrovok-setup-$v.exe" -Algorithm SHA256).Hash.ToLower(); notes = $first } | ConvertTo-Json | Set-Content out\update.json
+      - uses: actions/attest-build-provenance@96278af6caaf10aea03fd8d33a09a777ca52d62f # v3.2.0
+        with:
+          subject-path: out/ostrovok-setup-*.exe
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5.0.0
+        with:
+          name: release
+          path: out
+          if-no-files-found: error
+          retention-days: 7
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6.0.0
+        with:
+          name: release
+      - name: Выпуск
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          V: ${{ needs.build.outputs.v }}
+          SIGN: ${{ needs.build.outputs.sign }}
+        run: |
+          draft=()
+          [ "$SIGN" = no ] || draft=(--draft)
+          gh release create "v$V" "ostrovok-setup-$V.exe" update.json --title "Островок $V" --notes-file notes.md --verify-tag "${draft[@]}"
