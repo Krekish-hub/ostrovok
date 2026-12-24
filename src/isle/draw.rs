@@ -19,7 +19,7 @@ pub fn wide(p: &mut Paint, t: &str, s: S) -> f32 {
 }
 
 /// Капсула с тенью и тонкой тёмной каймой.
-fn shell(p: &mut Paint, a: R, round: f32, bg: C) {
+pub fn shell(p: &mut Paint, a: R, round: f32, bg: C) {
     if !p.plain {
         p.cast(r(a.x + 6.0, a.y + 12.0, a.w - 12.0, a.h - 12.0), (round - 6.0).max(1.0), 10.0, 0.6);
     }
@@ -130,6 +130,7 @@ impl Isle {
         }
         p.border(a, round, 1.0, 0xffffff17);
         p.pop();
+        self.beside_over(p, mid + w / 2.0);
         // обложка летит и снаружи капсулы: она быстрее, чем растёт островок, а из кружка начинает сбоку
         self.tune_over(p);
         // кнопки могли переехать из-под курсора или, наоборот, под него
@@ -139,23 +140,6 @@ impl Isle {
             self.live = true;
         }
         self.live |= self.ui.busy();
-    }
-
-    /// Кружок рядом с островком: музыка, пока место занял таймер.
-    fn beside(&mut self, p: &mut Paint, right: f32) {
-        let out = self.sat.x / 100.0;
-        if out <= 0.02 {
-            return;
-        }
-        let a = r(right - 38.0 + 46.0 * out, TOP, 34.0, 34.0);
-        let k = 0.45 + 0.55 * out;
-        p.alpha = (out * 2.5).min(1.0);
-        p.push(a.mid(), (k, k), (0.0, 0.0));
-        shell(p, a, 17.0, self.look.bg);
-        p.border(a, 17.0, 1.0, 0xffffff17);
-        self.art(p, a.grow(-5.0), 12.0);
-        p.pop();
-        p.alpha = 1.0;
     }
 
     fn inner(&mut self, p: &mut Paint, a: R) {
@@ -169,7 +153,7 @@ impl Isle {
             self.ui.deaf = s != self.scene;
             p.alpha = seen;
             p.push((mid, TOP), (size, size), (0.0, 0.0));
-            let (slot, area) = if s == Open { (3, ALL) } else { (0, r(0.0, 0.0, STAGE.0, 110.0)) };
+            let (slot, area) = if matches!(s, Open | Live) { (3, ALL) } else { (0, r(0.0, 0.0, STAGE.0, 110.0)) };
             let own = |w: f32, h: f32| r(mid - w / 2.0, TOP, w, h);
             p.mist(slot, area, soft, |p| match s {
                 Idle => self.idling(p, a),
@@ -184,6 +168,7 @@ impl Isle {
                 Device => self.device_view(p, own(320.0, 64.0)),
                 Update => self.update_view(p, own(392.0, 72.0)),
                 Done => self.done_view(p, own(350.0, 72.0)),
+                Live => self.live_view(p),
                 Game => self.after_view(p, own(self.after_wide(), 82.0)),
             });
             p.pop();

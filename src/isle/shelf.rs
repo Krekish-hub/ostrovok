@@ -76,7 +76,7 @@ fn label(name: &str, dir: bool) -> String {
     }
 }
 
-fn weigh(mut b: f64) -> String {
+pub(super) fn weigh(mut b: f64) -> String {
     let mut n = 0;
     while b >= 1000.0 && n < 4 {
         b /= 1024.0;
@@ -86,7 +86,7 @@ fn weigh(mut b: f64) -> String {
     format!("{t} {}", ["Б", "КБ", "МБ", "ГБ", "ТБ"][n])
 }
 
-fn many<'a>(n: usize, one: &'a str, few: &'a str, lot: &'a str) -> &'a str {
+pub fn many<'a>(n: usize, one: &'a str, few: &'a str, lot: &'a str) -> &'a str {
     match (n % 10, n % 100) {
         (_, 11..=14) => lot,
         (1, _) => one,

@@ -26,6 +26,8 @@ pub enum Part {
     Options,
     /// Питомец (`yard.rs`).
     Yard,
+    /// Живые события (`events.rs`).
+    Events,
 }
 
 /// Имя кнопки: чья, какая и которая по счёту.

@@ -1,7 +1,7 @@
 //! Наш проводник вместо Проводника Windows. Записи только для этого пользователя (HKCU\Software\Classes),
 //! права администратора не нужны. Папки, которых мы не умеем (Корзина, телефон, Панель управления), остаются за Windows.
 //! Здесь же меню Windows с пунктами чужих программ: оно живёт в отдельном процессе, чтобы их сбой не закрыл островок.
-use crate::{pose, shelf, view};
+use crate::{pose, shelf, tasks, view};
 use serde_json::{json, Value};
 use std::io::{Read, Write};
 use std::os::windows::process::CommandExt;
@@ -225,12 +225,12 @@ pub fn show(path: &str, picked: &[String]) {
     })).spawn();
 }
 
-/// Сообщение островку. Ответ 0: он закрыт или занят.
-unsafe fn send(to: HWND, kind: usize, text: &str) -> usize {
+/// Сообщение островку. Ответ 0: он закрыт или занят. `wait`: сколько мс ждать ответа.
+unsafe fn send(to: HWND, kind: usize, text: &str, wait: u32) -> usize {
     let text: Vec<u16> = text.encode_utf16().collect();
     let data = COPYDATASTRUCT { dwData: kind, cbData: text.len() as u32 * 2, lpData: text.as_ptr() as _ };
     let mut said = 0;
-    SendMessageTimeoutW(to, WM_COPYDATA, WPARAM(0), LPARAM(&data as *const _ as _), SMTO_ABORTIFHUNG, 4000, Some(&mut said));
+    SendMessageTimeoutW(to, WM_COPYDATA, WPARAM(0), LPARAM(&data as *const _ as _), SMTO_ABORTIFHUNG, wait, Some(&mut said));
     said
 }
 
@@ -511,7 +511,7 @@ fn tell(kind: usize) {
             let mut pid = 0;
             GetWindowThreadProcessId(h, Some(&mut pid));
             if pid != std::process::id() {
-                send(h, kind, "");
+                send(h, kind, "", 4000);
             }
         }
     }
@@ -534,11 +534,12 @@ unsafe extern "system" fn heard(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESUL
     let d = &*(l.0 as *const COPYDATASTRUCT);
     match d.dwData {
         3 => *REAL.lock().unwrap() = Some(Instant::now()),
-        4 => ON.store(replaced(), Ordering::Relaxed),
+        4 => ON.store(replaced() && !view::window::quiet(), Ordering::Relaxed),
         5 => {
             let t = String::from_utf16_lossy(std::slice::from_raw_parts(d.lpData as *const u16, d.cbData as usize / 2));
             crate::bar::tell(serde_json::json!({"t": "stack", "path": t}));
         }
+        6 => crate::events::told(&String::from_utf16_lossy(std::slice::from_raw_parts(d.lpData as *const u16, d.cbData as usize / 2))),
         _ => return LRESULT(0),
     }
     LRESULT(1)
@@ -553,15 +554,35 @@ pub fn docked() -> bool {
 pub fn dock(path: &str) {
     unsafe {
         if let Ok(h) = FindWindowExW(Some(HWND_MESSAGE), None, CLASS, None) {
-            send(h, 5, path);
+            send(h, 5, path, 4000);
+        }
+    }
+}
+
+/// Ход копирования из окна проводника, см. `events::Work`. Только своему островку: рядом может работать
+/// другая копия программы, проверочная.
+pub fn report(text: &str) {
+    let own = tasks::path(std::process::id());
+    let mut h = HWND::default();
+    unsafe {
+        while let Ok(next) = FindWindowExW(Some(HWND_MESSAGE), Some(h), CLASS, None) {
+            h = next;
+            let mut pid = 0;
+            GetWindowThreadProcessId(h, Some(&mut pid));
+            if tasks::path(pid) == own {
+                send(h, 6, text, 300);
+            }
         }
     }
 }
 
 /// Ждёт вестей из окна проводника.
 pub fn watch() {
-    refresh();
-    ON.store(replaced(), Ordering::Relaxed);
+    // проверочная копия записей не трогает: иначе папки человека открывались бы ею, а не его островком
+    if !view::window::quiet() {
+        refresh();
+        ON.store(replaced(), Ordering::Relaxed);
+    }
     unsafe {
         let Ok(module) = GetModuleHandleW(None) else { return };
         RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(heard), hInstance: module.into(), lpszClassName: CLASS, ..Default::default() });
