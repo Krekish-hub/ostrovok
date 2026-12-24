@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Direct2D::ID2D1Bitmap1;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
-pub use window::{here, open, serve};
+pub use window::{here, open, open_at, serve};
 
 const ROW: f32 = 40.0;
 const TITLE: f32 = 34.0;

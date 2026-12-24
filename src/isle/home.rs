@@ -22,6 +22,8 @@ pub struct House {
     /// Сколько раз ещё прозвенеть и сколько раз уже звенели.
     bells: u8,
     rung: u32,
+    /// Для чего таймер, если сказали в строке поиска. На диск не пишем.
+    pub name: String,
 }
 
 /// Кружок в «Обзоре»: сколько заполнено и цвет, оба меняются плавно.
@@ -123,9 +125,9 @@ impl Isle {
                 self.house.big.back = k.2 == 0;
                 self.house.big.set(self.now, &span(n as u64 * 60), !self.still);
             }
-            "start" => self.start(self.mins()),
-            "ready" => self.start(READY.get(k.2).map_or(5, |m| m.0)),
-            "more" => self.start(1),
+            "start" => self.start(self.mins() * 60, ""),
+            "ready" => self.start(READY.get(k.2).map_or(5, |m| m.0) * 60, ""),
+            "more" => self.start(60, &self.house.name.clone()),
             "ok" => self.unpop(),
             "reset" => {
                 self.store("timer", Value::Null);
@@ -150,11 +152,13 @@ impl Isle {
         self.pref("mins").as_f64().map_or(5, |m| m.clamp(1.0, 600.0) as u32)
     }
 
-    fn start(&mut self, mins: u32) {
+    /// Поставить таймер на столько секунд; `name`: для чего.
+    pub(super) fn start(&mut self, secs: u32, name: &str) {
         if self.pop == Some(Done) {
             self.unpop();
         }
-        let total = mins as f64 * 6e4;
+        self.house.name = name.into();
+        let total = secs as f64 * 1e3;
         self.count_from(Timer { total, end: unix() + total, paused: None });
         self.go();
     }

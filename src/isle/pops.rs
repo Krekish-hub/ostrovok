@@ -447,7 +447,7 @@ impl Isle {
         p.spin((b.mid().0, b.y + 2.6), turn);
         p.icon(draw::BELL, b, AMBER, 1.8);
         p.pop();
-        lines(p, (a.x + 60.0, y), 130.0, &[("Время вышло", TEXT.size(150).bold(), INK)]);
+        lines(p, (a.x + 60.0, y), 130.0, &[("Время вышло", TEXT.size(150).bold(), INK), (&self.house.name.clone(), TEXT.size(120), DIM)]);
         let mut right = a.right() - 16.0;
         // кнопки таймера: их нажатия придут прямо в `home_click`
         for (name, t, how) in [("ok", "Готово", MAIN), ("more", "+1 мин", PLAIN)] {

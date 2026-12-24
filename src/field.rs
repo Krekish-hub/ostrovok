@@ -83,6 +83,11 @@ impl Field {
         self.select(0, self.text.len());
     }
 
+    /// Каретка стоит в самом конце.
+    pub fn ended(&self) -> bool {
+        self.at == self.text.len()
+    }
+
     fn range(&self) -> (usize, usize) {
         (self.at.min(self.from), self.at.max(self.from))
     }

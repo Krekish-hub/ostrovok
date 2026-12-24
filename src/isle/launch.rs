@@ -4,9 +4,16 @@ use super::ui::fade;
 use super::*;
 use crate::field::Field;
 use crate::paint::{r, Align, R, S, TEXT};
+use seek::Item;
 use std::cmp::Reverse;
 use windows::Win32::Globalization::GetUserDefaultUILanguage;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
+
+mod count;
+mod pages;
+mod seek;
+mod units;
+mod wait;
 
 const FIND: S = TEXT.size(140);
 const NAME: S = TEXT.size(110).mid();
@@ -136,6 +143,8 @@ pub struct Launch {
     /// Едет поверх остальных.
     top: Option<usize>,
     drag: Option<Drag>,
+    /// Ответ первой строкой и строки под программами.
+    seek: seek::Seek,
 }
 
 /// Где плитка номер `n` от начала списка.
@@ -210,7 +219,7 @@ fn letters(low: &str, ru: bool) -> Vec<(u8, u32)> {
 }
 
 impl Isle {
-    /// Сообщения `hotkey`, `apps`, `wins`, `nodock`, `pins`.
+    /// Сообщения `hotkey`, `apps`, `wins`, `nodock`, `pins`, `found`.
     pub(super) fn launch_heard(&mut self, v: &Value) {
         let list = || v["list"].as_array().into_iter().flatten();
         let text = |v: &Value| v.as_str().unwrap_or("").to_string();
@@ -240,6 +249,7 @@ impl Isle {
                 }
             }
             "wins" => self.launch.wins = list().take(7).map(|w| Win { h: w["h"].as_i64().unwrap_or(0), title: text(&w["title"]), pic: text(&w["pic"]) }).collect(),
+            "found" => self.seek_heard(v),
             // своя панель не открылась: программа уже вернула панель Windows
             "nodock" => self.set_bar("win"),
             // закрепили в нижней панели
@@ -263,13 +273,15 @@ impl Isle {
         self.launch.held = on;
         if !on {
             self.launch.gone = self.now;
-            [BLINK, GONE, BLUR].into_iter().for_each(|n| self.never(Due::Own(Part::Launch, n)));
+            [BLINK, GONE, BLUR, seek::DONE, seek::EMPTY].into_iter().for_each(|n| self.never(Due::Own(Part::Launch, n)));
+            self.seek_off();
             return self.focus(false, self.launch.keep);
         }
         (self.launch.keep, self.launch.away, self.launch.pick) = (false, false, None);
-        self.launch.find.set("");
+        self.never(Due::Own(Part::Launch, seek::CLEAN));
+        self.seek_clean();
         self.launch_power(false);
-        (0..4).for_each(|n| self.ui.put(PANEL, n, 0.0));
+        (0..10).for_each(|n| self.ui.put(PANEL, n, if n == seek::WINS { 1.0 } else { 0.0 }));
         self.launch_sift();
         self.launch.enter = self.now;
         self.focus(true, false);
@@ -308,8 +320,11 @@ impl Isle {
                 }
             }
             REAL => self.ask(json!({"t": "instead", "do": "real"})),
-            SURE.. => self.launch.sure[(n - SURE) as usize % 2] = false,
-            // каретка мигает: нужен только кадр
+            4 | 5 => self.launch.sure[(n - SURE) as usize] = false,
+            // скопировали: пора назад, вставлять
+            seek::DONE if self.launch.held => self.launch_close(false),
+            seek::CLEAN if !self.launch.held => self.seek_clean(),
+            // каретка мигает, файлов не дождались: нужен только кадр
             _ => {}
         }
     }
@@ -351,25 +366,59 @@ impl Isle {
         }
         let q = l.find.string().trim().to_lowercase();
         (l.list, l.pins) = order(&l.all, &pins, &q);
-        l.sel = (!q.is_empty() && !l.list.is_empty()).then_some(0);
         (l.enter, l.go, l.top, l.drag) = (-9.0, None, None, None);
         l.roll.home();
-        l.roll.fit(l.list.len().div_ceil(COLS) as f32 * STEP.1 - (STEP.1 - CELL.1) - VIEW);
+        self.seek_sift();
+        let (long, view, all) = (self.seek_long(), self.launch_view(), self.shape().all());
+        let l = &mut self.launch;
+        l.roll.fit(long - view);
+        // «10 км» может быть и началом имени: тогда Enter достаётся программе, а до ответа один шаг вверх
+        let below = l.seek.answer.as_ref().is_some_and(|a| !a.sure) && !l.list.is_empty();
+        l.sel = (!q.is_empty() && all > 0).then_some(below as usize);
         self.live = true;
     }
 
+    /// Запрос сменился: что осталось, переезжает, новое появляется волной снизу.
     fn launch_typed(&mut self) {
+        let (apps, rows) = (self.launch_seats(), self.seek_seats());
         self.launch_power(false);
         self.launch_sift();
+        if self.still {
+            return;
+        }
+        let (now, view, l) = (self.now, self.launch_view(), &mut self.launch);
+        let mut wave = 0;
+        for (at, i) in l.list.iter().enumerate() {
+            let to = slot(at);
+            if to.1 > view {
+                break;
+            }
+            l.all[*i].slide = match apps[*i].filter(|y| y.1 > -CELL.1 && y.1 < view) {
+                Some(from) => Slide::new(from, to, now, 0.26, 1.0),
+                None => {
+                    wave += 1;
+                    Slide::new((to.0, to.1 + 12.0), to, now + (wave - 1) as f64 * 0.016, 0.34, 0.0)
+                }
+            };
+        }
+        l.until = now + 0.58;
+        self.seek_flow(&rows, wave);
     }
 
     fn launch_pick(&mut self, n: i32) {
-        let l = &mut self.launch;
-        let Some(last) = l.list.len().checked_sub(1) else { return };
+        let (all, view, long) = (self.shape(), self.launch_view(), self.seek_long());
+        let Some(last) = all.all().checked_sub(1) else { return };
         let n = n.clamp(0, last as i32) as usize;
+        let l = &mut self.launch;
         l.sel = Some(n);
-        let y = slot(n).1;
-        l.roll.reveal(y, y + CELL.1, VIEW);
+        let (from, to) = match all.item(n) {
+            // ответ всегда на виду, под ним начало списка
+            Item::Answer => (0.0, 0.0),
+            Item::App(n) => (slot(n).1, slot(n).1 + CELL.1),
+            // вместе с подписью раздела; у последней видно, что дальше ничего нет
+            Item::Row(n) => l.seek.rows.get(n).map_or((0.0, 0.0), |r| (r.y - r.head.map_or(0.0, |_| 22.0), (r.y + 36.0).min(long))),
+        };
+        l.roll.reveal(from, to, view);
     }
 
     fn launch_power(&mut self, on: bool) {
@@ -438,6 +487,8 @@ impl Isle {
         match k.1 {
             "app" => self.launch_start(k.2),
             "pin" => self.launch_pin(k.2),
+            "sum" => self.launch_run(0, false),
+            "row" => self.launch_run(self.launch_row(k.2), false),
             "power" => self.launch_power(!self.launch.power),
             "pw" => self.launch_pw(k.2),
             "win" => {
@@ -471,9 +522,17 @@ impl Isle {
 
     /// Правая кнопка.
     pub(super) fn launch_second(&mut self, k: Key) {
-        if matches!(k.1, "app" | "pin") {
-            self.launch_pin(k.2);
+        match k.1 {
+            "app" | "pin" => self.launch_pin(k.2),
+            "row" if matches!(self.launch.seek.rows.get(k.2), Some(r) if matches!(r.what, seek::What::File(_))) => self.launch_run(self.launch_row(k.2), true),
+            _ => {}
         }
+    }
+
+    /// Какая по счёту во всём списке строка номер `n`.
+    fn launch_row(&self, n: usize) -> usize {
+        let s = self.shape();
+        s.all() - s.rows + n
     }
 
     /// Закреплённые переставляют мышью: плитка едет за курсором, соседи расступаются.
@@ -561,27 +620,29 @@ impl Isle {
         let l = &mut self.launch;
         l.away = false;
         let (typed, sel, power) = (!l.find.text.is_empty(), l.sel, l.power);
-        let step = match vk {
-            VK_RIGHT => 1,
-            VK_LEFT => -1,
-            VK_DOWN => COLS as i32,
-            VK_UP => -(COLS as i32),
-            _ => 0,
-        };
+        // левее первого найденного ходит уже каретка в поле, а пока она не вернулась в конец, и правее тоже
+        let typing = typed && (sel.unwrap_or(0) == 0 && vk == VK_LEFT || !l.find.ended() && vk == VK_RIGHT);
+        let arrow = matches!(vk, VK_RIGHT | VK_LEFT | VK_DOWN | VK_UP) && !power && !typing;
         match vk {
             VK_ESCAPE if power => self.launch_power(false),
             VK_ESCAPE if typed => {
                 l.find.set("");
-                self.launch_sift();
+                self.launch_typed();
             }
             VK_ESCAPE => self.launch_close(false),
             VK_RETURN => {
-                if let Some(n) = sel.filter(|_| !power).and_then(|n| l.list.get(n).copied()) {
-                    self.launch_start(n);
+                if let Some(n) = sel.filter(|_| !power) {
+                    self.launch_run(n, ctrl);
                 }
             }
-            // левее первой найденной ходит уже каретка в поле
-            _ if step != 0 && !power && !(typed && sel.unwrap_or(0) == 0 && step == -1) => self.launch_pick(sel.map_or(0, |n| n as i32 + step)),
+            _ if arrow => {
+                let to = match (sel, vk) {
+                    (None, _) => 0,
+                    (Some(n), VK_DOWN | VK_UP) => self.shape().line(n, vk == VK_DOWN) as i32,
+                    (Some(n), _) => n as i32 + if vk == VK_RIGHT { 1 } else { -1 },
+                };
+                self.launch_pick(to);
+            }
             _ => {
                 if l.find.key(vk, ctrl, shift) {
                     self.launch_typed();
@@ -609,9 +670,18 @@ impl Isle {
         p.icon(OFF, b.grow(-9.0), INK, 1.8);
         p.pop();
         let stage = r(a.x - 8.0, a.y + 42.0, a.w + 16.0, VIEW);
-        self.launch_grid(p, stage);
+        let (more, wins) = self.seek_more();
+        let top = self.seek_top(p, stage);
+        self.launch_grid(p, r(stage.x, stage.y + top, stage.w, stage.h + more - top));
         self.launch_powers(p, stage);
-        self.launch_wins(p, r(a.x, a.y + 186.0, a.w, 36.0));
+        // пока ищут, на месте окон продолжается список
+        if wins > 0.004 {
+            let (was, deaf) = (p.alpha, self.ui.deaf);
+            p.alpha = was * wins;
+            self.ui.deaf |= more > 0.0;
+            self.launch_wins(p, r(a.x, a.y + 186.0, a.w, 36.0));
+            (p.alpha, self.ui.deaf) = (was, deaf);
+        }
     }
 
     fn launch_search(&mut self, p: &mut Paint, a: R) {
@@ -626,7 +696,7 @@ impl Isle {
         let b = r(a.x + TYPE.x, a.y - 0.9, TYPE.w, a.h);
         self.ui.hit(b, key, Kind::Slide);
         if self.launch.find.text.is_empty() {
-            p.text("Найти программу", FIND, b, DIM);
+            p.text("Поиск, пример или таймер", FIND, b, DIM);
         }
         let wait = self.launch.find.draw(p, b, FIND, on, INK);
         if on && !self.ui.deaf {
@@ -653,7 +723,7 @@ impl Isle {
         // прокрутка стоит на целых точках экрана: значки и буквы не мылятся
         let shift = p.snap(l.roll.x());
         let first = (shift / STEP.1).max(0.0) as usize * COLS;
-        let last = l.list.len().min(first + 3 * COLS);
+        let last = l.list.len().min(first + 4 * COLS);
         let above = l.drag.as_ref().map(|d| d.app).or(l.top);
         for n in first..last {
             let i = self.launch.list[n];
@@ -666,10 +736,7 @@ impl Isle {
                 self.launch_cell(p, n, i, shift, a);
             }
         }
-        if self.launch.list.is_empty() {
-            let t = if self.launch.all.is_empty() { "Собираю список программ" } else { "Ничего не нашлось" };
-            p.text(t, TEXT.mid(), r(a.x, a.y + 43.1, a.w, 17.0), DIM);
-        }
+        self.seek_draw(p, a, shift);
         p.unclip();
         p.pop();
         (p.alpha, self.ui.deaf) = (was, deaf);
@@ -821,7 +888,7 @@ impl Isle {
         let l = &self.launch;
         json!({
             "list": l.list.iter().map(|i| &l.all[*i].name).collect::<Vec<_>>(), "ids": l.list, "pins": l.pins, "sel": l.sel, "find": l.find.string(), "power": l.power, "sure": l.sure,
-            "scroll": l.roll.x(), "away": l.away, "drag": l.drag.is_some(), "all": l.all.len(), "wins": l.wins.len(),
+            "scroll": l.roll.x(), "away": l.away, "drag": l.drag.is_some(), "all": l.all.len(), "wins": l.wins.len(), "seek": self.seek_report(),
         })
     }
 }

@@ -130,6 +130,11 @@ pub fn link(path: &str) -> Option<String> {
     property(&by_path(path)?, &TARGET)
 }
 
+/// Имя, как его показывает Проводник: «Документы», а не Documents.
+pub fn label(item: &IShellItem) -> Option<String> {
+    take(unsafe { item.GetDisplayName(SIGDN_NORMALDISPLAY) })
+}
+
 /// Путь к файлу на диске.
 pub fn place(item: &IShellItem) -> Option<String> {
     take(unsafe { item.GetDisplayName(SIGDN_FILESYSPATH) })

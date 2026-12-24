@@ -1376,7 +1376,7 @@ impl Isle {
                 self.tune_heard(v);
             }
             "lvl" if self.playing => self.level(n("v").unwrap_or(0.0)),
-            "hotkey" | "apps" | "icons" | "wins" | "nodock" | "pins" => self.launch_heard(v),
+            "hotkey" | "apps" | "icons" | "wins" | "nodock" | "pins" | "found" => self.launch_heard(v),
             "autostart" | "stacks" => self.options_heard(v),
             // программа просит раскрыться на вкладке (только проверки)
             #[cfg(debug_assertions)]

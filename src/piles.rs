@@ -72,7 +72,7 @@ pub fn send(cmd: Cmd) {
 }
 
 /// Файл ещё скачивается или его видеть незачем.
-fn raw(name: &str) -> bool {
+pub fn raw(name: &str) -> bool {
     let low = name.to_lowercase();
     ["crdownload", "part", "partial", "tmp", "download", "opdownload", "!qb", "aria2", "!ut"].iter().any(|e| low.strip_suffix(e).is_some_and(|s| s.ends_with('.'))) || low.starts_with("~$")
 }

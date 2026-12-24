@@ -8,6 +8,7 @@ mod bright;
 mod dock;
 mod field;
 mod files;
+mod find;
 mod folders;
 mod instead;
 mod isle;
@@ -518,7 +519,12 @@ fn main() {
                     let path = v["path"].as_str().unwrap_or("").to_string();
                     std::thread::spawn(move || folders::show(&path, &[]));
                 }
-                "tasks" => drop(std::thread::spawn(manage::open)),
+                "tasks" => {
+                    let boot = v["boot"] == true;
+                    std::thread::spawn(move || manage::open_at(boot));
+                }
+                // строка поиска: файлы, настройки Windows, буфер обмена
+                "seek" => find::heard(&v),
                 "instead" if v["do"] == "real" => instead::real(),
                 "instead" => instead::set(v["on"] == true, &proxy),
                 "dock" => {

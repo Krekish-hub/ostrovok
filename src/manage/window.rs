@@ -33,6 +33,8 @@ enum Ev {
     Leave,
     Size,
     Lost,
+    /// Показать автозагрузку.
+    Boot,
     #[cfg(debug_assertions)]
     Test(Value),
 }
@@ -87,6 +89,9 @@ unsafe extern "system" fn heard(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESUL
             // ещё невидимое окно покажется само, как только нарисует список: пусть попросят ещё раз
             if !IsWindowVisible(h).as_bool() {
                 return LRESULT(0);
+            }
+            if w.0 == 1 {
+                put(Ev::Boot);
             }
             front(h);
             startup::shown();
@@ -210,6 +215,7 @@ impl View {
                 }
                 Ev::Leave => self.left(),
                 Ev::Size => self.sized(),
+                Ev::Boot => self.choose(4),
                 Ev::Lost => {
                     self.press = None;
                     self.live = true;
@@ -317,14 +323,14 @@ pub fn here() -> bool {
 }
 
 /// Просит уже открытое окно выйти вперёд. false: окна нет или оно не отвечает.
-fn call() -> bool {
+fn call(boot: bool) -> bool {
     unsafe {
         let Ok(h) = FindWindowW(CLASS, None) else { return false };
         let mut pid = 0;
         GetWindowThreadProcessId(h, Some(&mut pid));
         let _ = AllowSetForegroundWindow(pid);
         let mut said = 0;
-        SendMessageTimeoutW(h, SHOW, WPARAM(0), LPARAM(0), SMTO_ABORTIFHUNG, 2000, Some(&mut said));
+        SendMessageTimeoutW(h, SHOW, WPARAM(boot as usize), LPARAM(0), SMTO_ABORTIFHUNG, 2000, Some(&mut said));
         said == 1
     }
 }
@@ -332,7 +338,12 @@ fn call() -> bool {
 /// Показать диспетчер из любого процесса: открытое окно выходит вперёд, иначе запускается новый процесс.
 /// false: не получилось ни то, ни другое.
 pub fn open() -> bool {
-    if call() {
+    open_at(false)
+}
+
+/// `boot`: сразу на странице автозагрузки.
+pub fn open_at(boot: bool) -> bool {
+    if call(boot) {
         return true;
     }
     // помощник вместо диспетчера Windows работает с правами администратора: наше окно с ними открываться не должно
@@ -341,7 +352,7 @@ pub fn open() -> bool {
         let _ = AllowSetForegroundWindow(ASFW_ANY);
     }
     const NO_WINDOW: u32 = 0x0800_0000;
-    std::process::Command::new(exe).arg("--tasks").creation_flags(NO_WINDOW).spawn().is_ok()
+    std::process::Command::new(exe).arg("--tasks").args(boot.then_some("--boot")).creation_flags(NO_WINDOW).spawn().is_ok()
 }
 
 /// `--tasks`: открывает окно и живёт, пока оно открыто.
@@ -350,13 +361,14 @@ pub fn serve() -> bool {
 }
 
 fn run() -> Result<()> {
+    let boot = std::env::args().any(|a| a == "--boot");
     unsafe {
         // два запуска подряд: второй ждёт, пока появится окно первого, и просит его выйти вперёд
         let one = CreateMutexW(None, true, w!("Local\\OstrovokManager"))?;
         if GetLastError() == ERROR_ALREADY_EXISTS {
             let since = Instant::now();
             while since.elapsed() < Duration::from_secs(5) {
-                if call() {
+                if call(boot) {
                     return Ok(());
                 }
                 // прежнее окно как раз закрылось
@@ -394,6 +406,9 @@ fn run() -> Result<()> {
         let full = seat(h, view.place, view.full, SIZE);
         view.card = Some(card);
         view.sized();
+        if boot {
+            view.choose(4);
+        }
         VIEW.with(|v| *v.borrow_mut() = Some(view));
         if quiet() {
             // ровно 940 на 660 точек внутри рамки
