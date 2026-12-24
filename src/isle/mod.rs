@@ -3,6 +3,7 @@
 #![allow(dead_code)]
 use crate::bar::when::Moment;
 use crate::paint::{mix, Glide, Paint, C};
+use crate::tint::{self, Tint};
 use anim::*;
 use pet::Pet;
 use serde_json::{json, Map, Value};
@@ -71,14 +72,17 @@ struct Look {
 const BG: [C; 6] = [0x000000ff, 0x18191eff, 0x0c1533ff, 0x20112fff, 0x0a2019ff, 0x0b0b0fbd];
 const ACC: [C; 6] = [GOOD, 0x5b9dffff, 0xa98bffff, 0xff7eb6ff, 0xffa04dff, 0x3fcfc0ff];
 
+/// Выбран цвет от обоев: в обоих списках он идёт за готовыми.
+const AUTO: usize = 6;
+
 impl Look {
-    fn read(v: &Value) -> Look {
+    fn read(v: &Value, tint: Tint) -> Look {
         const LIGHT: [C; 3] = [0xffffff00, 0xffffff12, 0xffffff26];
         const MOVES: [[(f32, f32); 2]; 3] = [[(230.0, 30.0), (330.0, 36.0)], [(260.0, 23.0), (330.0, 31.0)], [(300.0, 17.0), (330.0, 24.0)]];
         let n = |k: &str, d: usize| v[k].as_u64().map_or(d, |n| n as usize);
-        let acc = Some(n("acc", 0)).filter(|n| *n > 0).and_then(|n| ACC.get(n)).copied();
+        let acc = Some(n("acc", 0)).filter(|n| *n > 0).and_then(|n| if n == AUTO { Some(&tint.acc) } else { ACC.get(n) }).copied();
         Look {
-            bg: BG.get(n("bg", 0)).copied().unwrap_or(BG[0]),
+            bg: if n("bg", 0) == AUTO { tint.deep } else { BG.get(n("bg", 0)).copied().unwrap_or(BG[0]) },
             main: acc.unwrap_or(GOOD),
             shelf: acc.unwrap_or(0x6ea8ffff),
             round: if n("round", 0) == 1 { 0.58 } else { 1.0 },
@@ -372,6 +376,9 @@ pub struct Isle {
     due: Vec<(Due, f64)>,
 
     look: Look,
+    /// Краски от картинки рабочего стола и откуда к новым цветам переходим.
+    tint: Tint,
+    dye: (Look, Look, Tw),
     w: Spring,
     tall: Spring,
     round: Spring,
@@ -453,7 +460,7 @@ impl Isle {
     fn new(h: HWND, spot: Spot, keep: &Map<String, Value>, act: Box<dyn Fn(Value) + Send>, still: bool) -> Isle {
         let mut me = Isle {
             h, spot, act, still, born: Instant::now(), now: 0.0, last: 0.0, p: None, live: true, easy: 1, shown: false, solid: false, due: Vec::new(),
-            look: Look::read(&Value::Null), w: Spring::at(140.0), tall: Spring::at(34.0), round: Spring::at(17.0), sat: Spring::at(0.0), force: (260.0, 23.0),
+            look: Look::read(&Value::Null, tint::GRAY), tint: tint::GRAY, dye: (Look::read(&Value::Null, tint::GRAY), Look::read(&Value::Null, tint::GRAY), Tw::at(1.0)), w: Spring::at(140.0), tall: Spring::at(34.0), round: Spring::at(17.0), sat: Spring::at(0.0), force: (260.0, 23.0),
             scene: Idle, tab: Tab::Home, open: false, pop: None, near: false, over: false, views: SCENES.map(|s| View::new(s == Idle)), pages: TABS.map(|t| Page::new(t == Tab::Home)),
             ui: Ui::default(), pics: Default::default(), grab: None, glow: (0, Tw::at(0.0)), sensing: false, keep: keep.clone(), lite: false, slow: (0, 0, 0.0), hover: false, press: Tw::at(1.0), down: None, lit: Tw::at(0.0), mouse: (0.0, 0.0),
             clock: Roll::default(), left: Roll::default(), date: String::new(), vals: Vec::new(), rings: None, sys: Value::Null, ring: (Tw::at(0.0), GOOD), timer: None, hand: Tw::at(100.0),
@@ -712,7 +719,42 @@ impl Isle {
 
     /// Нижняя панель сама настроек не читает: закреплённые программы и вид рассказываем ей.
     fn share(&self) {
-        self.ask(json!({"t": "keep", "pins": self.pref("pins"), "look": self.whole("look"), "dock": self.whole("dock")}));
+        self.ask(json!({"t": "keep", "pins": self.pref("pins"), "look": self.whole("look"), "dock": self.whole("dock"), "tint": self.paints().json()}));
+    }
+
+    /// Краски от того, что сейчас на столе: от живых обоев или от картинки Windows.
+    fn paints(&self) -> Tint {
+        let wall = self.whole("wall");
+        options::wall_color(&wall).map_or(self.tint, Tint::of)
+    }
+
+    /// Вид из настроек вступает в силу. `slow`: цвета перетекают, а не меняются разом.
+    fn dress_up(&mut self, slow: bool) {
+        let (was, new) = (self.look, Look::read(&self.whole("look"), self.paints()));
+        self.live = true;
+        self.look = new;
+        self.dye = (was, new, Tw::at(1.0));
+        if slow && !self.still && (was.bg, was.main, was.shelf) != (new.bg, new.main, new.shelf) {
+            self.dye.2 = Tw::at(0.0);
+            self.dye.2.go(self.now, 1.0, 0.9, 0.0, EASE_BOTH);
+            (self.look.bg, self.look.main, self.look.shelf) = (was.bg, was.main, was.shelf);
+        }
+    }
+
+    /// Обои сменились: спросить их цвет, если он кому-то нужен, и перекраситься.
+    fn repaint(&mut self) {
+        let look = self.whole("look");
+        if look["bg"] != AUTO && look["acc"] != AUTO {
+            return;
+        }
+        self.ask(json!({"t": "tint"}));
+        self.dress_up(true);
+        // проводник и диспетчер берут цвет из файла настроек
+        let now = self.paints().json();
+        if *self.pref("tint") != now {
+            self.store("tint", now);
+        }
+        self.share();
     }
 
     /// Настройка из нескольких частей вместе с обычными значениями тех, которых не трогали.
@@ -764,6 +806,8 @@ impl Isle {
         match tab {
             Tab::Notes => self.notes_seen(),
             Tab::Shelf => self.shelf_check(),
+            // точка «от обоев» показывает настоящий цвет ещё до выбора
+            Tab::Look => self.ask(json!({"t": "tint"})),
             _ => {}
         }
         self.go();
@@ -1299,8 +1343,7 @@ impl Isle {
         self.keep.insert(k.into(), v.clone());
         match k {
             "look" => {
-                self.look = Look::read(v);
-                self.live = true;
+                self.dress_up(false);
             }
             // через неделю проверим заново
             "lite" => {
@@ -1354,6 +1397,18 @@ impl Isle {
             }
             "share" if v["ask"] == true => self.pops_heard(v),
             "game" => self.after_heard(v),
+            "tint" => {
+                if let Some(t) = Tint::read(v) {
+                    self.tint = t;
+                    self.live = true;
+                    let look = self.whole("look");
+                    if look["bg"] == AUTO || look["acc"] == AUTO {
+                        self.dress_up(true);
+                        self.store("tint", self.paints().json());
+                        self.share();
+                    }
+                }
+            }
             "report" | "share" => self.options_heard(v),
             "file" | "gone" | "dragged" => self.shelf_heard(v),
             "keeps" => {
@@ -1469,6 +1524,12 @@ impl Isle {
             busy |= self.pages.iter().any(|v| v.busy(now));
         }
         busy |= self.pops_step(dt) | self.tune_step(dt) | self.home_step(dt) | self.launch_step(dt) | self.shelf_step(dt) | self.options_step(dt) | self.yard_step(dt);
+        let (a, b) = (self.dye.0, self.dye.1);
+        if (self.look.bg, self.look.main, self.look.shelf) != (b.bg, b.main, b.shelf) {
+            let k = self.dye.2.x(now);
+            (self.look.bg, self.look.main, self.look.shelf) = (mix(a.bg, b.bg, k), mix(a.main, b.main, k), mix(a.shelf, b.shelf, k));
+            busy = true;
+        }
         self.judge(dt, busy);
         // цифрам, стрелке таймера и взгляду питомца хватает половины частоты быстрого экрана
         if let Some(p) = &mut self.p {
@@ -1561,7 +1622,7 @@ mod tests {
     fn spoiled() {
         // чужие числа в настройках не роняют и дают обычный вид
         let i = isle(json!({"look": {"bg": 77, "move": -1, "light": "x"}, "pet.id": 5, "rings": "нет", "timer": {"total": 0}}));
-        assert_eq!(i.look, Look::read(&Value::Null));
+        assert_eq!(i.look, Look::read(&Value::Null, tint::GRAY));
         assert!(i.timer.is_none() && i.pet.id == "cloud");
     }
 }

@@ -2,6 +2,7 @@
 //! Здесь что происходит: из чего состоит панель, увеличение, мышь, меню и карточки. Как выглядит: draw.rs, окно: window.rs.
 //! Размеры в точках страницы, как были у страницы: масштаб экрана и размер панели уже внутри `Paint::scale`.
 use crate::paint::{r, Glide, Paint, C, R};
+use crate::tint::{self, Tint};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -352,6 +353,8 @@ struct View {
     grow: f32,
     tint: [C; 2],
     blue: C,
+    /// Тем же цветом, но темнее: под белыми значками.
+    fill: C,
     keep: Value,
 
     names: HashMap<String, String>,
@@ -480,7 +483,7 @@ impl View {
         let now = Instant::now();
         let mut v = View {
             h, shown: false, solid: false, room: None, panes: Vec::new(), pane_k: 1.0, rear: HWND::default(), stale: Vec::new(),
-            act, p: None, w: 1500.0, tall: 520.0, z: 0.8, spot, calm, hide: true, grow: GROWS[2], tint: [0x17171bf2, 0x060608f2], blue: 0x6ea8ffff, keep: Value::Null,
+            act, p: None, w: 1500.0, tall: 520.0, z: 0.8, spot, calm, hide: true, grow: GROWS[2], tint: [0x17171bf2, 0x060608f2], blue: 0x6ea8ffff, fill: 0x3b82f6ff, keep: Value::Null,
             names: HashMap::new(), pins: Vec::new(), run: Vec::new(), alive: HashSet::new(), aside: Vec::new(), strip: false, front: 0, signs: HashMap::new(), lively: true, stacks: Vec::new(), files: HashMap::new(), fan: Default::default(), groups: HashMap::new(), group: String::new(), into: None, near: None, snow: Default::default(), slow: false, zero: now, lang: String::new(), ready: false, gone: false, icons: HashMap::new(), asked: HashMap::new(),
             items: Vec::new(), order: Vec::new(), born: 0, left: 0.0, width: 0.0, left0: 0.0, width0: 0.0, tight: 1.0,
             over: false, mouse: None, at: (-1.0, -1.0), eye: None, wake: 0.0, drag: None, press: None, hot: None, warm: HashMap::new(), firm: HashMap::new(), hits: Vec::new(),
@@ -551,14 +554,21 @@ impl View {
         self.snow.on = if plain { dock["snow"] == true } else { dock["snow"] != false };
         self.stacks = dock["stacks"].as_array().map_or_else(|| if plain { Vec::new() } else { vec!["*downloads".into()] }, |l| l.iter().map(text).filter(|k| k.starts_with('*')).collect());
         const TINTS: [u32; 6] = [0, 0x18191e, 0x0c1533, 0x20112f, 0x0a2019, 0x0b0b0f];
-        const ACCENTS: [u32; 6] = [0x6ea8ff, 0x5b9dff, 0xa98bff, 0xff7eb6, 0xffa04d, 0x3fcfc0];
-        let t = TINTS.get(n(&look["bg"], 0)).copied().unwrap_or(0) << 8;
+        // цвет от обоев идёт за готовыми
+        let own = Tint::read(&m["tint"]).unwrap_or(tint::GRAY);
+        let (bg, acc) = (n(&look["bg"], 0), n(&look["acc"], 0));
+        let t = if bg == 6 { own.deep & !255 } else { TINTS.get(bg).copied().unwrap_or(0) << 8 };
         self.tint = match n(&look["bg"], 0) {
             0 => [0x17171bf2, 0x060608f2],
             5 => [t | 0xc4, t | 0xb0],
             _ => [crate::paint::mix(t | 0xff, 0xffffffff, 0.1), t | 0xff],
         };
-        self.blue = ACCENTS.get(n(&look["acc"], 0)).copied().unwrap_or(ACCENTS[0]) << 8 | 0xff;
+        self.blue = if acc == 6 { own.acc } else { tint::ACCENTS.get(acc).copied().unwrap_or(tint::ACCENTS[0]) };
+        self.fill = match acc {
+            6 => own.mid,
+            1..6 => Tint::of(self.blue).mid,
+            _ => 0x3b82f6ff,
+        };
         self.hide = dock["hide"] != false;
         self.z = SIZES.get(n(&dock["size"], 1)).copied().unwrap_or(0.8);
         self.grow = GROWS.get(n(&dock["grow"], 2)).copied().unwrap_or(GROWS[2]);

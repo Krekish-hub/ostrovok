@@ -350,6 +350,7 @@ pub fn serve() -> bool {
 }
 
 fn run() -> Result<()> {
+    crate::tint::adopt();
     unsafe {
         // два запуска подряд: второй ждёт, пока появится окно первого, и просит его выйти вперёд
         let one = CreateMutexW(None, true, w!("Local\\OstrovokManager"))?;

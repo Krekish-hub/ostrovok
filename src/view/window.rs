@@ -533,6 +533,7 @@ pub fn ask(kind: usize, text: &str) -> bool {
 
 /// Открывает окно и живёт, пока оно открыто.
 pub fn run(path: &str, begin: impl FnOnce(isize)) -> Result<()> {
+    crate::tint::adopt();
     unsafe {
         // два запуска подряд: второй ждёт, пока появится окно первого, и отдаёт папку ему
         let one = CreateMutexW(None, true, w!("Local\\OstrovokFiles"))?;
