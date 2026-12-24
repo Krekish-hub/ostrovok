@@ -184,6 +184,7 @@ impl Isle {
                 Device => self.device_view(p, own(320.0, 64.0)),
                 Update => self.update_view(p, own(392.0, 72.0)),
                 Done => self.done_view(p, own(350.0, 72.0)),
+                Game => self.after_view(p, own(self.after_wide(), 82.0)),
             });
             p.pop();
         }

@@ -71,6 +71,12 @@ fn percent(part: u64, all: u64) -> Option<u64> {
 }
 
 impl Card {
+    /// Одна температура: в игре остальное не трогаем.
+    fn warm(&self) -> Value {
+        let mut n = 0;
+        json!({"temp": (unsafe { (self.temp)(self.dev, 0, &mut n) } == 0).then_some(n)})
+    }
+
     fn read(&self) -> Value {
         unsafe {
             let mut n = 0;
@@ -88,8 +94,8 @@ impl Card {
 /// Помощник: на каждую строку отвечает показаниями. Программа закрылась, строк больше нет, и он выходит сам.
 pub fn serve() {
     let Some(card) = card() else { return };
-    for _ in std::io::stdin().lines().map_while(Result::ok) {
-        if writeln!(std::io::stdout(), "{}", card.read()).is_err() {
+    for line in std::io::stdin().lines().map_while(Result::ok) {
+        if writeln!(std::io::stdout(), "{}", if line == "t" { card.warm() } else { card.read() }).is_err() {
             return;
         }
     }
@@ -116,8 +122,16 @@ impl Gpu {
         gpu.read().is_some().then_some(gpu)
     }
 
+    pub fn temp(&mut self) -> Option<u32> {
+        self.ask("t")?["temp"].as_u64().map(|t| t as u32)
+    }
+
     fn read(&mut self) -> Option<Value> {
-        writeln!(self.to).ok()?;
+        self.ask("")
+    }
+
+    fn ask(&mut self, what: &str) -> Option<Value> {
+        writeln!(self.to, "{what}").ok()?;
         let mut line = String::new();
         self.from.read_line(&mut line).ok()?;
         serde_json::from_str(&line).ok()
