@@ -28,7 +28,7 @@ pub use cover::{square, Cover};
 use ui::{Carry, Key, Kind, Part, Ui};
 #[cfg(debug_assertions)]
 pub use window::serve;
-pub use window::{art, pics, tell, Host};
+pub use window::{art, pics, share, tell, Host};
 
 /// Отступ от верха экрана.
 pub const TOP: f32 = 8.0;

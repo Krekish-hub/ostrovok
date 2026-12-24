@@ -456,7 +456,7 @@ fn main() {
                     }
                     // пока тянут, окно островка само пропускает мышь насквозь
                     "drag" => {
-                        let ok = shelf::drag(&shelf::paths(&v));
+                        let ok = isle::share(|| shelf::drag(&shelf::paths(&v)));
                         to_ui(json!({"t": "dragged", "ok": ok}));
                     }
                     _ => {

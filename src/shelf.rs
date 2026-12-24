@@ -10,6 +10,8 @@ use windows::Win32::Foundation::{COLORREF, E_FAIL, HWND, LPARAM, LRESULT, POINTL
 use windows::Win32::System::Com::{CoInitializeEx, CoTaskMemFree, IDataObject, COINIT_APARTMENTTHREADED, DVASPECT_CONTENT, FORMATETC, TYMED_HGLOBAL};
 use windows::Win32::System::Ole::*;
 use windows::Win32::System::SystemServices::MODIFIERKEYS_FLAGS;
+use windows::Win32::System::Threading::GetCurrentThreadId;
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -258,13 +260,41 @@ pub fn probe(paths: &[String]) -> Result<u32> {
 /// Перетаскивание с полки наружу. Возвращается, когда кнопку отпустили; `true`, если файлы приняли.
 /// Перенос не предлагаем, только копию или ярлык: исходный файл остаётся на месте.
 pub fn drag(paths: &[String]) -> bool {
-    DRAGGING.store(true, Ordering::Relaxed);
+    // пока просьба шла сюда, кнопку могли уже отпустить
+    if !held() || DRAGGING.swap(true, Ordering::Relaxed) {
+        return false;
+    }
+    let me = unsafe { GetCurrentThreadId() };
+    let _ = std::thread::Builder::new().name("drag".into()).spawn(move || let_go(me));
     let done = unsafe {
         let _ = OleInitialize(None);
         data_object(paths).and_then(|data| SHDoDragDrop(None, &data, None, DROPEFFECT_COPY | DROPEFFECT_LINK))
     };
     DRAGGING.store(false, Ordering::Relaxed);
     done.is_ok_and(|effect| effect.0 != 0)
+}
+
+/// Кнопка мыши зажата (правая у тех, кто поменял кнопки местами).
+fn held() -> bool {
+    [VK_LBUTTON, VK_RBUTTON].iter().any(|k| unsafe { GetAsyncKeyState(k.0 as i32) } < 0)
+}
+
+/// Перетаскивание Windows ждёт движения мыши. Пропустит, как отпустили кнопку, и будет ждать вечно,
+/// а островок вместе с ним. Подсказываем ему движение, пока оно не кончится.
+fn let_go(owner: u32) {
+    let mut free = 0;
+    while DRAGGING.load(Ordering::Relaxed) {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        free = if held() { 0 } else { free + 1 };
+        if free > 4 {
+            let mut g = GUITHREADINFO { cbSize: size_of::<GUITHREADINFO>() as u32, ..Default::default() };
+            unsafe {
+                if GetGUIThreadInfo(owner, &mut g).is_ok() && !g.hwndCapture.is_invalid() {
+                    let _ = PostMessageW(Some(g.hwndCapture), WM_MOUSEMOVE, WPARAM(0), LPARAM(0));
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]

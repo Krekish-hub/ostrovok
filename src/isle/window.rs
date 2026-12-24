@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::mpsc::channel;
 use std::sync::Mutex;
 use std::thread::JoinHandle;
+use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows::core::{w, Result, PCWSTR};
 use windows::Win32::Foundation::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -86,6 +87,20 @@ pub fn art(c: Option<Cover>) {
 /// Картинки островку из любого потока, цвет в них уже умножен на прозрачность. Имена см. `ui::Pics`.
 pub fn pics(list: Vec<(String, crate::bar::Pic)>) {
     hand(In::Pics(list));
+}
+
+/// Пока работает `f`, этот поток и окно островка делят одну мышь. Без этого перетаскивание файла с полки
+/// сразу кончалось: ведёт его главный поток, а кнопку нажали в окне островка, и он считал её отпущенной.
+pub fn share<T>(f: impl FnOnce() -> T) -> T {
+    unsafe {
+        let (me, its) = (GetCurrentThreadId(), GetWindowThreadProcessId(HWND(WINDOW.load(Ordering::Acquire) as _), None));
+        let on = its != 0 && its != me && AttachThreadInput(me, its, true).as_bool();
+        let done = f();
+        if on {
+            let _ = AttachThreadInput(me, its, false);
+        }
+        done
+    }
 }
 
 /// Островок. Пока он жив, окно открыто; `drop` закрывает его и ждёт, пока поток закончит.

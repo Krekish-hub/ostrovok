@@ -54,6 +54,18 @@ fn snapshot(s: &Session) -> Result<Value> {
     }))
 }
 
+/// Кого показывать, когда плееров несколько. Обычно решает Windows, но её выбор бывает на паузе
+/// (видео в браузере), пока рядом играет музыка: тогда берём того, кто играет.
+fn pick(m: &Manager) -> Option<Session> {
+    let state = |s: &Session| s.GetPlaybackInfo().and_then(|i| i.PlaybackStatus()).ok();
+    let main = m.GetCurrentSession().ok()?;
+    // при смене трека состояние на миг другое: это ещё не пауза
+    if !matches!(state(&main), Some(Status::Paused | Status::Stopped)) {
+        return Some(main);
+    }
+    m.GetSessions().ok().into_iter().flatten().find(|s| state(s) == Some(Status::Playing)).or(Some(main))
+}
+
 /// Файл картинки, как его отдал плеер.
 fn art(s: &Session) -> Result<Vec<u8>> {
     sys::load(&s.TryGetMediaPropertiesAsync()?.join()?.Thumbnail()?.OpenReadAsync()?.join()?)
@@ -85,7 +97,7 @@ pub fn watch(p: EventLoopProxy<Msg>, commands: Receiver<Cmd>) {
         if manager.is_none() {
             manager = Manager::RequestAsync().and_then(|r| r.join()).ok();
         }
-        let session = manager.as_ref().and_then(|m| m.GetCurrentSession().ok());
+        let session = manager.as_ref().and_then(pick);
         match session.as_ref().and_then(|s| snapshot(s).ok()) {
             Some(now) => {
                 missing = 0;
