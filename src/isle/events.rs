@@ -551,7 +551,7 @@ impl Isle {
         let (x, y) = a.mid();
         let gap = sat_gap(out);
         // к высокой плашке капля просто прячется за край
-        if self.tall.x < 46.0 {
+        if self.tall.x < 46.0 && self.veil.x(self.now) > 0.99 {
             let half = (self.tall.x / 2.0).min(20.0);
             if let Some([body, over, under]) = neck((right - half, TOP + half), half, (x, y), 17.0 * k, gap) {
                 if let Some(g) = p.path(&body) {

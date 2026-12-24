@@ -107,9 +107,16 @@ impl Isle {
         let (w, h) = (self.w.x.max(8.0), self.tall.x.max(8.0));
         self.beside(p, mid + w / 2.0);
         let k = self.press.x(now);
-        p.push((mid, TOP), (k, k), (0.0, 0.0));
+        let veil = self.veil.x(now);
+        // спрятанный уходит за край экрана, а питомец без капсулы остаётся на месте
+        let up = if self.resting() == rest::Rest::None { -18.0 * (1.0 - veil) } else { 0.0 };
+        p.push((mid, TOP), (k, k), (0.0, up));
         let (a, round) = (r(mid - w / 2.0, TOP, w, h), self.round.x.min(h / 2.0) * self.look.round);
-        shell(p, a, round, self.look.bg);
+        if veil > 0.004 {
+            p.alpha = veil;
+            shell(p, a, round, self.look.bg);
+            p.alpha = 1.0;
+        }
         let lit = self.lit.x(now);
         if lit > 0.0 && self.look.light & 255 > 0 && !p.plain {
             p.alpha = lit;
@@ -128,7 +135,9 @@ impl Isle {
         } else {
             self.inner(p, a);
         }
-        p.border(a, round, 1.0, 0xffffff17);
+        if veil > 0.004 {
+            p.border(a, round, 1.0, ui::fade(0xffffff17, veil));
+        }
         p.pop();
         self.beside_over(p, mid + w / 2.0);
         // обложка летит и снаружи капсулы: она быстрее, чем растёт островок, а из кружка начинает сбоку
@@ -333,6 +342,11 @@ impl Isle {
     }
 
     fn idling(&mut self, p: &mut Paint, a: R) {
+        match self.resting() {
+            rest::Rest::Full => {}
+            rest::Rest::Drop => return self.rest_drop(p, a),
+            _ => return,
+        }
         let (now, y) = (self.now, TOP + 17.0);
         let music = self.alive && self.timer.is_none();
         let mut x = a.x + 13.0;

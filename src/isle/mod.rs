@@ -23,6 +23,7 @@ mod loud;
 mod options;
 mod pet;
 mod pops;
+mod rest;
 mod shelf;
 mod sky;
 mod tune;
@@ -442,6 +443,8 @@ pub struct Isle {
     down: Option<Press>,
     /// Свет под курсором и где он: от середины островка и от его верха.
     lit: Tw,
+    /// Видна ли сама капсула, см. `rest.rs`.
+    veil: Tw,
     mouse: (f32, f32),
 
     clock: Roll,
@@ -494,7 +497,7 @@ impl Isle {
             h, spot, act, still, born: Instant::now(), now: 0.0, last: 0.0, p: None, live: true, easy: 1, calm: 1, shown: false, solid: false, due: Vec::new(),
             look: Look::read(&Value::Null, tint::GRAY), tint: tint::GRAY, dye: (Look::read(&Value::Null, tint::GRAY), Look::read(&Value::Null, tint::GRAY), Tw::at(1.0)), w: Spring::at(140.0), tall: Spring::at(34.0), round: Spring::at(17.0), sat: Spring::at(0.0), force: (260.0, 23.0),
             scene: Idle, tab: Tab::Home, from: Tab::Settings, open: false, pop: None, near: false, over: false, views: SCENES.map(|s| View::new(s == Idle)), pages: TABS.map(|t| Page::new(t == Tab::Home)),
-            ui: Ui::default(), pics: Default::default(), grab: None, glow: (0, Tw::at(0.0)), sensing: false, keep: keep.clone(), lite: false, slow: (0, 0, 0.0), hover: false, press: Tw::at(1.0), down: None, lit: Tw::at(0.0), mouse: (0.0, 0.0),
+            ui: Ui::default(), pics: Default::default(), grab: None, glow: (0, Tw::at(0.0)), sensing: false, keep: keep.clone(), lite: false, slow: (0, 0, 0.0), hover: false, press: Tw::at(1.0), down: None, lit: Tw::at(0.0), veil: Tw::at(1.0), mouse: (0.0, 0.0),
             clock: Roll::default(), left: Roll::default(), date: String::new(), vals: Vec::new(), rings: None, sys: Value::Null, ring: (Tw::at(0.0), GOOD), timer: None, hand: Tw::at(100.0),
             media: false, playing: false, alive: false, cover: None, bars: [0.2; 4], peak: 1.0, hearing: false,
             pops: Default::default(), tune: Default::default(), house: Default::default(), loud: Default::default(), launch: Default::default(), shelf: Default::default(), opts: Default::default(), yard: Default::default(), events: Default::default(), sky: Default::default(),
@@ -513,6 +516,7 @@ impl Isle {
         me.go();
         // сразу на месте, без выезда из случайного размера
         (me.w, me.tall, me.round, me.sat) = (Spring::at(me.w.to), Spring::at(me.tall.to), Spring::at(me.round.to), Spring::at(me.sat.to));
+        me.veil = Tw::at(me.veil.b);
         me
     }
 
@@ -611,6 +615,7 @@ impl Isle {
         };
         let pet = self.pet_on as u8 as f32;
         let (w, h, round) = match self.scene {
+            Idle if self.rest_size().is_some() => self.rest_size().unwrap_or_default(),
             Idle if timing => (176.0 + 18.0 * pet, 34.0, 17.0),
             Idle if music => (152.0 + 18.0 * pet, 34.0, 17.0),
             Idle => (124.0 + 16.0 * pet, 34.0, 17.0),
@@ -636,7 +641,8 @@ impl Isle {
         for (n, v) in self.pages.iter_mut().enumerate() {
             v.show(now, n == at, if n < at { -14.0 } else { 14.0 }, still);
         }
-        let out = if self.events_sat() { 100.0 } else { 0.0 };
+        self.rest_veil();
+        let out = if self.events_sat() && !self.rest_hidden() { 100.0 } else { 0.0 };
         let open = (was == Open) != (self.scene == Open);
         if open || (self.w.to, self.tall.to, self.sat.to) != (w, h, out) {
             if (self.w.to, self.tall.to) != (w, h) {
@@ -665,7 +671,7 @@ impl Isle {
             self.glow.0 = c;
         }
         self.glow.1.go(now, glow.is_some() as u8 as f32, if still { 0.0 } else { 0.6 }, 0.0, EASE);
-        let hearing = self.playing && (self.scene == Track || self.scene == Idle && music || self.scene == Open && self.tab == Tab::Music);
+        let hearing = self.playing && (self.scene == Track || self.scene == Idle && music && matches!(self.resting(), rest::Rest::Full | rest::Rest::Pet) || self.scene == Open && self.tab == Tab::Music);
         if hearing != self.hearing {
             self.hearing = hearing;
             (self.act)(json!({"t": "meter", "on": hearing}));
@@ -709,7 +715,7 @@ impl Isle {
                 n => n as f32 * 46.0 + 6.0,
             },
             Tab::Settings => 215.0,
-            Tab::Look => 192.0,
+            Tab::Look => 230.0,
             Tab::Pet => 195.0,
             Tab::Wall => 214.0,
             Tab::Dock => 185.0,
@@ -902,7 +908,8 @@ impl Isle {
 
     /// Где островок ловит мышь.
     fn tell_size(&self) {
-        (self.act)(json!({"t": "rect", "w": self.w.to, "h": self.tall.to, "right": self.events_side(), "open": self.scene == Open}));
+        let (w, h) = self.rest_edge();
+        (self.act)(json!({"t": "rect", "w": w, "h": h, "right": self.events_side(), "open": self.scene == Open}));
     }
 
     /// Сажает питомца на его место. Место считаем от конечной ширины: сам островок ещё только растёт.
@@ -910,6 +917,7 @@ impl Isle {
         let clock = |me: &mut Isle, size| me.p.as_mut().map_or(36.0, |p| draw::wide(p, "00:00", size));
         let at = match self.scene {
             _ if !self.pet_on => None,
+            Idle if self.rest_size().is_some() => self.rest_nest(),
             Idle => {
                 let art = if self.music_on() { 24.0 } else { 0.0 };
                 Some((13.0 + art + clock(self, draw::CLOCK) + 6.0 + 12.0 - self.w.to / 2.0, 17.0, 24.0))
@@ -1605,7 +1613,7 @@ impl Isle {
         busy |= self.views.iter().any(|v| v.busy(now)) || self.ui.busy();
         let pet = self.pet.busy(now);
         busy |= pet && !self.pet.slight(now);
-        busy |= self.press.busy(now) || self.lit.busy(now) || self.glow.1.busy(now);
+        busy |= self.press.busy(now) || self.lit.busy(now) || self.veil.busy(now) || self.glow.1.busy(now);
         if self.scene == Open || self.views[Open as usize].busy(now) {
             busy |= self.pages.iter().any(|v| v.busy(now));
         }

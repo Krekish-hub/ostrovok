@@ -185,6 +185,7 @@ impl Isle {
                 self.shut();
             }
             "bg" | "acc" | "size" | "round" | "light" | "move" => self.reskin(k.1, n),
+            "rest" => self.rest_pick(n),
             "wall" => {
                 let id = WALLS[n.min(WALLS.len() - 1)].0;
                 if self.whole("wall")["id"] != id {
@@ -394,7 +395,7 @@ impl Isle {
 
     pub(super) fn look_page(&mut self, p: &mut Paint, a: R) {
         let look = self.whole("look");
-        let row = |n: f32| r(a.x, a.y + 30.0 * n, a.w, 30.0);
+        let row = |n: f32| r(a.x, a.y + 28.5 * n, a.w, 28.5);
         // последняя точка: цвет от обоев
         let own = self.paints();
         let (mut bg, mut acc) = (BG.to_vec(), ACC.to_vec());
@@ -406,6 +407,7 @@ impl Isle {
         self.choice(p, row(3.0), "round", "Углы", &["Круглые", "Мягкие"], Isle::chosen(&look, "round", 2, 0));
         self.choice(p, row(4.0), "light", "Свет под мышкой", &["Нет", "Слабый", "Яркий"], Isle::chosen(&look, "light", 3, 1));
         self.choice(p, row(5.0), "move", "Движение", &["Ровное", "Живое", "Упругое"], Isle::chosen(&look, "move", 3, 1));
+        self.rest_row(p, row(6.0));
     }
 
     pub(super) fn wall_page(&mut self, p: &mut Paint, a: R) {
