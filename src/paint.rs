@@ -191,12 +191,17 @@ pub struct Paint {
     casts: HashMap<[u32; 4], ID2D1Bitmap1>,
     /// Почти неподвижные рисунки, см. `still`.
     stills: [Option<(u64, ID2D1Bitmap1)>; 2],
+    /// Рисунки, готовые навсегда, и в каком кадре их видели, см. `sketch`.
+    sketches: HashMap<(&'static str, usize), (ID2D1Bitmap1, u32)>,
     /// Прозрачные листы размером с окно, см. `pane`.
     pane: Option<ID2D1Bitmap1>,
     /// Листы под размытие, см. `mist`.
     mists: [Option<ID2D1Bitmap1>; 6],
     /// Слабый компьютер: без размытия и мягких теней.
     pub plain: bool,
+    /// Текст как на прежней странице островка: в готовом «Segoe UI Variable Text» нет начертания 500, и она брала 600,
+    /// а мелкость букв там одна на все размеры.
+    pub firm: bool,
     haze: Option<ID2D1Effect>,
     /// Кисти для `light` по цветам.
     lamps: HashMap<C, ID2D1RadialGradientBrush>,
@@ -285,7 +290,7 @@ impl Paint {
             let mut me = Paint {
                 scale, alpha: 1.0, frame: 0, pace: 1, free: Default::default(), size, d2, dc, swap, ready, _hold: (screen, target, visual), brush, round, write, fluent,
                 family: if fluent { "Segoe UI Variable Text" } else { "Segoe UI" }.into(),
-                formats: HashMap::new(), words: HashMap::new(), shapes: HashMap::new(), folders: HashMap::new(), casts: HashMap::new(), stills: Default::default(), pane: None, mists: Default::default(), haze: None, plain: false, lamps: HashMap::new(), moved: Vec::new(), aside: None,
+                formats: HashMap::new(), words: HashMap::new(), shapes: HashMap::new(), folders: HashMap::new(), casts: HashMap::new(), stills: Default::default(), sketches: HashMap::new(), pane: None, mists: Default::default(), haze: None, plain: false, firm: false, lamps: HashMap::new(), moved: Vec::new(), aside: None,
             };
             me.attach()?;
             Ok(me)
@@ -311,6 +316,7 @@ impl Paint {
         }
         if scale != self.scale {
             self.folders.clear();
+            self.sketches.clear();
         }
         (self.size, self.scale) = (size, scale);
         unsafe {
@@ -349,6 +355,7 @@ impl Paint {
             // кадры могут идти раз в секунду: тогда двухсот ждать долго
             let (now, keep) = (self.frame, if self.words.len() > 3000 { 2 } else { 200 });
             self.words.retain(|_, w| now.wrapping_sub(w.used) < keep);
+            self.sketches.retain(|_, s| now.wrapping_sub(s.1) < 200);
         }
         Ok(())
     }
@@ -539,6 +546,51 @@ impl Paint {
         if let Some((_, b)) = &self.stills[slot] {
             let to = r(a.x, a.y, px.width as f32 / s, px.height as f32 / s);
             unsafe { self.dc.DrawBitmap(b, Some(&to.d2d()), self.alpha, D2D1_INTERPOLATION_MODE_LINEAR, None, None) };
+        }
+    }
+
+    /// Рисунок размером `w` на `h`, который не меняется: рисуется один раз на своей картинке, вдвое плотнее экрана,
+    /// и дальше берётся готовым. Кладут его `crop`: чуть увеличенный, он остаётся резким. Звать вне `clip`.
+    pub fn sketch(&mut self, key: (&'static str, usize), (w, h): (f32, f32), f: impl FnOnce(&mut Paint)) -> Option<ID2D1Bitmap1> {
+        let now = self.frame;
+        if let Some(s) = self.sketches.get_mut(&key) {
+            s.1 = now;
+            return Some(s.0.clone());
+        }
+        let px = |v: f32| (v * self.scale * 2.0).ceil().max(1.0) as u32;
+        let b = self.sheet(None, D2D_SIZE_U { width: px(w), height: px(h) })?;
+        unsafe {
+            let was = self.dc.GetTarget().ok()?;
+            let alpha = std::mem::replace(&mut self.alpha, 1.0);
+            let m = Matrix3x2 { M11: 2.0, M12: 0.0, M21: 0.0, M22: 2.0, M31: 0.0, M32: 0.0 };
+            self.moved.push(m);
+            self.dc.SetTarget(&b);
+            self.dc.SetTransform(&m);
+            self.dc.Clear(Some(&color(0, 1.0)));
+            f(self);
+            self.dc.SetTarget(&was);
+            self.pop();
+            self.alpha = alpha;
+        }
+        self.sketches.insert(key, (b.clone(), now));
+        Some(b)
+    }
+
+    /// Рисунок уже готов: `sketch` отдаст его сразу.
+    pub fn sketched(&self, key: (&'static str, usize)) -> bool {
+        self.sketches.contains_key(&key)
+    }
+
+    /// Рисунок из `sketch` на своём месте `a`, увеличенный в `k` раз от середины. Что вышло за круглые углы, обрезано.
+    pub fn crop(&self, b: &ID2D1Bitmap1, a: R, round: f32, k: f32) {
+        unsafe {
+            let how = D2D1_BITMAP_BRUSH_PROPERTIES1 { extendModeX: D2D1_EXTEND_MODE_CLAMP, extendModeY: D2D1_EXTEND_MODE_CLAMP, interpolationMode: D2D1_INTERPOLATION_MODE_LINEAR };
+            let Ok(brush) = self.dc.CreateBitmapBrush(b, Some(&how), None) else { return };
+            let brush: ID2D1BitmapBrush1 = brush;
+            let (x, y) = a.mid();
+            brush.SetOpacity(self.alpha);
+            brush.SetTransform(&Matrix3x2 { M11: k / 2.0, M12: 0.0, M21: 0.0, M22: k / 2.0, M31: x - a.w * k / 2.0, M32: y - a.h * k / 2.0 });
+            self.dc.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: a.d2d(), radiusX: round, radiusY: round }, &brush);
         }
     }
 
@@ -975,10 +1027,12 @@ impl Paint {
             return Ok(f.clone());
         }
         let size = s.size as f32 / 10.0;
+        let weight = if self.firm && s.weight == 500 { 600 } else { s.weight };
+        let fine = if s.show { 36.0 } else if self.firm { 10.5 } else { (size * 0.75).clamp(8.0, 36.0) };
         let f = unsafe {
             let axis = |tag: &[u8; 4], value| DWRITE_FONT_AXIS_VALUE { axisTag: DWRITE_FONT_AXIS_TAG(u32::from_le_bytes(*tag)), value };
             let new = match self.write.cast::<IDWriteFactory6>() {
-                Ok(six) if self.fluent && !s.mono => six.CreateTextFormat(w!("Segoe UI Variable"), None, &[axis(b"wght", s.weight as f32), axis(b"opsz", if s.show { 36.0 } else { (size * 0.75).clamp(8.0, 36.0) })], size, w!("ru")).and_then(|f| f.cast::<IDWriteTextFormat>()),
+                Ok(six) if self.fluent && !s.mono => six.CreateTextFormat(w!("Segoe UI Variable"), None, &[axis(b"wght", weight as f32), axis(b"opsz", fine)], size, w!("ru")).and_then(|f| f.cast::<IDWriteTextFormat>()),
                 _ => Err(E_NOTIMPL.into()),
             };
             let f = match new {

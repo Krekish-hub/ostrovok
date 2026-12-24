@@ -214,6 +214,16 @@ pub fn gauge_name(id: &str) -> (&'static str, &'static str) {
     }
 }
 
+/// Надпись посередине строки `a`, как ставит её браузер: он округляет высоту строки иначе, и буквы стоят чуть выше.
+pub fn say(p: &mut Paint, t: &str, s: S, a: R, c: C) {
+    let up = match s.size {
+        120 => 0.85,
+        130 => 0.4,
+        _ => 0.25,
+    };
+    p.text(t, s, r(a.x, a.y - up, a.w, a.h), c);
+}
+
 impl Isle {
     /// Кнопка-таблетка на всё место `a`.
     pub(super) fn pill(&mut self, p: &mut Paint, key: Key, a: R, t: &str, how: Skin) {
@@ -221,7 +231,7 @@ impl Isle {
         let (hot, k) = (self.ui.warm(key), self.ui.sink(key, 0.94));
         p.push(a.mid(), (k, k), (0.0, 0.0));
         p.fill(a, a.h / 2.0, mix(how.bg, how.hot, hot));
-        p.text(t, S { align: Align::Mid, ..how.s }, R { y: a.y - draw::lift(how.s), ..a }, how.ink);
+        say(p, t, S { align: Align::Mid, ..how.s }, a, how.ink);
         p.pop();
     }
 
@@ -250,7 +260,7 @@ impl Isle {
 
     /// Строка настроек: подпись слева, высотой `h`.
     pub(super) fn label(&mut self, p: &mut Paint, a: R, t: &str) {
-        p.text(t, TEXT, a, INK);
+        say(p, t, TEXT, a, INK);
     }
 
     /// Выбор одного из нескольких, прижатый вправо. Кнопки: `Key(part, name, номер)`.
@@ -264,7 +274,7 @@ impl Isle {
             let (own, b) = (Key(key.0, key.1, n), r(a.x + 2.0 + ONE * n as f32, a.y + 2.0, ONE, 22.0));
             self.ui.hit(b, own, Kind::Push);
             let c = self.ui.tw(own, 1, (n == at) as u8 as f32, 0.2, EASE);
-            p.text(t, TEXT.size(120).mid(), b, mix(DIM, INK, c));
+            say(p, t, TEXT.size(120).mid(), b, mix(DIM, INK, c));
         }
     }
 
@@ -279,8 +289,9 @@ impl Isle {
             let ring = self.ui.tw(own, 2, (n == at) as u8 as f32, 0.25, EASE);
             p.push(a.mid(), (k, k), (0.0, 0.0));
             if ring > 0.0 {
-                p.fill(a.grow(4.5 * ring), 10.0 + 4.5 * ring, fade(0xffffffd0, ring));
-                p.fill(a.grow(2.5 * ring), 10.0 + 2.5 * ring, self.look.bg | 255);
+                // кольца, а не круги: у полупрозрачного островка под самой точкой белого быть не должно
+                p.border(a.grow(4.5 * ring), 10.0 + 4.5 * ring, 4.5 * ring, fade(0xffffffd0, ring));
+                p.border(a.grow(2.5 * ring), 10.0 + 2.5 * ring, 2.5 * ring, self.look.bg);
             }
             p.fill(a, 10.0, *c);
             p.border(a, 10.0, 1.0, 0xffffff40);

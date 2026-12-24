@@ -210,7 +210,7 @@ fn letters(low: &str, ru: bool) -> Vec<(u8, u32)> {
 }
 
 impl Isle {
-    /// Сообщения `hotkey`, `apps`, `wins`, `nodock`, `stacks`, `pins`.
+    /// Сообщения `hotkey`, `apps`, `wins`, `nodock`, `pins`.
     pub(super) fn launch_heard(&mut self, v: &Value) {
         let list = || v["list"].as_array().into_iter().flatten();
         let text = |v: &Value| v.as_str().unwrap_or("").to_string();
@@ -241,15 +241,7 @@ impl Isle {
             }
             "wins" => self.launch.wins = list().take(7).map(|w| Win { h: w["h"].as_i64().unwrap_or(0), title: text(&w["title"]), pic: text(&w["pic"]) }).collect(),
             // своя панель не открылась: программа уже вернула панель Windows
-            "nodock" => {
-                self.store("bar", json!("win"));
-                self.ask(json!({"t": "taskbar", "mode": "win"}));
-            }
-            "stacks" => {
-                let mut dock = self.whole("dock");
-                dock["stacks"] = v["list"].clone();
-                self.store("dock", dock);
-            }
+            "nodock" => self.set_bar("win"),
             // закрепили в нижней панели
             "pins" => {
                 self.store("pins", v["list"].clone());

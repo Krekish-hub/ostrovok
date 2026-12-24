@@ -58,6 +58,13 @@ pub struct Pet {
     pub sway: (f32, f32),
     puffs: Vec<Puff>,
     trick: &'static str,
+    /// Его держат мышью: висит и качается, глаза шире.
+    held: bool,
+    tilt: Tw,
+    /// Когда угощение попадёт в рот: к этому времени рот открывается, потом жуёт.
+    bite: f64,
+    /// Когда надели наряд: он падает сверху.
+    worn: f64,
 }
 
 /// Сердечко, капля или искра: вылетает и гаснет.
@@ -102,6 +109,56 @@ fn tone(v: &Value) -> Option<C> {
     Some(if t.len() == 6 { n << 8 | 255 } else { n })
 }
 
+/// Сколько сердечек дружбы дают `n` добрых дел.
+pub fn level(n: u64) -> usize {
+    [0, 12, 40, 100, 220].iter().filter(|l| n >= **l).count()
+}
+
+/// Как зовут и чем угощать.
+pub fn who(id: &str) -> (&'static str, &'static str) {
+    let pet = &all()["pets"][id];
+    (pet["name"].as_str().unwrap_or(""), pet["food"].as_str().unwrap_or(""))
+}
+
+/// Рисунок для кнопки, без движения: питомец в клетке 32 на 32 или один наряд, как он сидит на облачке.
+pub fn portrait(p: &mut Paint, id: &str, wear: &str) {
+    let pet = &all()["pets"][id];
+    let list = if wear == "none" { &pet["parts"] } else { &all()["wear"][wear]["on"][id] };
+    let tint = tints(pet);
+    for one in list.as_array().into_iter().flatten().map(part).filter(|o| !matches!(o.kind, Kind::Smile | Kind::Shut | Kind::Mouth)) {
+        p.bend(one.m.unwrap_or([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]));
+        let (fill, line) = one.ink(p, tint).unwrap_or_default();
+        fill.iter().chain(&line).for_each(|s| p.press(s, None));
+        p.pop();
+    }
+}
+
+fn tints(pet: &Value) -> (C, C) {
+    (tone(&pet["from"]).unwrap_or(!0), tone(&pet["to"]).unwrap_or(!0))
+}
+
+/// Насколько открыт рот через `t` секунд после того, как в него попало угощение: растянут вширь и ввысь.
+fn gape(t: f64) -> Option<(f32, f32)> {
+    let t = t as f32;
+    if (-0.38..-0.12).contains(&t) {
+        let k = (t + 0.38) / 0.26 * 1.5;
+        Some((k, k))
+    } else if (-0.12..0.0).contains(&t) {
+        Some((1.5, 1.5))
+    } else if (0.0..CHEW).contains(&t) {
+        // шесть раз закрывает и открывает
+        let k = (t / 0.3).fract() * 2.0;
+        Some((1.0, 1.0 - 0.8 * if k < 1.0 { k } else { 2.0 - k }))
+    } else {
+        None
+    }
+}
+
+/// Сколько секунд жуёт.
+const CHEW: f32 = 0.9;
+/// Как садится на место: с лёгким перелётом.
+const SEAT: Bez = [0.3, 1.35, 0.4, 1.0];
+
 fn part(v: &Value) -> Part {
     let n = |v: &Value| v.as_f64().unwrap_or(0.0) as f32;
     let list = |v: &Value| v.as_array().map(|l| l.iter().map(n).collect::<Vec<_>>());
@@ -128,12 +185,20 @@ fn part(v: &Value) -> Part {
     }
 }
 
+impl Part {
+    /// Заливка и линия, готовые к рисованию.
+    fn ink(&self, p: &Paint, tint: (C, C)) -> Option<(Option<Stamp>, Option<Stamp>)> {
+        let ink = if self.body { Some(Ink::Down(tint.0, tint.1)) } else { self.fill.map(Ink::Flat) };
+        p.path(&self.d).map(|g| (ink.and_then(|i| p.stamp(&g, None, i, BIG)), self.line.and_then(|(c, w)| p.stamp(&g, Some(w), Ink::Flat(c), BIG))))
+    }
+}
+
 impl Pet {
     pub fn new(id: &str, wear: &str) -> Pet {
         let still = Tw::at(0.0);
         let mut p = Pet {
             id: String::new(), wear: String::new(), parts: Vec::new(), tint: (0, 0), x: still, y: Tw::at(20.0), s: Tw::at(0.375), seen: still, on: false,
-            jump: None, blink: None, fidget: None, look: (still, still), joy: 0.0, nap: false, flat: (Tw::at(1.0), Tw::at(1.0)), sway: (0.0, 0.0), puffs: Vec::new(), trick: "",
+            jump: None, blink: None, fidget: None, look: (still, still), joy: 0.0, nap: false, flat: (Tw::at(1.0), Tw::at(1.0)), sway: (0.0, 0.0), puffs: Vec::new(), trick: "", held: false, tilt: still, bite: -9.0, worn: -9.0,
         };
         p.dress(id, wear);
         p
@@ -146,7 +211,7 @@ impl Pet {
         }
         let pet = &all()["pets"][id];
         self.trick = pet["trick"].as_str().unwrap_or("");
-        self.tint = (tone(&pet["from"]).unwrap_or(!0), tone(&pet["to"]).unwrap_or(!0));
+        self.tint = tints(pet);
         let on = &all()["wear"][wear]["on"][id];
         self.parts = [&pet["parts"], on].into_iter().filter_map(|l| l.as_array()).flatten().map(part).collect();
         (self.id, self.wear) = (id.into(), wear.into());
@@ -160,17 +225,55 @@ impl Pet {
     /// Садится на место `at` размером `side`. None: места нет, ныряет вниз.
     pub fn sit(&mut self, now: f64, at: Option<(f32, f32, f32)>, calm: bool) {
         let was = self.on;
-        self.on = at.is_some();
+        (self.on, self.held) = (at.is_some(), false);
         let (x, y, s) = at.map_or((self.x.b, if was { self.y.b + 16.0 } else { self.y.b }, if was { self.s.b * 0.5 } else { self.s.b }), |(x, y, side)| (x, y, side / 32.0));
-        let (long, how) = if calm { (0.01, LINE) } else if self.on { (0.6, [0.3, 1.35, 0.4, 1.0]) } else { (0.3, EASE_IN) };
+        let (long, how) = if calm { (0.01, LINE) } else if self.on { (0.6, SEAT) } else { (0.3, EASE_IN) };
         for (t, v) in [(&mut self.x, x), (&mut self.y, y), (&mut self.s, s)] {
             t.go(now, v, long, 0.0, how);
         }
+        self.tilt.go(now, 0.0, long, 0.0, how);
         self.seen.go(now, self.on as u8 as f32, if self.on { 0.2 } else { 0.18 }, 0.0, EASE);
     }
 
     pub fn place(&self) -> (f32, f32, f32) {
         (self.x.b, self.y.b, self.s.b)
+    }
+
+    /// Взяли в руки: замирает там, где был. Возвращает это место.
+    pub fn lift(&mut self, now: f64) -> (f32, f32) {
+        (self.held, self.jump) = (true, None);
+        let at = (self.x.x(now), self.y.x(now));
+        self.carry(at, 0.0, self.s.b);
+        at
+    }
+
+    /// Держат на весу: место, наклон в градусах, размер.
+    pub fn carry(&mut self, (x, y): (f32, f32), tilt: f32, s: f32) {
+        (self.x, self.y, self.s, self.tilt) = (Tw::at(x), Tw::at(y), Tw::at(s), Tw::at(tilt));
+    }
+
+    /// Угощение долетит в `at`: к этому времени рот открыт.
+    pub fn eat(&mut self, at: f64) {
+        self.bite = at;
+    }
+
+    pub fn chew(&mut self, now: f64) {
+        // каждый раз «ease-in-out» целиком, а поза посередине делит его кривую пополам
+        const HALF: [Bez; 2] = [[0.42, 0.0, 0.71, 0.5], [0.29, 0.5, 0.58, 1.0]];
+        let mut keys: Vec<_> = (0..4).flat_map(|n| [(n as f32 / 4.0, REST, HALF[0]), ((n as f32 + 0.5) / 4.0, pose(0.0, 0.0, 1.08, 0.92), HALF[1])]).collect();
+        keys.push((1.0, REST, LINE));
+        self.act(now, 0.88, LINE, keys);
+    }
+
+    /// Пришёл новый: вырастает с поворотом.
+    pub fn appear(&mut self, now: f64) {
+        let from = Pose { seen: 0.0, ..pose(0.0, -20.0, 0.2, 0.2) };
+        self.act(now, 0.52, [0.3, 0.9, 0.4, 1.0], vec![(0.0, from, LINE), (0.6, pose(0.0, 0.0, 1.15, 1.15), LINE), (1.0, REST, LINE)]);
+    }
+
+    /// Надели наряд.
+    pub fn wear_on(&mut self, now: f64) {
+        self.worn = now;
     }
 
     pub fn has(&self, x: f32, y: f32) -> bool {
@@ -226,6 +329,11 @@ impl Pet {
 
     pub fn stars(&mut self, now: f64, n: u32, luck: &mut dyn FnMut() -> f32) {
         self.puff(now, STAR, n, 34.0, 26.0, luck);
+    }
+
+    /// Поймал мяч.
+    pub fn cheer(&mut self, now: f64, luck: &mut dyn FnMut() -> f32) {
+        self.puff(now, STAR, 4, 16.0, 26.0, luck);
     }
 
     /// `high` меньше нуля: падают вниз.
@@ -294,8 +402,9 @@ impl Pet {
         self.blink = self.blink.filter(|b| now < b.0 + 0.19 * b.1 as f64);
         self.fidget = self.fidget.filter(|f| now < f.0 + 0.42 * f.1 as f64 + 0.3);
         self.puffs.retain(|p| now < p.at + p.long as f64);
-        let moves = [&self.x, &self.y, &self.s, &self.seen, &self.look.0, &self.look.1, &self.flat.0, &self.flat.1].iter().any(|t| t.busy(now));
-        moves || self.jump.is_some() || self.blink.is_some() || self.fidget.is_some() || !self.puffs.is_empty()
+        let moves = [&self.x, &self.y, &self.s, &self.seen, &self.look.0, &self.look.1, &self.flat.0, &self.flat.1, &self.tilt].iter().any(|t| t.busy(now));
+        let eats = now > self.bite - 0.4 && now < self.bite + CHEW as f64 + 0.05;
+        moves || eats || now < self.worn + 0.42 || self.jump.is_some() || self.blink.is_some() || self.fidget.is_some() || !self.puffs.is_empty()
     }
 
     /// `mid`: середина островка, `top`: его верх.
@@ -309,6 +418,7 @@ impl Pet {
         p.alpha = was * seen * jump.seen;
         let (x, y, s) = (mid + self.x.x(now), top + self.y.x(now), self.s.x(now));
         p.bend([s, 0.0, 0.0, s, x - 16.0 * s, y - 16.0 * s]);
+        p.spin((16.0, 16.0), self.tilt.x(now));
         // прыжок и дыхание считаются от ног
         const FEET: (f32, f32) = (16.0, 32.0 * 0.88);
         p.push(FEET, (1.0, 1.0), (jump.x, jump.y));
@@ -327,12 +437,17 @@ impl Pet {
         // взмахи: сколько прошло от начала в своих периодах
         let wave = |long: f64, extra: u8| self.fidget.and_then(|(at, n)| Some((now - at) / long).filter(|t| *t < (n + extra) as f64)).map(|t| t.fract() as f32);
         let look = (self.look.0.x(now), self.look.1.x(now));
+        let mouth = gape(now - self.bite);
+        let wide = if self.held { 1.18 } else { 1.0 };
+        // наряд падает на место сверху
+        let worn = bend([0.3, 1.5, 0.4, 1.0], ((now - self.worn) / 0.42) as f32);
+        let all = p.alpha;
         for part in &mut self.parts {
             let shown = match part.kind {
                 Kind::Open => !joy && !self.nap,
                 Kind::Smile => joy,
                 Kind::Shut => self.nap && !joy,
-                Kind::Mouth => false,
+                Kind::Mouth => mouth.is_some(),
                 _ => true,
             };
             if !shown {
@@ -351,28 +466,33 @@ impl Pet {
                 p.push((0.0, 0.0), (1.0, 1.0), look);
             }
             if part.kind == Kind::Open {
-                p.push(part.at, (1.0, lid), (0.0, 0.0));
+                p.push(part.at, (wide, wide * lid), (0.0, 0.0));
+            }
+            if let (Kind::Mouth, Some(k)) = (part.kind, mouth) {
+                p.push(part.at, k, (0.0, 0.0));
             }
             if let Some(t) = turn {
                 p.spin(part.at, t);
             }
             if let Some(m) = part.m {
+                // падает отвесно, как бы сам ни был повёрнут
+                p.push((0.0, 0.0), (1.0, 1.0), (0.0, -16.0 * (1.0 - worn)));
                 p.bend(m);
             }
+            p.alpha = if part.m.is_some() { all * worn.min(1.0) } else { all };
             if part.ready.is_none() {
-                let ink = if part.body { Some(Ink::Down(self.tint.0, self.tint.1)) } else { part.fill.map(Ink::Flat) };
-                part.ready = p.path(&part.d).map(|g| (ink.and_then(|i| p.stamp(&g, None, i, BIG)), part.line.and_then(|(c, w)| p.stamp(&g, Some(w), Ink::Flat(c), BIG))));
+                part.ready = part.ink(p, self.tint);
             }
             let glow = wave(0.3, 1).filter(|_| part.kind == Kind::Bulb).map(|t| crate::paint::mix(0xff7a6bff, 0xfff3a0ff, 1.0 - (t * 2.0 - 1.0).abs()));
             if let Some((fill, line)) = &part.ready {
                 fill.iter().for_each(|s| p.press(s, glow));
                 line.iter().for_each(|s| p.press(s, None));
             }
-            for _ in 0..part.m.is_some() as u8 + turn.is_some() as u8 + (part.kind == Kind::Open) as u8 + part.eyes as u8 {
+            for _ in 0..2 * part.m.is_some() as u8 + turn.is_some() as u8 + matches!(part.kind, Kind::Open | Kind::Mouth) as u8 + part.eyes as u8 {
                 p.pop();
             }
         }
-        (0..7).for_each(|_| p.pop());
+        (0..8).for_each(|_| p.pop());
         p.alpha = was;
         let was = p.alpha;
         for f in self.puffs.iter().filter(|f| now >= f.at) {
@@ -395,7 +515,7 @@ impl Pet {
 
     #[cfg(debug_assertions)]
     pub fn report(&self, now: f64) -> Value {
-        serde_json::json!({"id": self.id, "wear": self.wear, "on": self.on, "x": self.x.x(now), "y": self.y.x(now), "s": self.s.x(now), "seen": self.seen.x(now), "to": self.place(), "nap": self.nap, "joy": now < self.joy, "act": self.jump.is_some(), "blink": self.blink.is_some(), "puffs": self.puffs.len(), "look": [self.look.0.b, self.look.1.b]})
+        serde_json::json!({"id": self.id, "wear": self.wear, "on": self.on, "x": self.x.x(now), "y": self.y.x(now), "s": self.s.x(now), "seen": self.seen.x(now), "to": self.place(), "nap": self.nap, "joy": now < self.joy, "act": self.jump.is_some(), "tilt": self.tilt.x(now), "held": self.held, "mouth": gape(now - self.bite).map(|k| k.1), "worn": now < self.worn + 0.42, "blink": self.blink.is_some(), "puffs": self.puffs.len(), "look": [self.look.0.b, self.look.1.b]})
     }
 }
 
@@ -417,5 +537,26 @@ mod tests {
             }
         }
         assert_eq!(Pet::new("нет такого", "none").id, "cloud");
+    }
+
+    #[test]
+    fn eating() {
+        assert!(gape(-0.5).is_none() && gape(0.95).is_none(), "в покое рта не видно");
+        assert_eq!(gape(-0.05), Some((1.5, 1.5)));
+        let (open, shut) = (gape(0.3001).unwrap().1, gape(0.15).unwrap().1);
+        assert!(open > 0.98 && shut < 0.21, "{open} {shut}");
+        assert_eq!([0, 11, 12, 99, 100, 999].map(level), [1, 1, 2, 3, 4, 5]);
+    }
+
+    #[test]
+    fn carrying() {
+        let mut p = Pet::new("cat", "hat");
+        p.sit(0.0, Some((10.0, 20.0, 64.0)), true);
+        assert_eq!(p.lift(1.0), (10.0, 20.0));
+        p.carry((50.0, 60.0), 12.0, 2.1);
+        assert!(p.has(60.0, 70.0) && p.place().0 == 50.0);
+        p.sit(2.0, Some((10.0, 20.0, 64.0)), false);
+        assert!(!p.held && p.busy(2.1), "возвращается не рывком");
+        assert_eq!(p.tilt.x(3.0), 0.0);
     }
 }

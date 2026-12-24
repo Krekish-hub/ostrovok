@@ -340,7 +340,7 @@ impl Isle {
         self.pics.fresh();
         let card = card.or_else(|| Card::wake().ok())?;
         self.p = Some(Paint::new(self.h, self.size(), self.spot.scale, card).ok()?);
-        self.p.iter_mut().for_each(|p| p.plain = self.lite);
+        self.p.iter_mut().for_each(|p| (p.plain, p.firm) = (self.lite, true));
         self.easy = easy(self.h);
         self.settle(); // ширина часов известна только теперь
         self.live = true;
@@ -566,6 +566,7 @@ impl Isle {
         // отдельно: в одном `json!` столько полей уже не помещается
         all["tune"] = self.tune_report();
         all["house"] = self.house_report();
+        all["yard"] = self.yard_report();
         let _ = std::fs::write(to, all.to_string());
     }
 }
