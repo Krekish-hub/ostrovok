@@ -25,6 +25,7 @@ mod ui;
 mod window;
 mod yard;
 pub use cover::{square, Cover};
+pub use shelf::many;
 use ui::{Carry, Key, Kind, Part, Ui};
 #[cfg(debug_assertions)]
 pub use window::serve;

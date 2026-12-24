@@ -1,6 +1,7 @@
 //! Проводник: папки, поиск, миниатюры. Всё, что меняет файлы, делает сама Windows (IFileOperation):
 //! её вопросы о заменах, её корзина. Последнее действие можно отменить.
-use crate::{folders, shelf, start, sys};
+use crate::events::Work;
+use crate::{folders, shelf, start, sys, view};
 use serde_json::{json, Value};
 use std::collections::{HashSet, VecDeque};
 use std::os::windows::fs::MetadataExt;
@@ -156,7 +157,7 @@ fn extract(owner: isize, path: &str) -> Result<Vec<Step>> {
     let to = (1..1000).map(|n| home.join(if n == 1 { name.clone() } else { format!("{name} ({n})") })).find(|p| !p.exists()).ok_or(windows::core::Error::from(E_FAIL))?;
     std::fs::create_dir(&to).map_err(|_| windows::core::Error::from(E_ACCESSDENIED))?;
     let to = to.to_string_lossy().to_string();
-    let r = operate(owner, FOF_NOCONFIRMMKDIR, |op| unsafe {
+    let r = perform(owner, FOF_NOCONFIRMMKDIR, Some(Work::new("extract", &[from.into()])), |op| unsafe {
         let all: IEnumShellItems = item(from)?.BindToHandler(None, &BHID_EnumItems)?;
         op.CopyItems(&all, &item(&to)?)
     });
@@ -448,7 +449,7 @@ struct Steps {
 }
 
 #[implement(IFileOperationProgressSink)]
-struct Log(Arc<Mutex<Steps>>);
+struct Log(Arc<Mutex<Steps>>, Option<Arc<Work>>);
 
 impl Log_Impl {
     fn note(&self, was: Ref<IShellItem>, now: Ref<IShellItem>, r: HRESULT) -> Result<()> {
@@ -489,7 +490,7 @@ impl IFileOperationProgressSink_Impl for Log_Impl {
     fn PreDeleteItem(&self, _: u32, _: Ref<IShellItem>) -> Result<()> { Ok(()) }
     fn PreNewItem(&self, _: u32, _: Ref<IShellItem>, _: &PCWSTR) -> Result<()> { Ok(()) }
     fn PostNewItem(&self, _: u32, _: Ref<IShellItem>, _: &PCWSTR, _: &PCWSTR, _: u32, _: HRESULT, _: Ref<IShellItem>) -> Result<()> { Ok(()) }
-    fn UpdateProgress(&self, _: u32, _: u32) -> Result<()> { Ok(()) }
+    fn UpdateProgress(&self, all: u32, now: u32) -> Result<()> { self.1.iter().for_each(|w| w.step(now, all)); Ok(()) }
     fn ResetTimer(&self) -> Result<()> { Ok(()) }
     fn PauseTimer(&self) -> Result<()> { Ok(()) }
     fn ResumeTimer(&self) -> Result<()> { Ok(()) }
@@ -497,19 +498,32 @@ impl IFileOperationProgressSink_Impl for Log_Impl {
 
 /// Одно действие Windows над файлами. Вопросы и ход работы показывает она сама.
 fn operate(owner: isize, extra: FILEOPERATION_FLAGS, plan: impl FnOnce(&IFileOperation) -> Result<()>) -> Result<Vec<Step>> {
+    perform(owner, extra, None, plan)
+}
+
+/// То же, но о ходе работы узнаёт и островок.
+fn perform(owner: isize, extra: FILEOPERATION_FLAGS, work: Option<Work>, plan: impl FnOnce(&IFileOperation) -> Result<()>) -> Result<Vec<Step>> {
+    let work = work.map(Arc::new);
     let _busy = Working::begin();
     let log = Arc::new(Mutex::new(Steps::default()));
     unsafe {
         let op: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)?;
+        // в проверках окно Windows с ходом работы вышло бы на экран человека
+        let extra = if view::window::quiet() { extra | FOF_SILENT } else { extra };
         op.SetOperationFlags(FOF_ALLOWUNDO | FOF_NOCONFIRMMKDIR | FOFX_SHOWELEVATIONPROMPT | extra)?;
         if owner != 0 {
             op.SetOwnerWindow(HWND(owner as _))?;
         }
-        let sink: IFileOperationProgressSink = Log(log.clone()).into();
+        let sink: IFileOperationProgressSink = Log(log.clone(), work.clone()).into();
         op.Advise(&sink)?;
         plan(&op)?;
         let done = op.PerformOperations();
         let log = std::mem::take(&mut log.lock().unwrap().done);
+        if let Some(w) = work {
+            let whole = done.is_ok() && !op.GetAnyOperationsAborted().is_ok_and(|a| a.as_bool());
+            // самый короткий путь: сама папка, а не то, что внутри неё
+            w.end(log.iter().map(|s| s.now.as_str()).min_by_key(|p| p.len()).filter(|_| whole));
+        }
         // человек мог прервать на середине: сделанное всё равно запоминаем
         if log.is_empty() {
             done?;
@@ -547,7 +561,8 @@ fn carry(owner: isize, paths: &[String], to: &str, keep: bool) -> Result<Vec<Ste
         return Ok(Vec::new()); // уже там
     }
     let (dir, all) = (item(to)?, there(paths)?);
-    operate(owner, if same { FOF_RENAMEONCOLLISION } else { FILEOPERATION_FLAGS(0) }, |op| {
+    let work = Work::new(if keep { "copy" } else { "move" }, paths);
+    perform(owner, if same { FOF_RENAMEONCOLLISION } else { FILEOPERATION_FLAGS(0) }, Some(work), |op| {
         all.iter().try_for_each(|i| unsafe { if keep { op.CopyItem(i, &dir, None, None) } else { op.MoveItem(i, &dir, None, None) } })
     })
 }

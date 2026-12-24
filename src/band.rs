@@ -58,6 +58,9 @@ fn change(h: isize, f: impl FnOnce(&mut Sign)) {
     // закрытые окна сами о себе не напомнят
     map.retain(|h, _| unsafe { IsWindow(Some(HWND(*h as _))) }.as_bool());
     drop(all);
+    if now.load != was.load {
+        crate::events::sign(h, now.load);
+    }
     bar::sign(h, now);
 }
 
