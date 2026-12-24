@@ -26,8 +26,8 @@ pub enum Cmd {
     /// Windows сообщила, что с окнами что-то случилось.
     Stir,
     Off,
-    /// Значки этих программ и стороны, в которых они нужны, в пикселях.
-    Icons(Vec<String>, Vec<u32>),
+    /// Значки этих программ, стороны, в которых они нужны, в пикселях, и сводить ли их к одной форме.
+    Icons(Vec<String>, Vec<u32>, bool),
     Show(isize),
     Min(isize),
     Close(isize),
@@ -348,13 +348,16 @@ pub fn watch(commands: Receiver<Cmd>) {
             }
             // списка ещё нет, и ответ был бы «значка нет»: такая просьба осталась от уже закрытой панели
             Ok(Cmd::Icons(..)) if !on => {}
-            Ok(Cmd::Icons(ids, sides)) => {
+            Ok(Cmd::Icons(ids, sides, even)) => {
                 let one = |id: String| {
                     let item = apps.items.get(&id).map(|a| a.1.clone()).or_else(|| match crate::piles::path(&id) {
                         Some(p) => start::by_path(&p.to_string_lossy()),
                         None => unsafe { SHCreateItemFromParsingName(&HSTRING::from(&id), None).ok() },
                     });
-                    (id, item.map(|i| start::pixels(&i, &sides)).unwrap_or_default())
+                    // папка узнаётся по своей форме, её на плитку не ставим
+                    let tile = even && !id.starts_with('*');
+                    let pics = item.map(|i| if tile { start::tiles(&i, &sides) } else { start::pixels(&i, &sides) });
+                    (id, pics.unwrap_or_default())
                 };
                 bar::pics(ids.into_iter().map(one).collect());
             }

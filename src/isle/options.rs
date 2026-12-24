@@ -195,6 +195,7 @@ impl Isle {
             "live" | "snow" => self.redock(k.1, |on| json!(on == false)),
             "tall" => self.redock("size", |_| json!(n)),
             "grow" => self.redock("grow", |_| json!(n)),
+            "shape" => self.redock("shape", |_| json!(if n == 1 { "even" } else { "own" })),
             // пока не выбирали, стоит стрелка
             "tray" => self.redock("tray", |was| if n == 1 { json!("dock") } else if was == "dock" { json!("arrow") } else { was.clone() }),
             "load" => {
@@ -456,8 +457,9 @@ impl Isle {
         self.toggle_row(p, row(0.0), Isle::own("hide"), "Прятать панель", hide);
         self.choice(p, row(1.0), "tall", "Размер", &["Малый", "Средний", "Большой"], Isle::chosen(&dock, "size", 3, 1));
         self.choice(p, row(2.0), "grow", "Увеличение", &["Нет", "Немного", "Сильное"], Isle::chosen(&dock, "grow", 3, 2));
-        self.choice(p, row(3.0), "tray", "Программы в фоне", &["Стрелка", "В доке"], beside as usize);
-        let last = row(4.0);
+        self.choice(p, row(3.0), "shape", "Форма значков", &["Своя", "Одинаковая"], (dock["shape"] == "even") as usize);
+        self.choice(p, row(4.0), "tray", "Программы в фоне", &["Стрелка", "В доке"], beside as usize);
+        let last = row(5.0);
         self.label(p, last, "Показывать");
         let (t, loads) = (self.time(), self.stacks().iter().any(|k| k == LOADS));
         // снег только с середины декабря до середины января
@@ -478,7 +480,7 @@ impl Isle {
         } else {
             "Под панель внизу экрана выделено место"
         };
-        say(p, hint, SMALL, r(a.x, a.y + 136.0, a.w, 15.6), DIM);
+        say(p, hint, SMALL, r(a.x, a.y + 162.0, a.w, 15.6), DIM);
     }
 
     /// Кнопка, которая остаётся нажатой.

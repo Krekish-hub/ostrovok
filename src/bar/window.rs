@@ -670,7 +670,8 @@ impl View {
                 let k = ICON * self.unit();
                 self.pins.clear();
                 for a in start::apps().unwrap_or_default().into_iter().filter(|a| want.contains(&a.name)) {
-                    let pics = start::pixels(&a.item, &[k.round() as u32, (k * (1.0 + GROWS[2])).round() as u32]);
+                    let sides = [k.round() as u32, (k * (1.0 + GROWS[2])).round() as u32];
+                    let pics = if self.even { start::tiles(&a.item, &sides) } else { start::pixels(&a.item, &sides) };
                     self.icons.insert(a.id.clone(), super::Icon { pics, bmp: Vec::new() });
                     self.names.insert(a.id.clone(), a.name);
                     self.pins.push(a.id);

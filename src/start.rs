@@ -49,10 +49,20 @@ fn take(name: Result<PWSTR>) -> Option<String> {
 /// Значок для окон, которые рисуем сами, сразу в нескольких размерах: цвет уже умножен на прозрачность.
 /// Берём самый крупный и ужимаем сами: так он чётче, чем уменьшенный Windows.
 pub fn pixels(item: &IShellItem, sides: &[u32]) -> Vec<Pic> {
+    icon(item).map_or(Vec::new(), |(px, side)| sides.iter().map(|to| bar::shrink(&px, side, *to)).collect())
+}
+
+/// То же на плитке одинаковой формы, см. `bar::plate`.
+pub fn tiles(item: &IShellItem, sides: &[u32]) -> Vec<Pic> {
+    icon(item).map(|(px, side)| bar::plate(&px, side)).map_or(Vec::new(), |(px, side)| sides.iter().map(|to| bar::shrink(&px, side, *to)).collect())
+}
+
+/// Самый крупный настоящий значок, какой есть у Windows, и его сторона.
+pub fn icon(item: &IShellItem) -> Option<(Vec<u8>, u32)> {
     let square = |side: u32| points(item, side, SIIGBF_ICONONLY).filter(|p| (p.1, p.2) == (side, side)).map(|p| (p.0, side));
-    let Some((mut px, side)) = square(256).filter(|p| !framed(&p.0, 256)).or_else(|| square(48)) else { return Vec::new() };
+    let (mut px, side) = square(256).filter(|p| !framed(&p.0, 256)).or_else(|| square(48))?;
     multiply(&mut px);
-    sides.iter().map(|to| bar::shrink(&px, side, *to)).collect()
+    Some((px, side))
 }
 
 /// У программы нет крупного значка: Windows кладёт маленький (до 48 точек) посередине пустой рамки.

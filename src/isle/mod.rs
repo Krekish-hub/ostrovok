@@ -705,7 +705,7 @@ impl Isle {
             Tab::Look => 192.0,
             Tab::Pet => 195.0,
             Tab::Wall => 214.0,
-            Tab::Dock => 159.0,
+            Tab::Dock => 185.0,
             Tab::Rings => 32.0 + 51.0 * self.vals.len().div_ceil(3) as f32,
             Tab::Report => self.report_tall(),
         }
