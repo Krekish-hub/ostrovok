@@ -5,7 +5,7 @@ use crate::view::window::{quiet, still};
 use crate::{dock, start, Hit as Zone};
 use std::cell::RefCell;
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU8, Ordering};
 use std::sync::mpsc::channel;
 use std::sync::Mutex;
 use std::thread::JoinHandle;
@@ -69,6 +69,33 @@ fn hand(i: In) {
 /// Сообщение доку из любого потока: `names`, `run`, `vol`, `bright`, `quick`, `nets`, `join`, `hover`, `keep`.
 pub fn tell(v: Value) {
     hand(In::Say(v));
+}
+
+/// Занят ли компьютер и играет ли музыка: это важно питомцу, который гуляет по доку.
+static MOOD: AtomicU8 = AtomicU8::new(0);
+
+/// Всё, что программа рассказывает островку. Док будим, только когда ответ на эти два вопроса сменился.
+pub fn feel(v: &Value) {
+    let was = MOOD.load(Ordering::Relaxed);
+    let now = felt(was, v);
+    if now != was {
+        MOOD.store(now, Ordering::Relaxed);
+        tell(json!({"t": "mood", "busy": now & 1 != 0, "music": now & 2 != 0}));
+    }
+}
+
+pub(super) fn felt(was: u8, v: &Value) -> u8 {
+    match v["t"].as_str() {
+        // с запасом: иначе у самой границы питомец то бежал бы, то шёл
+        Some("sys") => was & 2 | (v["cpu"].as_f64().unwrap_or(0.0) >= if was & 1 != 0 { 45.0 } else { 65.0 }) as u8,
+        Some("media") => was & 1 | ((v["playing"] == true && v["title"].is_string()) as u8) << 1,
+        _ => was,
+    }
+}
+
+pub(super) fn mood() -> (bool, bool) {
+    let m = MOOD.load(Ordering::Relaxed);
+    (m & 1 != 0, m & 2 != 0)
 }
 
 /// Готовые значки программ в тех размерах, которые просили; пусто: значка нет.
@@ -297,10 +324,11 @@ impl View {
             let Some(i) = INBOX.lock().unwrap().pop_front() else { break };
             match i {
                 In::Say(v) if v["t"] == "hover" => {
-                    let left = self.corner().0;
-                    let x = v["x"].as_f64().map(|x| (x as f32 - left as f32) / self.unit());
-                    self.hover(v["on"] == true, x);
+                    let ((left, top), k) = (self.corner(), self.unit());
+                    let part = |v: &Value, from: i32| v.as_f64().map(|v| (v as f32 - from as f32) / k);
+                    self.hover(v["on"] == true, part(&v["x"], left), part(&v["y"], top));
                 }
+                In::Say(v) if v["t"] == "mood" => self.mood(v["busy"] == true, v["music"] == true),
                 In::Say(v) => self.heard(v),
                 In::Pics(list) => {
                     for (key, pics) in list.into_iter().filter(|l| !l.1.is_empty()) {
@@ -392,6 +420,7 @@ impl View {
         self.marks.iter_mut().filter_map(|m| m.icon.as_mut()).for_each(|i| i.bmp.clear());
         self.items.iter_mut().filter_map(|i| i.live.icon.as_mut()).for_each(|i| i.bmp.clear());
         self.files.values_mut().flat_map(|f| f.0.iter_mut()).filter_map(|f| f.1.as_mut()).for_each(|i| i.bmp.clear());
+        self.walk_fresh();
         let card = card.or_else(|| Card::wake().ok())?;
         self.p = Some(Paint::new(self.h, self.size(), self.unit(), card).ok()?);
         self.live = true;
@@ -451,6 +480,9 @@ impl View {
                 self.live = true;
             }
         }
+        if self.p.as_ref().is_some_and(|p| p.scale != k) {
+            self.walk_fresh();
+        }
         if let Some(p) = self.p.as_mut() {
             self.live |= p.scale != k;
             if p.resize(size, k).is_err() {
@@ -489,8 +521,16 @@ impl View {
         if !quiet() {
             let [left, top, right, bottom] = self.area;
             *dock::AREA.lock().unwrap() = Zone { left, right, top, bottom };
+            let [left, top, right, bottom] = self.walk_area();
+            *dock::PET.lock().unwrap() = Zone { left, right, top, bottom };
             dock::SHOWN.store(self.up, Ordering::Relaxed);
         }
+    }
+
+    /// Питомец стоит выше панели, поэтому у него своё место для мыши: ровно он сам, а не вся полоса над значками.
+    pub(super) fn walk_area(&self) -> [i32; 4] {
+        let (k, (left, top)) = (self.unit(), self.corner());
+        self.walk_grip().map_or([0; 4], |a| [left + (a.x * k) as i32, top + (a.y * k) as i32, left + (a.right() * k) as i32, top + (a.bottom() * k) as i32])
     }
 
     /// Пока курсор снаружи, окно прозрачно для нажатий.
@@ -605,7 +645,9 @@ impl View {
         crate::piles::send(crate::piles::Cmd::Off);
         dock::ON.store(false, Ordering::Relaxed);
         dock::SHOWN.store(false, Ordering::Relaxed);
-        *dock::AREA.lock().unwrap() = Zone { left: 0, right: 0, top: 0, bottom: 0 };
+        for place in [&dock::AREA, &dock::PET] {
+            *place.lock().unwrap() = Zone { left: 0, right: 0, top: 0, bottom: 0 };
+        }
         if self.room.take().is_some() {
             dock::release(self.h.0 as isize);
         }
@@ -663,7 +705,9 @@ impl View {
             Arc::new((c.to_le_bytes().repeat(64 * 64), 64, 64))
         };
         match v["do"].as_str().unwrap_or("") {
-            "feed" if v["m"]["t"] == "hover" => self.hover(v["m"]["on"] == true, v["m"]["x"].as_f64().map(|x| x as f32)),
+            "walk" => self.walk_test(v),
+            "feed" if v["m"]["t"] == "mood" => self.mood(v["m"]["busy"] == true, v["m"]["music"] == true),
+            "feed" if v["m"]["t"] == "hover" => self.hover(v["m"]["on"] == true, v["m"]["x"].as_f64().map(|x| x as f32), v["m"]["y"].as_f64().map(|y| y as f32)),
             "feed" => self.heard(v["m"].clone()),
             "pics" => {
                 for id in v["ids"].as_array().into_iter().flatten().filter_map(|i| i.as_str()) {
@@ -713,7 +757,7 @@ impl View {
                 self.place(Spot { x: v["x"].as_i64().map_or(s.x, |x| x as i32), scale: v["scale"].as_f64().unwrap_or(s.scale), covered: v["covered"] == true, ..s });
             }
             "move" => self.moved(n("x"), n("y")),
-            "leave" => self.hover(false, None),
+            "leave" => self.hover(false, None, None),
             "wheel" => self.wheel(n("by")),
             "down" => self.down(n("button") as u8, n("x"), n("y")),
             "up" => self.up(n("button") as u8, n("x"), n("y")),
@@ -732,6 +776,8 @@ impl View {
                 self.paces.clear();
                 self.sent.borrow_mut().clear();
             }
+            // цвет под окном: снимки Windows отдаёт без прозрачности
+            "back" => (self.back, self.live) = (v["c"].as_u64().map(|c| c as u32), true),
             "close" => INBOX.lock().unwrap().push_back(In::Close),
             _ => {}
         }
@@ -764,7 +810,7 @@ impl View {
             "level": {"vol": self.q.level[0], "bright": self.q.level[1], "mute": self.q.mute}, "note": self.q.note, "peek": self.peek, "panes": self.panes.len(),
             "tip": self.tip.on.then(|| json!({"text": self.tip.text, "x": self.tip.x})), "hits": hits, "area": self.area,
             "cal": {"title": t.title(self.month), "days": t.grid(self.month).iter().map(|c| json!([c.day, format!("{}{}{}", if c.off { "off " } else { "" }, if c.free { "free " } else { "" }, if c.today { "today" } else { "" }).trim()])).collect::<Vec<_>>()},
-            "stacks": self.stacks, "groups": self.groups, "packed": self.packed(), "into": self.into, "festive": self.festive(), "snow": self.snow_report(), "blink": self.blink().is_some(),
+            "stacks": self.stacks, "groups": self.groups, "packed": self.packed(), "into": self.into, "festive": self.festive(), "snow": self.snow_report(), "blink": self.blink().is_some(), "walk": self.walk_report(),
             "sent": *self.sent.borrow(), "live": self.live, "paces": self.paces,
         })
     }

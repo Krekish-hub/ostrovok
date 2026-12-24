@@ -15,13 +15,14 @@ mod folder;
 mod pic;
 mod signs;
 mod snow;
+mod walk;
 pub mod when;
 mod window;
 pub use pic::{plate, shrink};
 use when::Moment;
 #[cfg(debug_assertions)]
 pub use window::serve;
-pub use window::{files, pics, sign, tell, tray, Bar};
+pub use window::{feel, files, pics, sign, tell, tray, Bar};
 
 /// Проба экрана после игры. Возвращаясь из неё, Windows до секунды не показывает новых кадров, а рабочий стол уже пуст,
 /// и панель замирала на полпути (24 и 25.12.2026: 601 и 724 мс). Поэтому сначала кадры за краем, потом выезд.
@@ -165,6 +166,10 @@ impl Item {
     /// Место в точках без увеличения.
     fn room(&self) -> f32 {
         if self.sep { 15.0 } else if self.tool == Some(Tool::Clock) { 80.0 } else { SLOT }
+    }
+    /// На сколько подпрыгнул.
+    fn leap(&self, now: Instant) -> f32 {
+        self.hop.map_or(0.0, |t| ((now - t).as_secs_f32() / HOP).fract() * std::f32::consts::PI).sin() * 26.0
     }
 }
 
@@ -325,6 +330,23 @@ struct Quick {
     sent: Option<Instant>,
 }
 
+/// Увеличенная линейка, см. `layout`: `m` место курсора на ней, `g` во сколько раз она там растянута сверх обычного.
+#[derive(Clone, Copy, Default)]
+struct Line {
+    left: f32,
+    m: f32,
+    g: f32,
+}
+
+impl Line {
+    /// Где на ней место `u` обычной линейки.
+    fn at(&self, u: f32) -> f32 {
+        let d = u - self.m;
+        let c = d.clamp(-REACH, REACH);
+        self.left + self.m + d + self.g * (c + REACH / std::f32::consts::PI * (std::f32::consts::PI * c / REACH).sin()) / 2.0
+    }
+}
+
 /// Название под курсором.
 #[derive(Default)]
 struct Tip {
@@ -332,6 +354,7 @@ struct Tip {
     on: bool,
     x: f32,
     y: f32,
+    w: f32,
     k: Glide,
 }
 
@@ -410,6 +433,9 @@ struct View {
     /// Меню открыто не у значка дока, а здесь.
     near: Option<f32>,
     snow: snow::Snow,
+    /// Питомец, который гуляет по панели.
+    walk: walk::Walk,
+    line: Line,
     /// Есть только неспешное движение: тридцати кадров в секунду хватит.
     slow: bool,
     zero: Instant,
@@ -497,6 +523,8 @@ struct View {
     sent: std::cell::RefCell<Vec<Value>>,
     #[cfg(debug_assertions)]
     paces: Vec<f32>,
+    #[cfg(debug_assertions)]
+    back: Option<C>,
 }
 
 fn text(v: &Value) -> String {
@@ -517,7 +545,7 @@ impl View {
         let mut v = View {
             h, shown: false, solid: false, room: None, panes: Vec::new(), pane_k: 1.0, rear: HWND::default(), stale: Vec::new(),
             act, p: None, w: 1500.0, tall: 520.0, z: 0.8, spot, calm, hide: true, grow: GROWS[2], tint: [0x17171bf2, 0x060608f2], blue: 0x6ea8ffff, fill: 0x3b82f6ff, card: 0x0f0f12fa, keep: Value::Null,
-            names: HashMap::new(), pins: Vec::new(), run: Vec::new(), alive: HashSet::new(), aside: Vec::new(), strip: false, bare: false, even: false, front: 0, signs: HashMap::new(), lively: true, stacks: Vec::new(), files: HashMap::new(), fan: Default::default(), groups: HashMap::new(), group: String::new(), into: None, near: None, snow: Default::default(), slow: false, zero: now, lang: String::new(), ready: false, gone: false, icons: HashMap::new(), asked: HashMap::new(),
+            names: HashMap::new(), pins: Vec::new(), run: Vec::new(), alive: HashSet::new(), aside: Vec::new(), strip: false, bare: false, even: false, front: 0, signs: HashMap::new(), lively: true, stacks: Vec::new(), files: HashMap::new(), fan: Default::default(), groups: HashMap::new(), group: String::new(), into: None, near: None, snow: Default::default(), walk: Default::default(), line: Default::default(), slow: false, zero: now, lang: String::new(), ready: false, gone: false, icons: HashMap::new(), asked: HashMap::new(),
             items: Vec::new(), order: Vec::new(), born: 0, left: 0.0, width: 0.0, left0: 0.0, width0: 0.0, tight: 1.0,
             over: false, mouse: None, at: (-1.0, -1.0), eye: None, wake: 0.0, drag: None, press: None, hot: None, warm: HashMap::new(), firm: HashMap::new(), hits: Vec::new(),
             up: false, slide: Glide::at(0.0), probe: None, held: None, area: [0; 4],
@@ -531,7 +559,10 @@ impl View {
             sent: Default::default(),
             #[cfg(debug_assertions)]
             paces: Vec::new(),
+            #[cfg(debug_assertions)]
+            back: None,
         };
+        (v.walk.busy, v.walk.music) = window::mood();
         v.kept(&keep);
         v
     }
@@ -619,6 +650,7 @@ impl View {
         if !self.keep.is_null() && self.keep["dock"] != *dock {
             self.show_off(1800);
         }
+        self.walk_kept(&m["pet"]);
         self.keep = m.clone();
         (self.live, self.refit) = (true, true);
     }
@@ -801,11 +833,9 @@ impl View {
         }
         let left0 = self.w / 2.0 - total / 2.0;
         let (m, g) = self.eye.map_or((0.0, 0.0), |e| ((e - left0).clamp(0.0, total), self.grow * self.wake));
-        let at = |u: f32| {
-            let d = u - m;
-            let c = d.clamp(-REACH, REACH);
-            left0 + m + d + g * (c + REACH / std::f32::consts::PI * (std::f32::consts::PI * c / REACH).sin()) / 2.0
-        };
+        let line = Line { left: left0, m, g };
+        let at = |u: f32| line.at(u);
+        self.line = line;
         for n in &all {
             let i = &mut self.items[*n];
             let (a, b) = (at(i.r0), at(i.r0 + i.w0));
@@ -818,7 +848,7 @@ impl View {
 
     /// Значок под курсором.
     fn under(&self) -> Option<&Item> {
-        let x = self.mouse.filter(|_| self.over)?;
+        let x = self.mouse.filter(|_| self.over && !self.walk.touch)?;
         self.items.iter().find(|i| !i.gone && (!i.sep || i.key.starts_with("|u")) && (x - i.x).abs() <= i.w / 2.0)
     }
 
@@ -834,7 +864,9 @@ impl View {
         let carried = self.drag.as_ref().filter(|d| d.moved).map(|d| d.key.clone());
         // пока значок несут, увеличения нет: места стоят ровно, и видно, куда он встанет
         let open = self.leaf.iter().enumerate().any(|(n, l)| l.on && n != Pop::Peek as usize);
-        near(&mut self.wake, (self.over && carried.is_none() && !open && self.up) as u8 as f32, 13.0);
+        // курсор на питомце: значки замирают как есть, иначе он уезжал бы из-под курсора вместе с ними
+        let goal = if self.walk.touch { self.wake } else { (self.over && carried.is_none() && !open && self.up) as u8 as f32 };
+        near(&mut self.wake, goal, 13.0);
         if self.wake == 0.0 && !self.over {
             self.mouse = None;
         }
@@ -964,6 +996,12 @@ impl View {
         let day = self.time().day as u32;
         if std::mem::replace(&mut self.day, day) != day {
             self.month = 0;
+        }
+        // гуляет один питомец: частоты быстрого экрана ему не нужно
+        let (strolls, all) = (self.stroll(now), self.live);
+        self.live |= strolls;
+        if let Some(p) = &mut self.p {
+            p.pace = if strolls && !all { self.walk.pace } else { 1 };
         }
     }
 
@@ -1121,13 +1159,15 @@ impl View {
         self.menu_key = key.into();
         if key == SELF {
             let row = |text: &str, deed| Row { text: text.into(), deed };
-            return vec![
+            let home = self.walk.touch.then(|| row("Отправить питомца домой", Deed::Ask("home")));
+            let own = [
                 row("Свернуть все окна", Deed::Ask("bare")),
                 row("Диспетчер задач", Deed::Ask("tasks")),
                 row("", Deed::Line),
                 row("Настроить док", Deed::Ask("tune")),
                 row("Вернуть панель Windows", Deed::Ask("plain")),
             ];
+            return home.into_iter().chain(own).collect();
         }
         let mut all: Vec<Row> = self.wins(key).take(5).map(|w| Row { text: w.title.clone(), deed: Deed::Show(w.h) }).collect();
         let n = self.wins(key).count();
@@ -1398,6 +1438,7 @@ impl View {
             self.mouse = Some(x);
         }
         self.live = true;
+        self.walk.touch = self.over && self.petted(x, y);
         self.aim();
         if let Some(vol) = self.q.held {
             return self.drag_level(vol, x, false);
@@ -1514,6 +1555,12 @@ impl View {
         self.at = (x, y);
         self.aim();
         self.live = true;
+        // нажали на питомца, а не на значок под ним
+        self.walk.touch = self.petted(x, y);
+        if self.walk.touch {
+            (self.press, self.walk.held) = (Some((button, None, None)), button == 0);
+            return;
+        }
         // щелчок по самому снегу сбивает большой ком
         if self.open().is_none() && (y - self.tall + 73.0).abs() < 12.0 {
             self.shake(x, 44.0, 1.0, (0.0, -90.0));
@@ -1560,6 +1607,12 @@ impl View {
             return;
         }
         let Some((b, id, key)) = self.press.take() else { return };
+        if std::mem::take(&mut self.walk.held) {
+            if b == button && self.petted(x, y) {
+                self.pat();
+            }
+            return;
+        }
         if b != button {
             return;
         }
@@ -1621,7 +1674,7 @@ impl View {
 
     /// Windows забрала мышь посреди нажатия.
     fn lost(&mut self) {
-        self.press = None;
+        (self.press, self.walk.held) = (None, false);
         if self.q.held.take().is_some() {
             self.later.calm = Some(Instant::now() + Duration::from_millis(400));
         }
@@ -1652,14 +1705,22 @@ impl View {
 
     // ---------- события от Windows ----------
 
-    fn hover(&mut self, on: bool, x: Option<f32>) {
+    fn hover(&mut self, on: bool, x: Option<f32>, y: Option<f32>) {
         self.over = on;
         self.later.leave = None;
         if let Some(x) = x {
             self.mouse = Some(x);
+            // под неподвижный курсор мог подойти сам питомец: значкам расти не нужно
+            if let Some(y) = y.filter(|y| on && self.petted(x, *y)) {
+                (self.at, self.walk.touch) = ((x, y), true);
+            }
+        }
+        if on {
+            self.walk_stir();
         }
         if !on {
             self.press = None;
+            (self.walk.touch, self.walk.held) = (false, false);
             (self.drag, self.into) = (None, None);
             self.later.peek = None;
             (self.hot, self.at) = (None, (-1.0, -1.0));
@@ -1798,6 +1859,7 @@ impl View {
 
     /// Дела, время которых пришло.
     fn due(&mut self, now: Instant) {
+        self.walk_due(now);
         let gone = |t: &mut Option<Instant>| t.take_if(|t| now >= *t).is_some();
         let l = &mut self.later;
         let [down, early, leave, look, peek, shots, poll, join, calm, cap] = [&mut l.down, &mut l.early, &mut l.leave, &mut l.look, &mut l.peek, &mut l.shots, &mut l.poll, &mut l.join, &mut l.calm, &mut l.cap].map(gone);
@@ -1852,7 +1914,7 @@ impl View {
     /// Когда проснуться, если рисовать нечего.
     fn next(&self) -> Option<Instant> {
         let l = &self.later;
-        [l.down, l.early, l.leave, l.look, l.peek, l.shots, l.poll, l.join, l.calm, l.cap, self.soon].into_iter().flatten().min()
+        [l.down, l.early, l.leave, l.look, l.peek, l.shots, l.poll, l.join, l.calm, l.cap, self.soon, self.walk_next()].into_iter().flatten().min()
     }
 
     /// Где панель ловит мышь, в точках окна: левый край, верх, правый край. None: спрятана.

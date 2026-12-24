@@ -12,7 +12,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use windows::Win32::Foundation::HWND;
 
 mod after;
-mod anim;
+pub mod anim;
 mod cover;
 mod draw;
 mod events;
@@ -22,7 +22,7 @@ mod home;
 mod launch;
 mod loud;
 mod options;
-mod pet;
+pub mod pet;
 mod pops;
 mod shelf;
 mod sky;
@@ -772,7 +772,7 @@ impl Isle {
 
     /// Нижняя панель сама настроек не читает: закреплённые программы и вид рассказываем ей.
     fn share(&self) {
-        self.ask(json!({"t": "keep", "pins": self.pref("pins"), "look": self.whole("look"), "dock": self.whole("dock"), "tint": self.paints().json()}));
+        self.ask(json!({"t": "keep", "pins": self.pref("pins"), "look": self.whole("look"), "dock": self.whole("dock"), "tint": self.paints().json(), "pet": {"id": self.pet.id, "wear": self.pet.wear, "walk": self.pet_on && self.flag("pet.walk", false)}}));
     }
 
     /// Краски от того, что сейчас на столе: от живых обоев или от картинки Windows.
