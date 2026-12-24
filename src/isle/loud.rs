@@ -198,16 +198,18 @@ impl Isle {
         let (key, y) = (Key(Part::Loud, "mute", 0), a.y + 11.0);
         self.ui.hit(r(a.x - 4.0, y - 14.0, 28.0, 28.0), key, Kind::Push);
         let over = self.ui.over == Some(key);
-        self.speaker(p, (a.x + 10.0, y), if over { INK } else { DIM });
-        self.bar(p, Key(Part::Loud, "vol", 1), r(a.x + 32.0, a.y, a.w - 70.0, 22.0));
+        // строка стоит не на целой точке: полоса и значок иначе были бы мутными
+        let top = p.snap(a.y.round());
+        self.speaker(p, (a.x + 10.0, top + 11.0), if over { INK } else { DIM });
+        self.bar(p, Key(Part::Loud, "vol", 1), r(a.x + 32.0, top, a.w - 70.0, 22.0));
         self.amount(p, a.right(), y, false);
     }
 
     /// Такая же строка яркости.
     pub(super) fn sun_row(&mut self, p: &mut Paint, a: R) {
-        let y = a.y + 11.0;
-        self.sun(p, (a.x + 10.0, y), DIM);
-        self.bar(p, Key(Part::Loud, "bright", 1), r(a.x + 32.0, a.y, a.w - 70.0, 22.0));
+        let (y, top) = (a.y + 11.0, p.snap(a.y.round()));
+        self.sun(p, (a.x + 10.0, top + 11.0), DIM);
+        self.bar(p, Key(Part::Loud, "bright", 1), r(a.x + 32.0, top, a.w - 70.0, 22.0));
         self.amount(p, a.right(), y, true);
     }
 }

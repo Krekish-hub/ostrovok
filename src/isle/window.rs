@@ -327,6 +327,7 @@ impl Isle {
         if let Some(c) = &mut self.cover {
             c.fresh();
         }
+        self.tune.turn = None;
         self.pics.fresh();
         let card = card.or_else(|| Card::wake().ok())?;
         self.p = Some(Paint::new(self.h, self.size(), self.spot.scale, card).ok()?);
@@ -522,7 +523,7 @@ impl Isle {
         }
         let Some(to) = v["say"].as_str() else { return };
         let now = self.now;
-        let all = json!({
+        let mut all = json!({
             "w": [self.w.x, self.w.to], "h": [self.tall.x, self.tall.to], "sat": [self.sat.x, self.sat.to], "round": self.round.x, "scene": format!("{:?}", self.scene),
             "live": self.live, "shown": self.shown, "hover": self.hover, "clock": self.clock.text, "left": self.left.text, "date": self.date,
             "main": self.main(), "ring": self.ring.0.b, "reading": self.reading(), "hand": self.hand.x(now), "bars": self.bars, "alive": self.alive, "hearing": self.hearing,
@@ -532,6 +533,9 @@ impl Isle {
             "hot": self.ui.over.map(|k| (k.1, k.2)), "keep": self.keep, "vol": self.loud.vol, "bright": self.loud.bright,
             "hits": self.ui.hits.iter().map(|(a, k, kind)| json!([k.1, k.2, a.x, a.y, a.w, a.h, format!("{kind:?}")])).collect::<Vec<_>>(),
         });
+        // отдельно: в одном `json!` столько полей уже не помещается
+        all["tune"] = self.tune_report();
+        all["house"] = self.house_report();
         let _ = std::fs::write(to, all.to_string());
     }
 }
