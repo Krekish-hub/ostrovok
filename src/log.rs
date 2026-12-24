@@ -135,7 +135,8 @@ pub fn period() -> f32 {
 }
 
 /// Кадр во время движения. `gap`: сколько прошло с прошлого, `due`: сколько должно было, `draw`: сколько рисовали.
-pub fn frame(name: &'static str, gap: f32, due: f32, draw: f32) {
+/// `parts`: сколько ждали экрана, считали сами, ждали видеокарту и показывали.
+pub fn frame(name: &'static str, gap: f32, due: f32, draw: f32, parts: [f32; 4]) {
     let Ok(mut all) = FRAMES.lock() else { return };
     let f = all.entry(name).or_default();
     f.all += 1;
@@ -148,7 +149,8 @@ pub fn frame(name: &'static str, gap: f32, due: f32, draw: f32) {
     // время рывка помогает понять, что его вызвало; чаще раза в минуту не пишем
     if gap > 150.0 && awake().saturating_sub(JERK.load(Ordering::Relaxed)) > 60_000 {
         JERK.store(awake(), Ordering::Relaxed);
-        note(format!("рывок {gap:.0} мс, {name}, само рисование {draw:.0} мс"));
+        let [wait, ours, card, show] = parts;
+        note(format!("рывок {gap:.0} мс, {name}: экран {wait:.0}, свои расчёты {ours:.0}, видеокарта {card:.0}, показ {show:.0}, прочее {:.0}", (gap - wait - draw).max(0.0)));
     }
 }
 
@@ -541,7 +543,7 @@ mod tests {
     #[test]
     fn smooth() {
         for gap in [4.2, 4.2, 8.0, 60.0] {
-            frame("проверка", gap, 4.2, 1.0);
+            frame("проверка", gap, 4.2, 1.0, [0.0; 4]);
         }
         let f = FRAMES.lock().unwrap()["проверка"];
         assert_eq!((f.all, f.late, f.jerk, f.worst), (4, 2, 1, 60.0));

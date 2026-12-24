@@ -335,6 +335,8 @@ impl View {
         #[cfg(debug_assertions)]
         self.paces.push(dt * 1000.0);
         self.live = false;
+        // панель понадобилась не сразу: экран давно в порядке
+        self.probe.take_if(|p| p.from.elapsed() > super::ENOUGH);
         // спрятанной панели ехать некуда: всё сразу становится на места
         let hidden = !self.up && self.slide.x == 0.0;
         self.step(now, if hidden { 9.0 } else { dt.min(0.05) });
@@ -349,11 +351,15 @@ impl View {
         }
         let seen = !self.spot.covered && (self.up || self.slide.x > 0.0);
         if seen {
+            if let Some(p) = &mut self.p {
+                p.hush = self.probe.is_some();
+            }
             if self.p.is_none() && self.renew(None).is_none() || self.draw(now).is_none() && self.renew(None).is_none() {
                 // видеокарты пока нет: попробуем ещё раз через секунду
                 (self.live, self.soon) = (false, Some(now + Duration::from_secs(1)));
                 return false;
             }
+            self.probed(self.p.as_ref().map_or(0.0, |p| p.took));
             // место кнопки под курсором могло смениться
             if self.press.is_none() && self.over {
                 self.aim();
@@ -416,6 +422,11 @@ impl View {
             return;
         }
         let was = std::mem::replace(&mut self.spot, spot);
+        if was.covered && !spot.covered && !self.calm {
+            self.probe = Some(super::Probe { from: Instant::now(), calm: None, worst: 0.0 });
+            // под игрой кадров нет, а доля выезда от случайных сообщений копилась: начинаем от края
+            self.slide = crate::paint::Glide::at(0.0);
+        }
         if was.scale != spot.scale {
             self.gather(); // значки нужны под новый масштаб
         }
@@ -712,6 +723,11 @@ impl View {
                 self.fixed = v["at"].as_str().and_then(Moment::of);
                 self.live = true;
             }
+            "stuck" => {
+                if let Some(p) = &mut self.p {
+                    p.stuck = v["ms"].as_u64().unwrap_or(700);
+                }
+            }
             "clear" => {
                 self.paces.clear();
                 self.sent.borrow_mut().clear();
@@ -740,7 +756,7 @@ impl View {
         let open = |p: Pop| self.leaf(p).on;
         let card = [(Pop::Tray, "tray"), (Pop::Cal, "cal"), (Pop::Peek, "peek"), (Pop::Fan, "fan"), (Pop::Group, "group")].into_iter().find(|b| open(b.0)).map(|b| b.1);
         json!({
-            "w": self.w, "h": self.tall, "order": self.order, "pins": self.pins, "left": self.left, "width": self.width, "wake": self.wake, "eye": self.eye, "up": self.up, "slide": self.slide.x, "over": self.over, "shown": self.shown,
+            "w": self.w, "h": self.tall, "order": self.order, "pins": self.pins, "left": self.left, "width": self.width, "wake": self.wake, "eye": self.eye, "up": self.up, "slide": self.slide.x, "probe": self.probe.is_some(), "over": self.over, "shown": self.shown,
             "items": items.iter().map(|i| json!({"key": i.key, "x": i.x, "off": i.off.x, "s": i.s, "a": i.a, "w": i.w, "lift": i.lift, "back": i.back, "run": i.run, "front": i.front, "gone": i.gone, "hop": i.hop.is_some(), "live": i.live.report(), "name": i.name})).collect::<Vec<_>>(),
             "menu": open(Pop::Menu).then(|| json!({"x": self.at_x[0], "lines": self.rows.iter().filter(|r| !matches!(r.deed, Deed::Line)).map(|r| json!({"text": r.text, "bad": matches!(r.deed, Deed::Close)})).collect::<Vec<_>>()})),
             "box": card, "quick": open(Pop::Quick), "lists": {"nets": self.q.fold[0], "outs": self.q.fold[1]},

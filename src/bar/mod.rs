@@ -23,6 +23,21 @@ use when::Moment;
 pub use window::serve;
 pub use window::{files, pics, sign, tell, tray, Bar};
 
+/// Проба экрана после игры. Возвращаясь из неё, Windows до секунды не показывает новых кадров, а рабочий стол уже пуст,
+/// и панель замирала на полпути (24 и 25.12.2026: 601 и 724 мс). Поэтому сначала кадры за краем, потом выезд.
+struct Probe {
+    from: Instant,
+    /// С какого времени экран отвечает ровно. None: ни одного кадра ещё не было.
+    calm: Option<Instant>,
+    worst: f32,
+}
+
+/// Кадр дольше этого (мс) значит, что экран ещё не пришёл в себя.
+const SLOW: f32 = 40.0;
+const EVEN: Duration = Duration::from_millis(150);
+/// Дольше после игры не ждём.
+const ENOUGH: Duration = Duration::from_millis(2500);
+
 /// Экран, на котором док живёт: угол, размер в пикселях, масштаб. `covered`: на нём игра, а другого нет.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Spot {
@@ -434,6 +449,8 @@ struct View {
 
     up: bool,
     slide: Glide,
+    /// Игра только что закрылась, см. `Probe`.
+    probe: Option<Probe>,
     held: Option<(f32, f32)>,
     area: [i32; 4],
 
@@ -503,7 +520,7 @@ impl View {
             names: HashMap::new(), pins: Vec::new(), run: Vec::new(), alive: HashSet::new(), aside: Vec::new(), strip: false, bare: false, even: false, front: 0, signs: HashMap::new(), lively: true, stacks: Vec::new(), files: HashMap::new(), fan: Default::default(), groups: HashMap::new(), group: String::new(), into: None, near: None, snow: Default::default(), slow: false, zero: now, lang: String::new(), ready: false, gone: false, icons: HashMap::new(), asked: HashMap::new(),
             items: Vec::new(), order: Vec::new(), born: 0, left: 0.0, width: 0.0, left0: 0.0, width0: 0.0, tight: 1.0,
             over: false, mouse: None, at: (-1.0, -1.0), eye: None, wake: 0.0, drag: None, press: None, hot: None, warm: HashMap::new(), firm: HashMap::new(), hits: Vec::new(),
-            up: false, slide: Glide::at(0.0), held: None, area: [0; 4],
+            up: false, slide: Glide::at(0.0), probe: None, held: None, area: [0; 4],
             leaf: Default::default(), at_x: [0.0; 7], rows: Vec::new(), menu_key: String::new(), marks: Vec::new(), out: None, out_was: 0,
             #[cfg(debug_assertions)]
             out_test: false,
@@ -610,6 +627,22 @@ impl View {
     fn show_off(&mut self, ms: u64) {
         self.later.early = Some(Instant::now() + Duration::from_millis(ms));
         self.reveal();
+    }
+
+    /// Кадр нарисован за `ms`. Пока экран не ответил ровно, панель стоит за краем, и в этом кадре её не видно.
+    fn probed(&mut self, ms: f32) {
+        let Some(p) = &mut self.probe else { return };
+        p.worst = p.worst.max(ms);
+        if ms > SLOW {
+            p.calm = None;
+        }
+        self.live = true;
+        if p.calm.get_or_insert_with(Instant::now).elapsed() >= EVEN || p.from.elapsed() >= ENOUGH {
+            if p.worst > 100.0 {
+                crate::log::note(format!("после игры экран стоял {:.0} мс, док подождал", p.worst));
+            }
+            self.probe = None;
+        }
     }
 
     /// Спрятанная панель выезжает к курсору у нижнего края и на пустом рабочем столе.
@@ -867,7 +900,7 @@ impl View {
                 moving = true;
             }
         }
-        let up = self.up as u8 as f32;
+        let up = (self.up && self.probe.is_none()) as u8 as f32;
         if calm {
             self.slide = Glide::at(up);
         } else {

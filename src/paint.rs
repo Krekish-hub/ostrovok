@@ -194,6 +194,15 @@ pub struct Paint {
     due: f32,
     from: Instant,
     last: Option<Instant>,
+    /// Сколько ждали экрана с прошлого кадра, мс.
+    stood: std::cell::Cell<f32>,
+    /// Сколько занял прошлый кадр вместе с ожиданием экрана, мс.
+    pub took: f32,
+    /// Кадров никто не видит: в журнал плавности они не идут.
+    pub hush: bool,
+    /// Для проверок: столько мс экран «не отвечает» на следующий кадр.
+    #[cfg(debug_assertions)]
+    pub stuck: u64,
     size: (u32, u32),
     d2: ID2D1Factory1,
     pub dc: ID2D1DeviceContext1,
@@ -312,7 +321,7 @@ impl Paint {
             let fluent = fluent.as_bool();
             let ready = swap.GetFrameLatencyWaitableObject();
             let mut me = Paint {
-                scale, alpha: 1.0, frame: 0, pace: 1, free: Default::default(), name: log::name(h), due: log::period(), from: Instant::now(), last: None, size, d2, dc, swap, ready, _hold: (screen, target, visual), brush, round, write, fluent,
+                scale, alpha: 1.0, frame: 0, pace: 1, free: Default::default(), name: log::name(h), due: log::period(), from: Instant::now(), last: None, stood: Default::default(), took: 0.0, hush: false, #[cfg(debug_assertions)] stuck: 0, size, d2, dc, swap, ready, _hold: (screen, target, visual), brush, round, write, fluent,
                 family: if fluent { "Segoe UI Variable Text" } else { "Segoe UI" }.into(),
                 formats: HashMap::new(), words: HashMap::new(), shapes: HashMap::new(), folders: HashMap::new(), casts: HashMap::new(), stills: Default::default(), sketches: HashMap::new(), stickers: HashMap::new(), pane: None, mists: Default::default(), haze: None, plain: false, firm: false, lamps: HashMap::new(), moved: Vec::new(), aside: None,
             };
@@ -355,7 +364,9 @@ impl Paint {
     /// лишний показ без него копится, и тогда видеодрайвер ждёт сам, занимая процессор вхолостую.
     pub fn wait(&self) {
         if !self.free.replace(true) {
+            let from = Instant::now();
             unsafe { WaitForSingleObject(self.ready, 60) };
+            self.stood.set(self.stood.get() + from.elapsed().as_secs_f32() * 1000.0);
         }
     }
 
@@ -381,14 +392,22 @@ impl Paint {
     }
 
     pub fn end(&mut self) -> Result<()> {
+        let ours = Instant::now();
+        let card;
         unsafe {
-            self.dc.EndDraw(None, None).and_then(|_| self.swap.Present(self.pace, DXGI_PRESENT(0)).ok()).inspect_err(|e| log::note(format!("видеокарта пропала: {}, код {:08X}", self.name, e.code().0)))?;
+            let done = self.dc.EndDraw(None, None);
+            #[cfg(debug_assertions)]
+            std::thread::sleep(std::time::Duration::from_millis(std::mem::take(&mut self.stuck)));
+            card = Instant::now();
+            done.and_then(|_| self.swap.Present(self.pace, DXGI_PRESENT(0)).ok()).inspect_err(|e| log::note(format!("видеокарта пропала: {}, код {:08X}", self.name, e.code().0)))?;
         }
         let now = Instant::now();
         let ms = |t: Instant| (now - t).as_secs_f32() * 1000.0;
+        let parts = [self.stood.take(), ms(self.from) - ms(ours), ms(ours) - ms(card), ms(card)];
+        self.took = parts.iter().sum();
         // секунды без кадра это сон компьютера, а не рывок
-        if let Some(gap) = self.last.map(ms).filter(|g| *g < 5000.0) {
-            log::frame(self.name, gap, self.due * self.pace.max(1) as f32, ms(self.from));
+        if let Some(gap) = self.last.map(ms).filter(|g| *g < 5000.0 && !self.hush) {
+            log::frame(self.name, gap, self.due * self.pace.max(1) as f32, ms(self.from), parts);
         }
         self.last = Some(now);
         // надписи, которых давно нет на экране, больше не держим
