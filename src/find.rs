@@ -52,7 +52,13 @@ pub fn heard(v: &Value) {
             std::thread::spawn(move || {
                 let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
                 front();
-                sys::open(&page);
+                let system = format!("{}\\System32", std::env::var("SystemRoot").unwrap_or("C:\\Windows".into()));
+                match page.as_str() {
+                    p if p.contains(':') => sys::open(p),
+                    // просто «открыть» такой файл Windows не умеет
+                    p if p.ends_with(".cpl") => drop(std::process::Command::new(system + "\\control.exe").arg(p).spawn()),
+                    p => sys::open(&format!("{system}\\{p}")),
+                }
             });
         }
         "copy" => {
@@ -309,6 +315,22 @@ mod tests {
     #[test]
     fn icons() {
         assert_eq!([picture("Z:\\нет\\а.PDF"), picture("Z:\\нет\\а.exe"), picture("Z:\\нет\\файл")], ["find:.pdf", "find:Z:\\нет\\а.exe", "find:Z:\\нет\\файл"]);
+    }
+
+    /// Весь путь вместе с именами папок и значками. «Пуск» закрыли: поток уходит сам.
+    #[test]
+    #[ignore]
+    fn leaving() {
+        let (tell, told) = channel();
+        let t = Instant::now();
+        LAST.store(3, Ordering::Release);
+        // на первые два уже не отвечаем
+        for (n, q) in ["от/jn", "отч/jnx", "doc/вщс"].into_iter().enumerate() {
+            tell.send((n as u64 + 1, words(q))).unwrap();
+        }
+        drop(tell);
+        std::thread::spawn(move || watch(told)).join().unwrap();
+        println!("ответ со значками и уход за {:.0} мс", t.elapsed().as_secs_f64() * 1000.0);
     }
 
     /// Настоящий список Windows: `cargo test -- --ignored index --nocapture`. Печатаем только число и время.
