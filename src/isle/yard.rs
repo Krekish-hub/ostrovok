@@ -3,8 +3,8 @@ use super::ui::{fade, say, Key, Kind, Part, PLAIN};
 use super::*;
 use crate::paint::{r, Align, R, S, TEXT};
 
-const KINDS: [&str; 10] = ["cloud", "cat", "fox", "goat", "billy", "penguin", "slime", "ghost", "robot", "owl"];
-const WEARS: [&str; 6] = ["none", "hat", "bow", "crown", "cap", "glasses"];
+pub(super) const KINDS: [&str; 10] = ["cloud", "cat", "fox", "goat", "billy", "penguin", "slime", "ghost", "robot", "owl"];
+pub(super) const WEARS: [&str; 6] = ["none", "hat", "bow", "crown", "cap", "glasses"];
 
 /// Подпись плитки на странице питомца.
 pub(super) fn about(name: &str, n: usize) -> Option<&'static str> {

@@ -54,8 +54,9 @@ pub struct Shelf {
     until: f64,
     /// Кнопку «Тянуть все» нажали: качнулась, показывая, что её тянут.
     nod: f64,
-    /// Сейчас положили отчёт: подсказать, что с ним делать.
+    /// Сейчас положили отчёт или файл с видом: подсказать, что с ним делать.
     report: bool,
+    style: bool,
 }
 
 fn slot(n: usize) -> (f32, f32) {
@@ -114,7 +115,7 @@ impl Isle {
         let paths = || crate::shelf::paths(v);
         match v["t"].as_str().unwrap_or("") {
             "drop" => {
-                self.shelf.report = v["report"] == true;
+                (self.shelf.report, self.shelf.style) = (v["report"] == true, v["style"] == true);
                 if self.shelf.report {
                     self.report_says(None, 0.0);
                     // прежний отчёт уже стёрт
@@ -137,7 +138,7 @@ impl Isle {
             // если курсор ушёл, Windows скажет об этом раньше
             "dragged" => {
                 self.shelf.files.iter_mut().for_each(|f| f.lift = false);
-                (self.shelf.out, self.shelf.report) = (false, false);
+                (self.shelf.out, self.shelf.report, self.shelf.style) = (false, false, false);
                 self.later(Due::Own(Part::Shelf, BACK), 0.09);
             }
             _ => {}
@@ -274,7 +275,8 @@ impl Isle {
         match k.1 {
             "tile" => {
                 if let Some(f) = self.shelf.files.iter().find(|f| f.key == k.2 && !f.gone) {
-                    self.ask(json!({"t": "shelf", "do": "open", "paths": [f.path]}));
+                    let look = style::is(&f.path);
+                    self.ask(if look { json!({"t": "style", "open": f.path}) } else { json!({"t": "shelf", "do": "open", "paths": [f.path]}) });
                 }
             }
             "off" => self.shelf_drop(Some(k.2)),
@@ -350,7 +352,7 @@ impl Isle {
         }
         let w = p.exact("Очистить", TEXT) + 30.0;
         self.pill(p, Key(Part::Shelf, "clear", 0), r(right - w, y + 1.0, w, 32.0), "Очистить", PLAIN);
-        let words = if self.shelf.report { "Перетащите отчёт в чат".into() } else { info(&self.shelf.files) };
+        let words = if self.shelf.report { "Перетащите отчёт в чат".into() } else if self.shelf.style { "Перетащите файл другу в чат".into() } else { info(&self.shelf.files) };
         p.text(&words, TEXT, r(a.x, y - 0.4, right - w - 8.0 - a.x, 34.0), DIM);
     }
 

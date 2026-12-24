@@ -540,6 +540,10 @@ unsafe extern "system" fn heard(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESUL
             crate::bar::tell(serde_json::json!({"t": "stack", "path": t}));
         }
         6 => crate::events::told(&String::from_utf16_lossy(std::slice::from_raw_parts(d.lpData as *const u16, d.cbData as usize / 2))),
+        7 => {
+            let t = String::from_utf16_lossy(std::slice::from_raw_parts(d.lpData as *const u16, d.cbData as usize / 2));
+            crate::isle::tell(serde_json::json!({"t": "style", "open": t}));
+        }
         _ => return LRESULT(0),
     }
     LRESULT(1)
@@ -559,21 +563,31 @@ pub fn dock(path: &str) {
     }
 }
 
-/// Ход копирования из окна проводника, см. `events::Work`. Только своему островку: рядом может работать
-/// другая копия программы, проверочная.
+/// Файл с видом открыли двойным щелчком: пусть его наденет работающий островок. `false`: его нет.
+pub fn style(path: &str) -> bool {
+    own(7, path, 4000)
+}
+
+/// Ход копирования из окна проводника, см. `events::Work`.
 pub fn report(text: &str) {
+    own(6, text, 300);
+}
+
+/// Сообщение своему островку: рядом может работать другая копия программы, проверочная. `true`: он ответил.
+fn own(kind: usize, text: &str, wait: u32) -> bool {
     let own = tasks::path(std::process::id());
-    let mut h = HWND::default();
+    let (mut h, mut said) = (HWND::default(), false);
     unsafe {
         while let Ok(next) = FindWindowExW(Some(HWND_MESSAGE), Some(h), CLASS, None) {
             h = next;
             let mut pid = 0;
             GetWindowThreadProcessId(h, Some(&mut pid));
             if tasks::path(pid) == own {
-                send(h, 6, text, 300);
+                said |= send(h, kind, text, wait) == 1;
             }
         }
     }
+    said
 }
 
 /// Ждёт вестей из окна проводника.

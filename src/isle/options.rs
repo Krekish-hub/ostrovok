@@ -11,8 +11,8 @@ const LOADS: &str = "*downloads";
 const BARS: [&str; 3] = ["win", "none", "dock"];
 
 /// Живые обои: имя для программы, подпись и рисунок в клетке 120 на 64. Толщина 0: заливка.
-type Art = &'static [(&'static str, C, f32)];
-const WALLS: [(&str, &str, Art); 6] = [
+pub(super) type Art = &'static [(&'static str, C, f32)];
+pub(super) const WALLS: [(&str, &str, Art); 6] = [
     ("none", "Обои Windows", &[
         ("M0 0H120V64H0Z", 0x2a5bd7ff, 0.0),
         ("M20 64C30 20 60 10 74 30C88 50 66 60 74 64Z", 0x4d86ffff, 0.0),
@@ -185,6 +185,7 @@ impl Isle {
                 self.shut();
             }
             "bg" | "acc" | "size" | "form" | "round" | "light" | "move" => self.reskin(k.1, n),
+            "style" => self.style_send(),
             "wall" => {
                 let id = WALLS[n.min(WALLS.len() - 1)].0;
                 if self.whole("wall")["id"] != id {
@@ -407,6 +408,10 @@ impl Isle {
         self.choice(p, row(4.0), "round", "Углы", &["Круглые", "Мягкие"], Isle::chosen(&look, "round", 2, 0));
         self.choice(p, row(5.0), "light", "Свет под мышкой", &["Нет", "Слабый", "Яркий"], Isle::chosen(&look, "light", 3, 1));
         self.choice(p, row(6.0), "move", "Движение", &["Ровное", "Живое", "Упругое"], Isle::chosen(&look, "move", 3, 1));
+        let own = row(7.0);
+        self.label(p, own, "Весь вид одним файлом");
+        let w = p.exact("Отдать другу", TEXT) + 24.0;
+        self.pill(p, Isle::own("style"), r(own.right() - w, own.y + 2.0, w, 26.0), "Отдать другу", PLAIN);
     }
 
     pub(super) fn wall_page(&mut self, p: &mut Paint, a: R) {

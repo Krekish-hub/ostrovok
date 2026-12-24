@@ -8,6 +8,7 @@ const SMALL: S = TEXT.size(120);
 
 /// Правый конец батарейки.
 const NUB: &str = "M0 0A2 2 0 0 1 2 2V3A2 2 0 0 1 0 5Z";
+const PALETTE: &str = "M12 3.5a8.5 8.5 0 0 0 0 17c1.6 0 2.1-1.1 1.7-2.2-.5-1.4.3-2.8 1.9-2.8h1.900a3 3 0 0 0 3-3c0-5-3.800-9-8.500-9M8 11.500h.01M10.500 7.800h.01M15 8.200h.01";
 const CLOUD: &str = "M7 18.5a4.5 4.5 0 0 1-.5-8.97A6 6 0 0 1 18 10.5a4 4 0 0 1-.5 8";
 const DOWN: &str = "M12 11.5v8M9 16.7l3 3 3-3";
 const UP: &str = "M12 19.7v-8M9 14.5l3-3 3 3";
@@ -47,9 +48,12 @@ impl News {
 
 /// Что на плашке обновления: просто слова, вопрос с кнопками, идёт загрузка, уже обновились.
 #[derive(Clone, Copy, PartialEq, Default, Debug)]
-enum Mode {
+pub(super) enum Mode {
     #[default]
     Info,
+    /// Надели вид из файла; такой надеть не вышло.
+    Look,
+    Torn,
     Ask,
     /// Можно ли отправлять отчёты.
     Share,
@@ -75,7 +79,9 @@ pub struct Pops {
     said: Option<&'static str>,
     name: String,
     sub: String,
-    mode: Mode,
+    pub(super) mode: Mode,
+    /// Каким был вид до того, как надели его из файла.
+    pub(super) was: Value,
     /// Когда узнали, что обновились: отсюда рисуется галочка.
     fresh: f64,
     /// Файл держали прямо над островком. Пока вид уходит, помним последнее.
@@ -232,7 +238,8 @@ impl Isle {
 
     pub(super) fn pops_click(&mut self, k: Key) {
         match k.1 {
-            "later" => self.unpop(),
+            "later" | "keep" => self.unpop(),
+            "undo" => self.style_undo(),
             "missed" => self.show(Tab::Notes),
             "go" => self.fetch(),
             "yes" => {
@@ -368,7 +375,7 @@ impl Isle {
         self.ask(json!({"t": "update", "do": "install"}));
     }
 
-    fn updated(&mut self, name: &str, sub: &str, mode: Mode, long: f64) {
+    pub(super) fn updated(&mut self, name: &str, sub: &str, mode: Mode, long: f64) {
         if mode == Mode::Fresh && self.pops.mode != mode {
             self.pops.fresh = self.now;
         }
@@ -430,8 +437,10 @@ impl Isle {
     pub(super) fn update_view(&mut self, p: &mut Paint, a: R) {
         let (y, c, mode) = (a.y + a.h / 2.0, self.look.shelf, self.pops.mode);
         let b = r(a.x + 18.0, y - 14.0, 28.0, 28.0);
-        p.icon(CLOUD, b, c, 1.8);
-        if mode == Mode::Fresh {
+        let look = matches!(mode, Mode::Look | Mode::Torn);
+        p.icon(if look { PALETTE } else { CLOUD }, b, c, 1.8);
+        if look {
+        } else if mode == Mode::Fresh {
             p.trace(TICK, b, GOOD, 2.2, bend(EASE_OUT, (self.ticked() - 0.25) / 0.6));
         } else {
             let times = if mode == Mode::Busy && !self.still { f32::INFINITY } else { 5.0 };
@@ -442,9 +451,10 @@ impl Isle {
         let main = Skin { bg: c, ..NEW };
         let ask = match mode {
             Mode::Ask => [("go", "Обновить", main), ("later", "Позже", PLAIN)],
+            Mode::Look => [("keep", "Оставить", main), ("undo", "Вернуть", PLAIN)],
             _ => [("yes", "Да", main), ("no", "Нет", PLAIN)],
         };
-        if matches!(mode, Mode::Ask | Mode::Share) {
+        if matches!(mode, Mode::Ask | Mode::Share | Mode::Look) {
             for (name, t, how) in ask {
                 let w = p.exact(t, how.s) + 30.0;
                 self.pill(p, Key(Part::Pops, name, 0), r(right - w, y - 18.0, w, 36.0), t, how);

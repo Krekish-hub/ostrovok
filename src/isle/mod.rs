@@ -26,6 +26,7 @@ mod pet;
 mod pops;
 mod shelf;
 mod sky;
+pub mod style;
 mod tune;
 mod ui;
 mod window;
@@ -722,7 +723,7 @@ impl Isle {
                 n => n as f32 * 46.0 + 6.0,
             },
             Tab::Settings => 215.0,
-            Tab::Look => 206.0,
+            Tab::Look => 238.0,
             Tab::Pet => 195.0,
             Tab::Wall => 214.0,
             Tab::Dock => 185.0,
@@ -1488,6 +1489,13 @@ impl Isle {
                 self.near = self.shelf.hint || on;
                 self.go();
             }
+            // чужой вид не хранят, а надевают
+            "drop" if v["style"] != true && v["paths"].as_array().is_some_and(|l| l.len() == 1 && l[0].as_str().is_some_and(style::is)) => {
+                (self.shelf.hint, self.near, self.over) = (false, false, false);
+                self.go();
+                self.ask(json!({"t": "style", "open": v["paths"][0]}));
+            }
+            "style" => self.style_heard(v),
             "drop" => {
                 (self.shelf.hint, self.near, self.over) = (false, false, false);
                 if self.pop != Some(Done) {

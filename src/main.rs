@@ -273,7 +273,9 @@ fn main() {
     if let Some(code) = startup::job() {
         std::process::exit(code);
     }
-    if !sys::single_instance() {
+    // файл с видом открыли двойным щелчком: отдаём его работающему островку, а если его нет, открываем свой
+    let look = std::env::args().skip_while(|a| a != "--style").nth(1);
+    if look.as_ref().is_some_and(|path| folders::style(path)) || !sys::single_instance() {
         return;
     }
 
@@ -322,6 +324,9 @@ fn main() {
     };
     let mut isle = Some(isle);
     log::seen();
+    if let Some(path) = look {
+        isle::tell(json!({"t": "style", "open": path}));
+    }
 
     event_loop.run(move |event, _, flow| {
         if !matches!(event, Event::NewEvents(StartCause::Poll)) {
@@ -653,6 +658,15 @@ fn main() {
                     *hit.lock().unwrap() = hit_area(&at, size);
                 }
                 "keeps" => prefs::heard(&v),
+                "style" => {
+                    std::thread::spawn(move || {
+                        if let Some(path) = v["open"].as_str() {
+                            to_ui(isle::style::open(path));
+                        } else if let Some(path) = isle::style::save(&v["save"]) {
+                            to_ui(json!({"t": "drop", "paths": [path.to_string_lossy()], "style": true}));
+                        }
+                    });
+                }
                 // готовый отчёт ложится на полку: оттуда человек сам перетащит его в чат
                 "report" => {
                     std::thread::spawn(move || match log::report() {

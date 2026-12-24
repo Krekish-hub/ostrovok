@@ -264,6 +264,7 @@ impl Isle {
             (Part::Options, "quit", _) => "Выключить островок",
             (Part::Options, "bg" | "acc", AUTO) => "Цвет от ваших обоев",
             (Part::Options, "bg", GLASS) => if self.clear { "Прозрачный" } else { "Стекло: размывает то, что под ним" },
+            (Part::Options, "style", _) => "Цвета, форма, питомец и обои",
             (Part::Options, "form", 1) => "Прирастает к верхнему краю экрана",
             (Part::Options, "tone", DAY) => "По часам: утро, день, закат и ночь",
             (Part::Yard, name, n) => yard::about(name, n)?,
