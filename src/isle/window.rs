@@ -206,6 +206,13 @@ unsafe extern "system" fn heard(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESUL
         WM_MBUTTONUP => put(Ev::Middle(x, y)),
         WM_RBUTTONUP => put(Ev::Right(x, y)),
         WM_MOUSEWHEEL => put(Ev::Wheel((w.0 >> 16) as u16 as i16 as f32, w.0 & 8 != 0)),
+        // над полем поиска обычный курсор для текста
+        WM_SETCURSOR if l.0 & 0xFFFF == HTCLIENT as isize && with(|v| v.ui.over.is_some_and(|k| k.1 == "find")) == Some(true) => {
+            SetCursor(LoadCursorW(None, IDC_IBEAM).ok());
+            return LRESULT(1);
+        }
+        // удержанный Enter не запускает программу второй раз
+        WM_KEYDOWN if w.0 == VK_RETURN.0 as usize && l.0 >> 30 & 1 == 1 => {}
         WM_KEYDOWN => put(Ev::Key(VIRTUAL_KEY(w.0 as u16), GetKeyState(VK_CONTROL.0 as i32) < 0, GetKeyState(VK_SHIFT.0 as i32) < 0)),
         WM_CHAR => put(Ev::Letter(w.0 as u16)),
         WM_KILLFOCUS => put(Ev::Blur),
@@ -396,6 +403,11 @@ impl Isle {
         let _ = unsafe { ReleaseCapture() };
     }
 
+    /// Клавиатура у островка? В проверках её никто не отдаёт, и ответ приходит от них: `usual`.
+    pub(super) fn focused(&self, usual: bool) -> bool {
+        if quiet() { usual } else { unsafe { GetForegroundWindow() == self.h } }
+    }
+
     /// Забрать клавиатуру или вернуть её прежнему окну. `keep`: вперёд сейчас выйдет запущенная программа.
     pub(super) fn focus(&mut self, on: bool, keep: bool) {
         if quiet() {
@@ -467,6 +479,17 @@ impl Isle {
                     }
                 }
             }
+            // настоящая картинка: значок программы или файл с полки
+            "pic" if v["path"].is_string() => {
+                use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+                let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+                let (id, path) = (v["id"].as_str().unwrap_or(""), v["path"].as_str().unwrap_or(""));
+                let icon = || crate::start::by_path(path).and_then(|i| crate::start::pixels(&i, &[80]).pop());
+                if let Some(pic) = if id.starts_with("file:") { crate::shelf::picture(path) } else { icon() } {
+                    self.pics.put(id.into(), pic);
+                }
+                self.live = true;
+            }
             "pic" => {
                 let (id, side) = (v["id"].as_str().unwrap_or("").to_string(), 64u32);
                 let c = v["c"].as_u64().unwrap_or(0xff8844) as u32;
@@ -522,7 +545,7 @@ impl Isle {
         }
         let Some(to) = v["say"].as_str() else { return };
         let now = self.now;
-        let all = json!({
+        let mut all = json!({
             "w": [self.w.x, self.w.to], "h": [self.tall.x, self.tall.to], "sat": [self.sat.x, self.sat.to], "round": self.round.x, "scene": format!("{:?}", self.scene),
             "live": self.live, "shown": self.shown, "hover": self.hover, "clock": self.clock.text, "left": self.left.text, "date": self.date,
             "main": self.main(), "ring": self.ring.0.b, "reading": self.reading(), "hand": self.hand.x(now), "bars": self.bars, "alive": self.alive, "hearing": self.hearing,
@@ -532,6 +555,8 @@ impl Isle {
             "hot": self.ui.over.map(|k| (k.1, k.2)), "keep": self.keep, "vol": self.loud.vol, "bright": self.loud.bright,
             "hits": self.ui.hits.iter().map(|(a, k, kind)| json!([k.1, k.2, a.x, a.y, a.w, a.h, format!("{kind:?}")])).collect::<Vec<_>>(),
         });
+        all["launch"] = self.launch_report();
+        all["shelf"] = self.shelf_report();
         let _ = std::fs::write(to, all.to_string());
     }
 }

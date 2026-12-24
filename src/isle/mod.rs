@@ -1253,6 +1253,7 @@ impl Isle {
         match k.0 {
             Part::Loud => self.loud_slid(k, x, done),
             Part::Tune => self.tune_slid(k, x, done),
+            Part::Launch => self.launch_slid(k, x, done),
             _ => {}
         }
         self.live = true;

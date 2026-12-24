@@ -9,7 +9,6 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::Duration;
 use tao::event_loop::EventLoopProxy;
 use windows::core::{Interface, Result, BOOL, GUID, HSTRING, PWSTR};
-use windows::Security::Cryptography::CryptographicBuffer;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
 use windows::Win32::Graphics::Gdi::*;
@@ -34,7 +33,8 @@ pub enum Cmd {
     Power(String),
 }
 
-const SIDE: i32 = 48;
+/// Сторона значка для «Пуска» островка: 32 точки при масштабе 200 % и самом крупном размере из настроек. Мельче его ужимает сам островок.
+const SIDE: u32 = 80;
 
 /// Имя, которое отдала оболочка, вместе с освобождением памяти.
 fn take(name: Result<PWSTR>) -> Option<String> {
@@ -46,16 +46,11 @@ fn take(name: Result<PWSTR>) -> Option<String> {
     }
 }
 
-/// Значок как картинка BMP с прозрачностью: её понимает интерфейс, а отдельный кодировщик не нужен.
-fn icon(item: &IShellItem, side: i32) -> Option<String> {
-    picture(&points(item, side)?, side)
-}
-
 /// Значок для окон, которые рисуем сами, сразу в нескольких размерах: цвет уже умножен на прозрачность.
 /// Берём самый крупный и ужимаем сами: так он чётче, чем уменьшенный Windows.
 pub fn pixels(item: &IShellItem, sides: &[u32]) -> Vec<Pic> {
-    let big = points(item, 256).filter(|px| !framed(px, 256)).map(|px| (px, 256));
-    let Some((mut px, side)) = big.or_else(|| points(item, 48).map(|px| (px, 48))) else { return Vec::new() };
+    let square = |side: u32| points(item, side, SIIGBF_ICONONLY).filter(|p| (p.1, p.2) == (side, side)).map(|p| (p.0, side));
+    let Some((mut px, side)) = square(256).filter(|p| !framed(&p.0, 256)).or_else(|| square(48)) else { return Vec::new() };
     multiply(&mut px);
     sides.iter().map(|to| bar::shrink(&px, side, *to)).collect()
 }
@@ -74,21 +69,31 @@ fn framed(px: &[u8], side: usize) -> bool {
     l <= r && r - l < 64 && b - t < 64
 }
 
-/// Точки BGRA с обычным цветом: значки Windows отдаёт именно так, не умножая цвет на прозрачность.
-fn points(item: &IShellItem, side: i32) -> Option<Vec<u8>> {
+/// Картинка самого файла: снимок, кадр видео, страница документа. У остальных её нет. Длинная сторона не больше `side`.
+pub fn thumb(item: &IShellItem, side: u32) -> Option<(Vec<u8>, u32, u32)> {
+    let mut p = points(item, side, SIIGBF_THUMBNAILONLY)?;
+    multiply(&mut p.0);
+    Some(p)
+}
+
+/// Точки BGRA с обычным цветом: картинки Windows отдаёт именно так, не умножая цвет на прозрачность.
+fn points(item: &IShellItem, side: u32, how: SIIGBF) -> Option<(Vec<u8>, u32, u32)> {
     unsafe {
-        let bmp = item.cast::<IShellItemImageFactory>().ok()?.GetImage(SIZE { cx: side, cy: side }, SIIGBF_ICONONLY).ok()?;
+        let bmp = item.cast::<IShellItemImageFactory>().ok()?.GetImage(SIZE { cx: side as i32, cy: side as i32 }, how).ok()?;
+        let mut own = BITMAP::default();
+        GetObjectW(bmp.into(), size_of::<BITMAP>() as i32, Some(&mut own as *mut _ as _));
+        let (w, h) = (own.bmWidth.max(0), own.bmHeight.abs());
         let mut info = BITMAPINFO::default();
-        info.bmiHeader = BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: side, biHeight: -side, biPlanes: 1, biBitCount: 32, ..Default::default() };
-        let mut px = vec![0u8; (side * side * 4) as usize];
+        info.bmiHeader = BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, ..Default::default() };
+        let mut px = vec![0u8; (w * h * 4) as usize];
         let dc = GetDC(None);
-        let lines = GetDIBits(dc, bmp, 0, side as u32, Some(px.as_mut_ptr() as _), &mut info, DIB_RGB_COLORS);
+        let lines = GetDIBits(dc, bmp, 0, h as u32, Some(px.as_mut_ptr() as _), &mut info, DIB_RGB_COLORS);
         ReleaseDC(None, dc);
         let _ = DeleteObject(bmp.into());
         if px.chunks_exact(4).all(|p| p[3] == 0) {
             px.chunks_exact_mut(4).for_each(|p| p[3] = 255); // старые значки без прозрачности
         }
-        (lines == side).then_some(px)
+        (lines == h && w > 0 && h > 0).then_some((px, w as u32, h as u32))
     }
 }
 
@@ -98,25 +103,6 @@ pub fn multiply(px: &mut [u8]) {
         let a = p[3] as u32;
         (0..3).for_each(|i| p[i] = ((p[i] as u32 * a + 127) / 255) as u8);
     }
-}
-
-/// Точки BGRA как файл BMP.
-fn bmp(px: &[u8], w: i32, h: i32) -> Vec<u8> {
-    // заголовок V4: только в нём есть маска прозрачности
-    let mut all = Vec::with_capacity(122 + px.len());
-    all.extend(b"BM");
-    let mut put = |n: u32| all.extend(n.to_le_bytes());
-    [122 + px.len() as u32, 0, 122].into_iter().for_each(&mut put);
-    [108, w as u32, (-h) as u32, 1 | 32 << 16, 3, px.len() as u32, 0, 0, 0, 0, 0xFF0000, 0xFF00, 0xFF, 0xFF000000, 0x73524742].into_iter().for_each(&mut put);
-    (0..12).for_each(|_| put(0));
-    all.extend(px);
-    all
-}
-
-/// Точки BGRA как картинка для интерфейса.
-fn picture(px: &[u8], side: i32) -> Option<String> {
-    let text = CryptographicBuffer::EncodeToBase64String(&CryptographicBuffer::CreateFromByteArray(&bmp(px, side, side)).ok()?).ok()?;
-    Some(format!("data:image/bmp;base64,{text}"))
 }
 
 /// Программа из списка.
@@ -399,7 +385,8 @@ pub fn watch(p: EventLoopProxy<Msg>, commands: Receiver<Cmd>) {
     }
     let say = |v: Value| p.send_event(Msg::ToUi(v)).is_ok();
     let mut known: Vec<(String, String)> = Vec::new();
-    let mut icons: HashMap<String, Option<String>> = HashMap::new();
+    // чьи значки островок уже получил; false: значка у программы нет
+    let mut sent: HashMap<String, bool> = HashMap::new();
     // первый список готовим заранее, но не мешаем запуску: позже и в последнюю очередь
     let mut wait = Duration::from_secs(12);
     let speed = |p| unsafe {
@@ -441,11 +428,16 @@ pub fn watch(p: EventLoopProxy<Msg>, commands: Receiver<Cmd>) {
             Cmd::Power(what) => power(&what),
             Cmd::Open => {
                 let list: Vec<_> = windows().into_iter().take(10).map(|(h, title)| {
-                    let app = window_app(h).map(|a| format!("shell:AppsFolder\\{a}"));
-                    let url = [app, window_exe(h)].into_iter().flatten().find_map(|key| {
-                        icons.entry(key.clone()).or_insert_with(|| unsafe { SHCreateItemFromParsingName::<_, _, IShellItem>(&HSTRING::from(&key), None).ok().and_then(|i| icon(&i, SIDE)) }).clone()
+                    let app = window_app(h).map(|a| (format!("shell:AppsFolder\\{a}"), a));
+                    let exe = window_exe(h).map(|e| (e.clone(), e));
+                    let pic = [app, exe].into_iter().flatten().find_map(|(path, id)| {
+                        let ok = *sent.entry(id.clone()).or_insert_with(|| {
+                            let pic = by_path(&path).and_then(|i| pixels(&i, &[SIDE]).pop());
+                            pic.map(|p| crate::isle::pics(vec![(format!("app:{id}"), p)])).is_some()
+                        });
+                        ok.then(|| format!("app:{id}"))
                     });
-                    json!({"h": h.0 as i64, "title": title, "url": url})
+                    json!({"h": h.0 as i64, "title": title, "pic": pic})
                 }).collect();
                 if !say(json!({"t": "wins", "list": list})) {
                     return;
@@ -465,9 +457,17 @@ pub fn watch(p: EventLoopProxy<Msg>, commands: Receiver<Cmd>) {
                             c => queue.push_back(c),
                         }
                     }
-                    let list: Vec<_> = part.iter().filter_map(|a| Some(json!({"id": a.id, "url": icon(&a.item, SIDE)?}))).collect();
-                    if !say(json!({"t": "icons", "list": list})) {
-                        return;
+                    let mut list = Vec::new();
+                    for a in part {
+                        if sent.get(&a.id) == Some(&true) {
+                            continue;
+                        }
+                        let pic = pixels(&a.item, &[SIDE]).pop();
+                        sent.insert(a.id.clone(), pic.is_some());
+                        list.extend(pic.map(|p| (format!("app:{}", a.id), p)));
+                    }
+                    if !list.is_empty() {
+                        crate::isle::pics(list);
                     }
                     std::thread::sleep(Duration::from_millis(15));
                 }
@@ -573,7 +573,7 @@ pub fn probe() -> String {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
     }
     let all = apps().unwrap_or_default();
-    let pictures = all.iter().filter(|a| icon(&a.item, SIDE).is_some()).count();
+    let pictures = all.iter().filter(|a| points(&a.item, 48, SIIGBF_ICONONLY).is_some()).count();
     format!("{} apps, {pictures} icons, {} windows", all.len(), windows().len())
 }
 
