@@ -376,7 +376,7 @@ impl Isle {
             hx += heart;
         }
         let tip = if self.pet_on { "Гладьте курсором или возьмите мышью" } else { "Питомец спрятан" };
-        p.text(tip, TEXT.size(120), r(x, a.y + 31.8, 232.0, 16.0), DIM);
+        p.text(tip, TEXT.size(120), r(x, a.y + 32.05, 232.0, 16.0), DIM);
         let mut bx = x;
         for (key, text) in [("feed", format!("{food} Угостить")), ("ball", "🎾 Мяч".into()), ("trick", "Номер".into())] {
             let s = TEXT.size(120);
