@@ -190,6 +190,7 @@ unsafe fn run() {
         }
         moving = live;
         if !live {
+            with(|i| i.p.as_mut().map(|p| p.doze()).is_some());
             MsgWaitForMultipleObjectsEx(None, wake, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
         }
     }

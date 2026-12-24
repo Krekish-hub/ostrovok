@@ -4,13 +4,13 @@
 use crate::sys::Flag;
 use crate::{log, sensors, start, tasks, Msg};
 use serde_json::json;
-use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicIsize, AtomicU32, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 use tao::event_loop::EventLoopProxy;
 use windows::Win32::Foundation::*;
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::Threading::*;
-use windows::Win32::UI::WindowsAndMessaging::{GetWindowThreadProcessId, InternalGetWindowText};
+use windows::Win32::UI::WindowsAndMessaging::{GetWindowThreadProcessId, InternalGetWindowText, IsIconic, ShowWindowAsync, SW_MINIMIZE};
 
 /// Идёт игра, и уже не первую минуту: пора поглядывать на видеокарту.
 static ON: Flag = Flag::new();
@@ -18,6 +18,30 @@ static ON: Flag = Flag::new();
 static HOT: AtomicU32 = AtomicU32::new(0);
 /// Сколько уведомлений пришло с прошлого взгляда.
 pub static NOTES: AtomicUsize = AtomicUsize::new(0);
+
+/// Окно игры, которая сейчас занимает весь экран; 0: её нет.
+static FRONT: AtomicIsize = AtomicIsize::new(0);
+
+/// Впереди игра на весь экран.
+pub fn on() -> bool {
+    FRONT.load(Ordering::Relaxed) != 0
+}
+
+/// Свернуть игру, как это сделала бы Windows по своей клавише. Одни сворачиваются сами, потеряв клавиатуру, других просим.
+/// false: игра с правами администратора просьбу не услышала или занята.
+pub fn tuck() -> bool {
+    let h = HWND(FRONT.load(Ordering::Relaxed) as _);
+    unsafe {
+        if !h.is_invalid() && !IsIconic(h).as_bool() {
+            let _ = ShowWindowAsync(h, SW_MINIMIZE);
+            let since = Instant::now();
+            while !IsIconic(h).as_bool() && since.elapsed() < Duration::from_millis(300) {
+                std::thread::sleep(Duration::from_millis(4));
+            }
+        }
+        !h.is_invalid() && IsIconic(h).as_bool()
+    }
+}
 
 /// Короче не считается: заглянули и вышли.
 const LEAST: f64 = 300.0;
@@ -109,6 +133,7 @@ impl Games {
             long = r.secs > self.least.min(60.0);
         }
         ON.set(long);
+        FRONT.store(front.filter(|_| self.all.iter().any(|r| r.pid == now)).map_or(0, |h| h.0 as isize), Ordering::Relaxed);
         if let Some(n) = self.all.iter().position(|r| r.pid != now && !alive(r.pid, &r.path)) {
             let r = self.all.swap_remove(n);
             if r.secs >= self.least {
