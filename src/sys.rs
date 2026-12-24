@@ -274,6 +274,7 @@ pub fn watch_system(p: Proxy) {
     let mut game: Option<isize> = None;
     let mut busy = None;
     let mut sent = Value::Null;
+    let mut games = crate::game::Games::new();
     loop {
         sleep(Duration::from_millis(1000));
         let now = cpu_times();
@@ -299,6 +300,7 @@ pub fn watch_system(p: Proxy) {
                 GetSystemMetrics(SM_CMONITORS) > 1 && IsWindowVisible(w).as_bool() && !IsIconic(w).as_bool() && covers_monitor(w)
             })
         };
+        games.turn(game.map(|g| HWND(g as _)), &p);
         let now = game.map(|g| corner(HWND(g as _)));
         if now != busy {
             busy = now;
@@ -495,6 +497,7 @@ pub fn watch_notifications(p: Proxy) {
                 if n.Id().is_ok_and(|id| !old.contains(&id)) {
                     if let Ok(v) = describe(n) {
                         ui(&p, v);
+                        crate::game::NOTES.fetch_add(1, Ordering::Relaxed);
                     }
                 }
             }

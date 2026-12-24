@@ -23,13 +23,26 @@ const RING: u8 = 3;
 
 /// Уведомление Windows.
 #[derive(Clone, Default)]
-struct News {
+pub(super) struct News {
     app: String,
     title: String,
     text: String,
     at: String,
     /// Имя картинки в `pics`.
     icon: Option<String>,
+}
+
+impl News {
+    /// Только имя и картинка, без самого уведомления.
+    pub(super) fn new(app: &str, icon: Option<&str>) -> News {
+        News { app: app.into(), icon: icon.map(String::from), ..News::default() }
+    }
+    pub(super) fn name(&self) -> &str {
+        &self.app
+    }
+    pub(super) fn icon(&self) -> Option<&str> {
+        self.icon.as_deref()
+    }
 }
 
 /// Что на плашке обновления: просто слова, вопрос с кнопками, идёт загрузка, уже обновились.
@@ -68,6 +81,7 @@ pub struct Pops {
     /// Файл держали прямо над островком. Пока вид уходит, помним последнее.
     over: bool,
     pub gear: gear::Gear,
+    pub after: after::After,
 }
 
 /// Движение по точкам, как @keyframes: `t` от 0 до 1, между соседними точками ease-in-out.
@@ -117,7 +131,7 @@ pub(super) fn lines(p: &mut Paint, (x, y): (f32, f32), w: f32, all: &[(&str, S, 
 }
 
 /// Значок программы, а без него первая буква её имени.
-fn avatar(p: &mut Paint, pics: &mut ui::Pics, a: R, round: f32, size: u16, n: &News) {
+pub(super) fn avatar(p: &mut Paint, pics: &mut ui::Pics, a: R, round: f32, size: u16, n: &News) {
     if let Some(b) = n.icon.as_deref().and_then(|id| pics.at(p, id, a.w)) {
         p.fill(a, round, 0x2c2c30ff);
         return p.image(&b, a, round, 1.0);
@@ -174,6 +188,7 @@ impl Isle {
         match n {
             OFFER => self.offer(),
             LABEL => self.pops.said = None,
+            after::AFTER => self.after_show(),
             FRESH if self.pop != Some(Done) => {
                 let now = format!("Теперь версия {}", self.pref("version").as_str().unwrap_or(""));
                 self.updated("Островок обновлён", &now, Mode::Fresh, 4.5);
@@ -202,6 +217,7 @@ impl Isle {
                 _ => t < 6.9,
             },
             Device => self.gear_moves(),
+            Game => t < 1.7,
             Done => {
                 // пока колокольчик ждёт следующего круга, кадры не нужны
                 let wait = 1.1 - t % 1.1;
@@ -217,6 +233,7 @@ impl Isle {
     pub(super) fn pops_click(&mut self, k: Key) {
         match k.1 {
             "later" => self.unpop(),
+            "missed" => self.show(Tab::Notes),
             "go" => self.fetch(),
             "yes" => {
                 self.store("share", json!(true));
@@ -482,7 +499,7 @@ impl Isle {
         let n = &self.pops;
         json!({
             "list": n.list.iter().map(|n| json!([n.app, n.title, n.text, n.at, n.icon])).collect::<Vec<_>>(), "new": n.new, "denied": n.denied, "note": n.note.title,
-            "power": [n.power.0, n.power.1], "label": self.update_label(), "update": [n.name, n.sub, format!("{:?}", n.mode)], "gear": self.gear_report(),
+            "power": [n.power.0, n.power.1], "label": self.update_label(), "update": [n.name, n.sub, format!("{:?}", n.mode)], "gear": self.gear_report(), "after": self.after_report(),
             "pics": n.list.iter().filter_map(|n| n.icon.as_deref()).filter(|id| self.pics.has(id)).count(),
         })
     }

@@ -9,6 +9,7 @@ use serde_json::{json, Map, Value};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use windows::Win32::Foundation::HWND;
 
+mod after;
 mod anim;
 mod cover;
 mod draw;
@@ -106,9 +107,11 @@ enum Scene {
     Done,
     /// Живые события.
     Live,
+    /// Карточка после игры.
+    Game,
 }
 use Scene::*;
-const SCENES: [Scene; 13] = [Idle, Peek, Track, Open, Drop, Note, Vol, Bright, Power, Device, Update, Done, Live];
+const SCENES: [Scene; 14] = [Idle, Peek, Track, Open, Drop, Note, Vol, Bright, Power, Device, Update, Done, Live, Game];
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Tab {
@@ -511,7 +514,7 @@ impl Isle {
                 Due::Clock => self.tick(),
                 Due::Timer => self.count(),
                 Due::Blink => self.blink(),
-                Due::Pop if self.hover && self.pop == Some(Note) => self.popup(Note, 1.2),
+                Due::Pop if self.hover && matches!(self.pop, Some(Note | Game)) => self.popup(self.pop.unwrap_or(Note), 1.2),
                 Due::Pop if self.hover && self.pop == Some(Live) => self.popup(Live, 0.6),
                 Due::Pop => self.unpop(),
                 Due::Leave | Due::Forget if self.hover => {}
@@ -591,6 +594,7 @@ impl Isle {
             Update => (392.0, 72.0, 30.0),
             Done => (350.0, 72.0, 30.0),
             Live => self.events_size(),
+            Game => (self.after_wide(), 82.0, 32.0),
         };
         for (n, v) in self.views.iter_mut().enumerate() {
             v.show(now, n == self.scene as usize, still);
@@ -619,6 +623,7 @@ impl Isle {
             Power => Some(if self.sys["ac"] == true { 0x3ddc7530 } else { 0xff5d5530 }),
             Done => Some(0xffa63038),
             Live => Some(self.events_glow()),
+            Game => Some(0xa98bff34),
             Track => self.tune_glow(),
             Open if self.tab == Tab::Music => self.tune_glow(),
             _ => None,
@@ -1209,6 +1214,7 @@ impl Isle {
             Some(Power) => self.show(Tab::Home),
             Some(Done) => {}
             Some(Live) => self.events_open(),
+            Some(Game) => self.unpop(),
             _ if self.open => {}
             Some(Track) => self.show(Tab::Music),
             _ => self.show(if self.timer.is_some() { Tab::Timer } else if self.alive { Tab::Music } else { Tab::Home }),
@@ -1374,6 +1380,7 @@ impl Isle {
                 self.later(Due::Forget, 2.5);
             }
             "share" if v["ask"] == true => self.pops_heard(v),
+            "game" => self.after_heard(v),
             "report" | "share" => self.options_heard(v),
             "file" | "gone" | "dragged" => self.shelf_heard(v),
             "keeps" => {

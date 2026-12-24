@@ -10,6 +10,7 @@ mod events;
 mod field;
 mod files;
 mod folders;
+mod game;
 mod instead;
 mod isle;
 mod legacy;
@@ -393,6 +394,7 @@ fn main() {
                     spawn(&proxy, "audio watch", audio::watch);
                     spawn(&proxy, "mouse watch", mouse::watch);
                     spawn(&proxy, "sensors watch", sensors::watch);
+                    spawn(&proxy, "game heat", |_| game::heat());
                     spawn(&proxy, "sys watch_meter", sys::watch_meter);
                     spawn(&proxy, "start watch_hotkey", start::watch_hotkey);
                     spawn(&proxy, "dock watch_cursor", |_| dock::watch_cursor());

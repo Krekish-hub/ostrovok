@@ -109,7 +109,7 @@ impl Frames {
     }
 }
 
-fn class(h: HWND) -> String {
+pub fn class(h: HWND) -> String {
     let mut c = [0u16; 40];
     let n = unsafe { GetClassNameW(h, &mut c) }.max(0) as usize;
     String::from_utf16_lossy(&c[..n])
