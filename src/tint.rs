@@ -239,6 +239,15 @@ mod tests {
         assert_eq!(main(&[]), Tint::new(0.0, 0.0));
     }
 
+    /// Цвет настоящих обоев и сколько на это ушло: `cargo test -- --ignored paper --nocapture`.
+    #[test]
+    #[ignore]
+    fn paper() {
+        let at = std::time::Instant::now();
+        let t = read().unwrap();
+        println!("{:08x} {:08x} {:08x} за {} мс", t.acc, t.mid, t.deep, at.elapsed().as_millis());
+    }
+
     #[test]
     fn readable() {
         // белые буквы на островке и тёмные на кнопке видны при любом оттенке

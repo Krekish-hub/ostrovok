@@ -7,7 +7,6 @@ const INK: C = 0xf5f5f7ff;
 const DIM: C = 0x98989fff;
 const FILL: C = 0xffffff1c;
 const WARN: C = 0xff5d55ff;
-const CARD: C = 0x0f0f12fa;
 /// Шаг значков у часов и самый высокий список в быстрых настройках.
 const CELL: f32 = 3.4;
 const LIST: f32 = 11.5;
@@ -327,7 +326,7 @@ impl View {
         p.push((a.x + w / 2.0, a.bottom()), (s, s), (0.0, 12.0 * (1.0 - k)));
         p.alpha = (k * 1.5).min(1.0);
         p.cast(r(a.x + 0.8 * e, a.y + 1.8 * e, a.w - 1.6 * e, a.h - 1.6 * e), round - 0.8 * e, 1.4 * e, 0.8);
-        p.fill(a, round, CARD);
+        p.fill(a, round, self.card);
         p.border(a, round, 1.0, 0xffffff1c);
         if on {
             self.hits.push(Hit { a, id: Id::Leaf(what) });

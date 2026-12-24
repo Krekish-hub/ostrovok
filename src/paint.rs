@@ -909,8 +909,11 @@ impl Paint {
             dev.Clear(Some(&color(0, 1.0)));
             let k = px as f32 / 96.0;
             dev.SetTransform(&Matrix3x2 { M11: k, M12: 0.0, M21: 0.0, M22: k, M31: 0.0, M32: 0.0 });
-            dev.FillGeometry(&back, &grad(0x5b93e8ff, 0x4a7fd4ff, 16.0, 69.0)?, None);
-            dev.FillGeometry(&front, &grad(0x9cc6ffff, 0x6ea8ffff, 31.0, 81.0)?, None);
+            // папка того же цвета, что и кнопки. Обычный голубой подобран вручную
+            let acc = crate::tint::acc();
+            let own = |usual: C, to: C, k: f32| if acc == crate::tint::ACCENTS[0] { usual } else { mix(acc, to, k) };
+            dev.FillGeometry(&back, &grad(own(0x5b93e8ff, 0x000000ff, 0.16), own(0x4a7fd4ff, 0x000000ff, 0.26), 16.0, 69.0)?, None);
+            dev.FillGeometry(&front, &grad(own(0x9cc6ffff, 0xffffffff, 0.3), own(0x6ea8ffff, acc, 0.0), 31.0, 81.0)?, None);
             dev.DrawGeometry(&edge, &dev.CreateSolidColorBrush(&color(0xffffff80, 1.0), None)?, 1.4, None);
             dev.EndDraw(None, None)?;
             dev.SetTarget(None);
