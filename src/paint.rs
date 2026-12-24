@@ -1,6 +1,7 @@
 //! Рисование без веб-страницы: Direct2D рисует видеокартой, DirectWrite пишет, DirectComposition кладёт кадр
 //! на прозрачное окно, под которым Windows показывает матовое стекло.
 use std::collections::HashMap;
+use std::mem::ManuallyDrop;
 use windows::core::{w, Interface, Result, HSTRING, PCWSTR};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Direct2D::Common::*;
@@ -739,6 +740,37 @@ impl Paint {
         self.push((0.0, 0.0), (k, k), (a.x, a.y));
         unsafe { self.dc.DrawGeometry(&g, self.ink(c), bold, &self.round) };
         self.pop();
+    }
+
+    /// Значок, прорисованный на долю `part` своей длины, как `pathLength` вместе со `stroke-dashoffset`: каждая линия идёт от своего начала.
+    pub fn trace(&mut self, shape: &'static str, a: R, c: C, bold: f32, part: f32) {
+        if part >= 1.0 {
+            return self.icon(shape, a, c, bold);
+        }
+        let Some(g) = self.shape(shape).filter(|_| part > 0.0) else { return };
+        let k = a.w / 24.0;
+        unsafe {
+            let Ok(long) = g.ComputeLength(None, 0.05) else { return };
+            // одна черта и бесконечный пропуск; меряются они толщиной линии
+            let how = D2D1_STROKE_STYLE_PROPERTIES1 { startCap: D2D1_CAP_STYLE_ROUND, endCap: D2D1_CAP_STYLE_ROUND, dashCap: D2D1_CAP_STYLE_ROUND, lineJoin: D2D1_LINE_JOIN_ROUND, miterLimit: 4.0, dashStyle: D2D1_DASH_STYLE_CUSTOM, ..Default::default() };
+            let Ok(pen) = self.d2.CreateStrokeStyle(&how, Some(&[long * part / bold, 1e4])) else { return };
+            self.push((0.0, 0.0), (k, k), (a.x, a.y));
+            self.dc.DrawGeometry(&g, self.ink(c), bold, &pen);
+            self.pop();
+        }
+    }
+
+    /// Рисует `f` только внутри залитого контура `shape`, в его же точках.
+    pub fn inside(&mut self, shape: &'static str, f: impl FnOnce(&mut Paint)) {
+        let Some(g) = self.shape(shape).and_then(|g| g.cast::<ID2D1Geometry>().ok()) else { return };
+        let all = D2D_RECT_F { left: -1e6, top: -1e6, right: 1e6, bottom: 1e6 };
+        let mut how = D2D1_LAYER_PARAMETERS1 { contentBounds: all, geometricMask: ManuallyDrop::new(Some(g)), maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, maskTransform: Matrix3x2::identity(), opacity: 1.0, ..Default::default() };
+        unsafe {
+            self.dc.PushLayer(&how, None);
+            ManuallyDrop::drop(&mut how.geometricMask);
+            f(self);
+            self.dc.PopLayer();
+        }
     }
 
     /// Залитый рисунок из того же короткого языка, в своих точках.

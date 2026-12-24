@@ -529,6 +529,7 @@ impl Isle {
             "cover": self.cover.as_ref().map(|c| format!("{:08x}", c.tone)), "pet": self.pet.report(now), "sent": *SENT.lock().unwrap(), "paces": self.paces, "press": self.press.x(now),
             "due": self.due.iter().map(|d| d.1 - now).collect::<Vec<_>>(), "solid": self.solid,
             "tab": format!("{:?}", self.tab), "open": self.open, "pop": self.pop.map(|p| format!("{p:?}")), "near": self.near, "over": self.over, "held": self.launch_held(),
+            "pops": self.pops_report(),
             "hot": self.ui.over.map(|k| (k.1, k.2)), "keep": self.keep, "vol": self.loud.vol, "bright": self.loud.bright,
             "hits": self.ui.hits.iter().map(|(a, k, kind)| json!([k.1, k.2, a.x, a.y, a.w, a.h, format!("{kind:?}")])).collect::<Vec<_>>(),
         });

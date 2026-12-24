@@ -41,6 +41,12 @@ impl Cover {
     }
 }
 
+/// Любая картинка из файла, обрезанная до квадрата. Тоже не из потока окна.
+pub fn square(file: &[u8]) -> Option<Pic> {
+    let (px, side) = unsafe { decode(file) }.ok()?;
+    Some(std::sync::Arc::new((px, side, side)))
+}
+
 unsafe fn decode(bytes: &[u8]) -> Result<(Vec<u8>, u32)> {
     let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
     let make: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;

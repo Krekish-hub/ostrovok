@@ -221,7 +221,7 @@ impl Isle {
         let (hot, k) = (self.ui.warm(key), self.ui.sink(key, 0.94));
         p.push(a.mid(), (k, k), (0.0, 0.0));
         p.fill(a, a.h / 2.0, mix(how.bg, how.hot, hot));
-        p.text(t, S { align: Align::Mid, ..how.s }, a, how.ink);
+        p.text(t, S { align: Align::Mid, ..how.s }, R { y: a.y - draw::lift(how.s), ..a }, how.ink);
         p.pop();
     }
 
