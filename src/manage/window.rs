@@ -1,6 +1,6 @@
 //! Окно диспетчера и его связь с Windows: сообщения, потоки с данными и значками, показ по просьбе других процессов.
 use super::*;
-use crate::view::window::{down, front, inner, make, quiet, scale_of, seat, still};
+use crate::view::window::{down, easy, front, inner, make, quiet, scale_of, seat, still};
 use crate::{files, tasks};
 use std::cell::RefCell;
 use std::os::windows::process::CommandExt;
@@ -263,15 +263,7 @@ impl View {
         }
         (self.w, self.tall, self.scale) = (size.0 as f32 / k, size.1 as f32 / k, k);
         // строки и графики двигаются сами каждую секунду: без человека им хватает 100–120 кадров
-        let mut mode = DEVMODEW { dmSize: size_of::<DEVMODEW>() as u16, ..Default::default() };
-        let mut screen = MONITORINFOEXW::default();
-        screen.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
-        self.easy = unsafe {
-            GetMonitorInfoW(MonitorFromWindow(self.h, MONITOR_DEFAULTTONEAREST), &mut screen as *mut _ as _).as_bool()
-                && EnumDisplaySettingsW(PCWSTR(screen.szDevice.as_ptr()), ENUM_CURRENT_SETTINGS, &mut mode).as_bool()
-        }
-        .then(|| (mode.dmDisplayFrequency / 100).clamp(1, 4))
-        .unwrap_or(1);
+        self.easy = easy(self.h);
         if self.p.as_mut().is_some_and(|p| p.resize(size, k).is_err()) {
             self.p = None;
         }

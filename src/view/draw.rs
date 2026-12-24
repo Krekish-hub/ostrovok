@@ -1160,7 +1160,7 @@ impl View {
                     t.push_str("\n\n… показано начало файла");
                 }
                 p.fill(v, 14.0, 0x0f0f12ff);
-                let s = S { size: 130, weight: 400, align: Align::Left, mono: true, num: false, lines: 0 };
+                let s = S { size: 130, weight: 400, align: Align::Left, mono: true, num: false, show: false, lines: 0 };
                 let (w, inner) = (v.w - 40.0, r(v.x, v.y + 6.0, v.w, v.h - 12.0));
                 let tall = p.measure(&t, s, w).1 + 16.0;
                 l.tall = (tall - inner.h).max(0.0);

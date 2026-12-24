@@ -1,0 +1,421 @@
+//! Питомец. Рисунки лежат в `pets.json`: пути, цвета и какая часть чем двигает. Клетка 32 на 32, ноги у y=28.
+use super::anim::*;
+use crate::paint::{Ink, Paint, Stamp, C};
+use serde_json::Value;
+use std::sync::OnceLock;
+
+
+/// Что с этой частью бывает.
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Plain,
+    /// Открытые глаза: моргают, а когда питомец радуется или спит, их нет.
+    Open,
+    Smile,
+    Shut,
+    Mouth,
+    Wag,
+    Flap(f32),
+    Bulb,
+}
+
+struct Part {
+    d: String,
+    fill: Option<C>,
+    /// Заливка цветом самого питомца.
+    body: bool,
+    line: Option<(C, f32)>,
+    kind: Kind,
+    /// Вокруг чего поворачивается.
+    at: (f32, f32),
+    /// Двигается вместе со взглядом.
+    eyes: bool,
+    m: Option<[f32; 6]>,
+    /// Заливка и линия, готовые к рисованию.
+    ready: Option<(Option<Stamp>, Option<Stamp>)>,
+}
+
+pub struct Pet {
+    pub id: String,
+    pub wear: String,
+    parts: Vec<Part>,
+    tint: (C, C),
+    /// Место на островке: от его середины и верха.
+    x: Tw,
+    y: Tw,
+    s: Tw,
+    seen: Tw,
+    pub on: bool,
+    jump: Option<Act>,
+    blink: Option<(f64, u8)>,
+    /// Хвост, крылья и лампочка: когда начали и сколько раз.
+    fidget: Option<(f64, u8)>,
+    look: (Tw, Tw),
+    pub joy: f64,
+    pub nap: bool,
+    flat: (Tw, Tw),
+    /// Под музыку: на сколько подпрыгнул и наклонился.
+    pub sway: (f32, f32),
+    puffs: Vec<Puff>,
+    trick: &'static str,
+}
+
+/// Сердечко, капля или искра: вылетает и гаснет.
+struct Puff {
+    kind: usize,
+    at: f64,
+    long: f32,
+    from: (f32, f32),
+    side: f32,
+    up: f32,
+    size: f32,
+}
+
+/// Что вылетает: рисунок в клетке 14 на 14 и цвет.
+const PUFFS: [(&str, C); 6] = [
+    ("M7 12.5C2 9 1 6.5 1 4.6 1 1.5 5 .6 7 3.5 9 .6 13 1.5 13 4.6 13 6.5 12 9 7 12.5Z", 0xff6fa8ff),
+    ("M7 1.5C9.4 4.8 10.8 6.7 10.8 8.7A3.8 3.8 0 0 1 3.2 8.7C3.2 6.7 4.6 4.8 7 1.5Z", 0x7fc3ffff),
+    ("M7 .8L8.7 5L13.2 5.3L9.7 8.2L10.8 12.6L7 10.2L3.2 12.6L4.3 8.2L.8 5.3L5.3 5Z", 0xffd45eff),
+    ("M8.5 .5L2.5 8H6.2L5.2 13.5L11.5 5.8H7.7Z", 0x7ff3ffff),
+    ("O7 7 3.5", 0x5fe0a4ff),
+    ("O7 7 5", 0xcbbcffb3),
+];
+/// Крупнее двух клеток питомец не бывает, с запасом на прыжок.
+const BIG: f32 = 2.4;
+
+const HEART: usize = 0;
+const DROP: usize = 1;
+const STAR: usize = 2;
+const SPARK: usize = 3;
+const JELLY: usize = 4;
+const BOO: usize = 5;
+
+fn all() -> &'static Value {
+    static ALL: OnceLock<Value> = OnceLock::new();
+    ALL.get_or_init(|| serde_json::from_str(include_str!("pets.json")).unwrap_or_default())
+}
+
+/// «#rrggbbaa».
+fn tone(v: &Value) -> Option<C> {
+    let t = v.as_str()?.strip_prefix('#')?;
+    let n = u32::from_str_radix(t, 16).ok()?;
+    Some(if t.len() == 6 { n << 8 | 255 } else { n })
+}
+
+fn part(v: &Value) -> Part {
+    let n = |v: &Value| v.as_f64().unwrap_or(0.0) as f32;
+    let list = |v: &Value| v.as_array().map(|l| l.iter().map(n).collect::<Vec<_>>());
+    Part {
+        d: v["d"].as_str().unwrap_or("").into(),
+        fill: tone(&v["f"]),
+        body: v["f"].as_str().is_some_and(|f| f.starts_with("body")),
+        line: tone(&v["s"]).map(|c| (c, n(&v["w"]))),
+        kind: match v["g"].as_str().unwrap_or("") {
+            "open" => Kind::Open,
+            "smile" => Kind::Smile,
+            "shut" => Kind::Shut,
+            "mouth" => Kind::Mouth,
+            "wag" => Kind::Wag,
+            "flap" => Kind::Flap(1.0),
+            "flapr" => Kind::Flap(-1.0),
+            "bulb" => Kind::Bulb,
+            _ => Kind::Plain,
+        },
+        at: list(&v["at"]).filter(|l| l.len() == 2).map_or((16.0, 28.0), |l| (l[0], l[1])),
+        eyes: v["e"] == 1,
+        m: list(&v["m"]).and_then(|l| l.try_into().ok()),
+        ready: None,
+    }
+}
+
+impl Pet {
+    pub fn new(id: &str, wear: &str) -> Pet {
+        let still = Tw::at(0.0);
+        let mut p = Pet {
+            id: String::new(), wear: String::new(), parts: Vec::new(), tint: (0, 0), x: still, y: Tw::at(20.0), s: Tw::at(0.375), seen: still, on: false,
+            jump: None, blink: None, fidget: None, look: (still, still), joy: 0.0, nap: false, flat: (Tw::at(1.0), Tw::at(1.0)), sway: (0.0, 0.0), puffs: Vec::new(), trick: "",
+        };
+        p.dress(id, wear);
+        p
+    }
+
+    pub fn dress(&mut self, id: &str, wear: &str) {
+        let id = if all()["pets"][id].is_object() { id } else { "cloud" };
+        if (self.id.as_str(), self.wear.as_str()) == (id, wear) {
+            return;
+        }
+        let pet = &all()["pets"][id];
+        self.trick = pet["trick"].as_str().unwrap_or("");
+        self.tint = (tone(&pet["from"]).unwrap_or(!0), tone(&pet["to"]).unwrap_or(!0));
+        let on = &all()["wear"][wear]["on"][id];
+        self.parts = [&pet["parts"], on].into_iter().filter_map(|l| l.as_array()).flatten().map(part).collect();
+        (self.id, self.wear) = (id.into(), wear.into());
+    }
+
+    /// Видеокарта сменилась: пути строятся заново.
+    pub fn fresh(&mut self) {
+        self.parts.iter_mut().for_each(|p| p.ready = None);
+    }
+
+    /// Садится на место `at` размером `side`. None: места нет, ныряет вниз.
+    pub fn sit(&mut self, now: f64, at: Option<(f32, f32, f32)>, calm: bool) {
+        let was = self.on;
+        self.on = at.is_some();
+        let (x, y, s) = at.map_or((self.x.b, if was { self.y.b + 16.0 } else { self.y.b }, if was { self.s.b * 0.5 } else { self.s.b }), |(x, y, side)| (x, y, side / 32.0));
+        let (long, how) = if calm { (0.01, LINE) } else if self.on { (0.6, [0.3, 1.35, 0.4, 1.0]) } else { (0.3, EASE_IN) };
+        for (t, v) in [(&mut self.x, x), (&mut self.y, y), (&mut self.s, s)] {
+            t.go(now, v, long, 0.0, how);
+        }
+        self.seen.go(now, self.on as u8 as f32, if self.on { 0.2 } else { 0.18 }, 0.0, EASE);
+    }
+
+    pub fn place(&self) -> (f32, f32, f32) {
+        (self.x.b, self.y.b, self.s.b)
+    }
+
+    pub fn has(&self, x: f32, y: f32) -> bool {
+        let half = 16.0 * self.s.b;
+        self.on && (x - self.x.b).abs() < half && (y - self.y.b).abs() < half
+    }
+
+    pub fn hop(&mut self, now: f64, high: f32) {
+        self.act(now, 0.64, LINE, vec![
+            (0.0, REST, EASE_OUT), (0.16, pose(0.0, 0.0, 1.16, 0.76), [0.2, 0.7, 0.4, 1.0]), (0.45, pose(-high, 0.0, 0.92, 1.12), [0.6, 0.0, 0.8, 0.4]),
+            (0.72, pose(0.0, 0.0, 1.14, 0.8), EASE_OUT), (0.87, pose(0.0, 0.0, 0.97, 1.05), LINE), (1.0, REST, LINE),
+        ]);
+    }
+
+    /// Гладят: жмурится и покачивается.
+    pub fn purr(&mut self, now: f64) {
+        let p = |turn| pose(0.0, turn, 1.07, 0.93);
+        self.act(now, 0.62, EASE_BOTH, vec![(0.0, REST, LINE), (1.0 / 3.0, p(-3.0), LINE), (2.0 / 3.0, p(3.0), LINE), (1.0, REST, LINE)]);
+    }
+
+    fn act(&mut self, now: f64, long: f32, how: Bez, keys: Vec<(f32, Pose, Bez)>) {
+        self.jump = self.on.then_some(Act { keys, at: now, long, how });
+    }
+
+    pub fn wiggle(&mut self, now: f64, times: u8) {
+        if self.on {
+            self.fidget = Some((now, times));
+        }
+    }
+
+    pub fn blink(&mut self, now: f64, times: u8) {
+        if self.on && self.joy <= now && !self.nap {
+            self.blink = Some((now, times));
+        }
+    }
+
+    /// Куда смотрит, до 2,4 вбок и 1,8 вниз.
+    pub fn look(&mut self, now: f64, x: f32, y: f32) {
+        self.look.0.go(now, x, 0.18, 0.0, OUT);
+        self.look.1.go(now, y, 0.18, 0.0, OUT);
+    }
+
+    pub fn sleep(&mut self, now: f64, on: bool) {
+        self.nap = on;
+        self.flat.0.go(now, if on { 1.05 } else { 1.0 }, 0.8, 0.0, OUT);
+        self.flat.1.go(now, if on { 0.9 } else { 1.0 }, 0.8, 0.0, OUT);
+    }
+
+    /// Сердечки. `luck`: случайные числа от 0 до 1.
+    pub fn hearts(&mut self, now: f64, n: u32, luck: &mut dyn FnMut() -> f32) {
+        self.puff(now, HEART, n, 16.0, 26.0, luck);
+    }
+
+    pub fn stars(&mut self, now: f64, n: u32, luck: &mut dyn FnMut() -> f32) {
+        self.puff(now, STAR, n, 34.0, 26.0, luck);
+    }
+
+    /// `high` меньше нуля: падают вниз.
+    fn puff(&mut self, at: f64, kind: usize, n: u32, wide: f32, high: f32, luck: &mut dyn FnMut() -> f32) {
+        let (x, y, s) = self.place();
+        let k = s.clamp(0.7, 1.5);
+        for i in 0..if self.on { n } else { 0 } {
+            let side = ((i as f32 + 0.5) / n as f32 - 0.5) * 2.0 * wide * k + (luck() - 0.5) * 8.0;
+            let up = (high.abs() + luck() * 12.0) * k * high.signum();
+            self.puffs.push(Puff { kind, at: at + i as f64 * 0.055, long: 0.85 + luck() * 0.35, from: (x, y - 8.0 * k), side, up, size: (0.55 + luck() * 0.45) * k });
+        }
+    }
+
+    /// Коронный номер, у каждого свой.
+    pub fn show(&mut self, now: f64, luck: &mut dyn FnMut() -> f32) {
+        const HOW: Bez = [0.3, 0.9, 0.4, 1.0];
+        let (p, trick) = (pose, self.trick);
+        let mut go = |long: f32, how: Bez, keys: &[(f32, Pose)]| self.act(now, long, how, keys.iter().map(|k| (k.0, k.1, LINE)).collect());
+        match trick {
+            "rain" => {
+                go(1.3, HOW, &[(0.0, REST), (0.25, p(-7.0, 0.0, 1.1, 0.94)), (0.75, p(-7.0, 0.0, 1.1, 0.94)), (1.0, REST)]);
+                self.puff(now, DROP, 9, 13.0, -20.0, luck);
+            }
+            "purr" => {
+                let shake: Vec<_> = (0..=16).map(|n| (n as f32 / 16.0, Pose { x: if n % 2 == 0 { -0.7 } else { 0.7 }, ..p(0.0, 0.0, 1.05, 0.96) })).collect();
+                go(0.96, LINE, &shake);
+                self.puff(now, HEART, 4, 16.0, 26.0, luck);
+            }
+            "spin" => {
+                go(0.9, HOW, &[(0.0, REST), (0.14, p(0.0, 0.0, 1.12, 0.8)), (0.5, p(-11.0, 200.0, 1.0, 1.0)), (0.8, p(0.0, 360.0, 1.12, 0.84)), (1.0, p(0.0, 360.0, 1.0, 1.0))]);
+                self.puff(now, STAR, 4, 16.0, 26.0, luck);
+            }
+            "flap" => {
+                go(1.15, HOW, &[(0.0, REST), (0.4, p(-13.0, -5.0, 1.0, 1.0)), (0.7, p(-9.0, 5.0, 1.0, 1.0)), (0.88, p(0.0, 0.0, 1.1, 0.86)), (1.0, REST)]);
+                self.wiggle(now, 5);
+                self.puff(now, STAR, 3, 16.0, 26.0, luck);
+            }
+            "splat" => {
+                go(1.05, HOW, &[(0.0, REST), (0.28, p(-12.0, 0.0, 0.8, 1.25)), (0.5, p(0.0, 0.0, 1.55, 0.38)), (0.68, p(0.0, 0.0, 0.78, 1.3)), (0.84, p(0.0, 0.0, 1.12, 0.88)), (1.0, REST)]);
+                self.puff(now + 0.48, JELLY, 7, 26.0, 12.0, luck);
+            }
+            "vanish" => {
+                let gone = |y, k| Pose { seen: 0.0, ..p(y, 0.0, k, k) };
+                go(1.5, HOW, &[(0.0, REST), (0.3, gone(-6.0, 1.35)), (0.62, gone(0.0, 0.3)), (0.84, p(0.0, 0.0, 1.14, 1.14)), (1.0, REST)]);
+                self.puff(now, BOO, 6, 22.0, 26.0, luck);
+            }
+            "boot" => {
+                go(1.1, HOW, &[(0.0, REST), (0.12, p(0.0, -8.0, 1.0, 1.0)), (0.24, p(0.0, 8.0, 1.0, 1.0)), (0.5, p(-9.0, 0.0, -1.0, 1.0)), (0.75, p(-9.0, 0.0, 1.0, 1.0)), (1.0, REST)]);
+                self.wiggle(now, 4);
+                self.puff(now, SPARK, 5, 20.0, 26.0, luck);
+            }
+            _ => {
+                go(1.0, HOW, &[(0.0, REST), (0.3, p(0.0, 0.0, -1.0, 1.0)), (0.6, p(0.0, -10.0, -1.0, 1.0)), (1.0, REST)]);
+                self.wiggle(now, 3);
+                self.puff(now, STAR, 3, 16.0, 26.0, luck);
+            }
+        }
+    }
+
+    /// Ещё движется. Кадры сейчас не нужны: false.
+    pub fn busy(&mut self, now: f64) -> bool {
+        let over = |a: &Option<Act>| a.as_ref().is_some_and(|a| now >= a.at + a.long as f64);
+        if over(&self.jump) {
+            self.jump = None;
+        }
+        self.blink = self.blink.filter(|b| now < b.0 + 0.19 * b.1 as f64);
+        self.fidget = self.fidget.filter(|f| now < f.0 + 0.42 * f.1 as f64 + 0.3);
+        self.puffs.retain(|p| now < p.at + p.long as f64);
+        let moves = [&self.x, &self.y, &self.s, &self.seen, &self.look.0, &self.look.1, &self.flat.0, &self.flat.1].iter().any(|t| t.busy(now));
+        moves || self.jump.is_some() || self.blink.is_some() || self.fidget.is_some() || !self.puffs.is_empty()
+    }
+
+    /// `mid`: середина островка, `top`: его верх.
+    pub fn draw(&mut self, p: &mut Paint, now: f64, mid: f32, top: f32) {
+        let seen = self.seen.x(now);
+        if seen <= 0.004 {
+            return;
+        }
+        let was = p.alpha;
+        let jump = self.jump.as_ref().and_then(|a| a.now(now)).unwrap_or(REST);
+        p.alpha = was * seen * jump.seen;
+        let (x, y, s) = (mid + self.x.x(now), top + self.y.x(now), self.s.x(now));
+        p.bend([s, 0.0, 0.0, s, x - 16.0 * s, y - 16.0 * s]);
+        // прыжок и дыхание считаются от ног
+        const FEET: (f32, f32) = (16.0, 32.0 * 0.88);
+        p.push(FEET, (1.0, 1.0), (jump.x, jump.y));
+        p.spin(FEET, jump.turn);
+        p.push(FEET, (jump.sx, jump.sy), (0.0, 0.0));
+        p.push(FEET, (self.flat.0.x(now), self.flat.1.x(now)), (0.0, 0.0));
+        p.push(FEET, (1.0, 1.0), (0.0, -self.sway.0));
+        p.spin(FEET, self.sway.1);
+        let joy = now < self.joy;
+        // моргание в четыре ступеньки туда и обратно
+        let lid = self.blink.map_or(1.0, |(at, _)| {
+            let t = ((now - at) / 0.19).fract() as f32 * 2.0;
+            let k = if t < 1.0 { t } else { 2.0 - t };
+            1.0 - 0.92 * (k * 4.0).floor() / 4.0
+        });
+        // взмахи: сколько прошло от начала в своих периодах
+        let wave = |long: f64, extra: u8| self.fidget.and_then(|(at, n)| Some((now - at) / long).filter(|t| *t < (n + extra) as f64)).map(|t| t.fract() as f32);
+        let look = (self.look.0.x(now), self.look.1.x(now));
+        for part in &mut self.parts {
+            let shown = match part.kind {
+                Kind::Open => !joy && !self.nap,
+                Kind::Smile => joy,
+                Kind::Shut => self.nap && !joy,
+                Kind::Mouth => false,
+                _ => true,
+            };
+            if !shown {
+                continue;
+            }
+            let turn = match part.kind {
+                Kind::Wag => wave(0.42, 0).map(|t| {
+                    let k = t * 3.0;
+                    let (a, b) = [(0.0, -16.0), (-16.0, 12.0), (12.0, 0.0)][(k as usize).min(2)];
+                    a + (b - a) * k.fract()
+                }),
+                Kind::Flap(side) => wave(0.26, 1).map(|t| 48.0 * side * (1.0 - (t * 2.0 - 1.0).abs())),
+                _ => None,
+            };
+            if part.eyes {
+                p.push((0.0, 0.0), (1.0, 1.0), look);
+            }
+            if part.kind == Kind::Open {
+                p.push(part.at, (1.0, lid), (0.0, 0.0));
+            }
+            if let Some(t) = turn {
+                p.spin(part.at, t);
+            }
+            if let Some(m) = part.m {
+                p.bend(m);
+            }
+            if part.ready.is_none() {
+                let ink = if part.body { Some(Ink::Down(self.tint.0, self.tint.1)) } else { part.fill.map(Ink::Flat) };
+                part.ready = p.path(&part.d).map(|g| (ink.and_then(|i| p.stamp(&g, None, i, BIG)), part.line.and_then(|(c, w)| p.stamp(&g, Some(w), Ink::Flat(c), BIG))));
+            }
+            let glow = wave(0.3, 1).filter(|_| part.kind == Kind::Bulb).map(|t| crate::paint::mix(0xff7a6bff, 0xfff3a0ff, 1.0 - (t * 2.0 - 1.0).abs()));
+            if let Some((fill, line)) = &part.ready {
+                fill.iter().for_each(|s| p.press(s, glow));
+                line.iter().for_each(|s| p.press(s, None));
+            }
+            for _ in 0..part.m.is_some() as u8 + turn.is_some() as u8 + (part.kind == Kind::Open) as u8 + part.eyes as u8 {
+                p.pop();
+            }
+        }
+        (0..7).for_each(|_| p.pop());
+        p.alpha = was;
+        let was = p.alpha;
+        for f in self.puffs.iter().filter(|f| now >= f.at) {
+            let t = bend([0.2, 0.7, 0.4, 1.0], ((now - f.at) / f.long as f64) as f32);
+            // сначала вырастает, потом тает
+            let (k, a, b) = if t < 0.35 { (t / 0.35, (0.4, 0.0, 0.0, 0.0), (0.8, 0.5, 1.0, 1.0)) } else { ((t - 0.35) / 0.65, (0.8, 0.5, 1.0, 1.0), (1.0, 1.0, 0.7, 1.6)) };
+            let m = |a: f32, b: f32| a + (b - a) * k;
+            let (x, y) = (mid + f.from.0 + f.side * m(a.0, b.0), top + f.from.1 - f.up * m(a.1, b.1));
+            let s = f.size * m(a.2, b.2);
+            p.alpha = was * if t < 0.35 { 1.0 } else { 1.0 - k };
+            p.bend([s, 0.0, 0.0, s, x - 7.0 * s, y - 7.0 * s]);
+            p.spin((7.0, 7.0), f.side * m(a.3, b.3));
+            let (d, c) = PUFFS[f.kind];
+            p.figure(d, c);
+            p.pop();
+            p.pop();
+        }
+        p.alpha = was;
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn report(&self, now: f64) -> Value {
+        serde_json::json!({"id": self.id, "wear": self.wear, "on": self.on, "x": self.x.x(now), "y": self.y.x(now), "s": self.s.x(now), "seen": self.seen.x(now), "to": self.place(), "nap": self.nap, "joy": now < self.joy, "act": self.jump.is_some(), "blink": self.blink.is_some(), "puffs": self.puffs.len(), "look": [self.look.0.b, self.look.1.b]})
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn everyone() {
+        let ids: Vec<&String> = all()["pets"].as_object().unwrap().keys().collect();
+        assert_eq!(ids.len(), 8);
+        for id in ids {
+            for wear in ["none", "hat", "bow", "crown", "cap", "glasses"] {
+                let p = Pet::new(id, wear);
+                assert!(p.parts.iter().all(|p| !p.d.is_empty() && (p.fill.is_some() || p.body || p.line.is_some())), "{id} {wear}");
+                assert!([Kind::Open, Kind::Smile, Kind::Shut].iter().all(|k| p.parts.iter().any(|p| p.kind == *k)), "{id}");
+                assert_eq!(p.parts.iter().any(|p| p.m.is_some()), wear != "none", "{id} {wear}");
+            }
+        }
+        assert_eq!(Pet::new("нет такого", "none").id, "cloud");
+    }
+}

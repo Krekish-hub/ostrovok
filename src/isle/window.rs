@@ -1,0 +1,436 @@
+//! Окно островка: поток, сообщения, место на экране.
+use super::*;
+use crate::paint::Card;
+use crate::view::window::{easy, quiet, still};
+use std::cell::RefCell;
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::sync::mpsc::channel;
+use std::sync::Mutex;
+use std::thread::JoinHandle;
+use windows::core::{w, Result, PCWSTR};
+use windows::Win32::Foundation::*;
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::HiDpi::*;
+use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows::Win32::UI::WindowsAndMessaging::*;
+
+const CLASS: PCWSTR = w!("OstrovokIsle");
+const RING: u32 = WM_APP + 7;
+
+static WINDOW: AtomicIsize = AtomicIsize::new(0);
+/// Островок есть или вот-вот будет: сообщения для него складываем.
+static LIVE: AtomicBool = AtomicBool::new(false);
+static INBOX: Mutex<VecDeque<In>> = Mutex::new(VecDeque::new());
+
+enum In {
+    Say(Value),
+    Art(Option<Cover>),
+    Place(Spot),
+    Close,
+}
+
+enum Ev {
+    Move(f32, f32),
+    Down(f32, f32),
+    Up(f32, f32),
+    Lost,
+    #[cfg(debug_assertions)]
+    Test(Value),
+}
+
+thread_local! {
+    static ISLE: RefCell<Option<Isle>> = const { RefCell::new(None) };
+    static EVENTS: RefCell<VecDeque<Ev>> = const { RefCell::new(VecDeque::new()) };
+}
+
+fn put(e: Ev) {
+    EVENTS.with(|q| q.borrow_mut().push_back(e));
+}
+
+fn with<T>(f: impl FnOnce(&mut Isle) -> T) -> Option<T> {
+    ISLE.with(|v| v.try_borrow_mut().ok().and_then(|mut v| v.as_mut().map(f)))
+}
+
+/// В очередь и разбудить окно. Островка нет: пропадает.
+fn hand(i: In) {
+    if !LIVE.load(Ordering::Acquire) {
+        return;
+    }
+    INBOX.lock().unwrap().push_back(i);
+    let h = WINDOW.load(Ordering::Acquire);
+    if h != 0 {
+        let _ = unsafe { PostMessageW(Some(HWND(h as _)), RING, WPARAM(0), LPARAM(0)) };
+    }
+}
+
+/// Сообщение островку из любого потока, те же, что слышит страница. Обложку разбирает сам вызывающий поток.
+pub fn tell(v: Value) {
+    if v["t"] == "art" {
+        return hand(In::Art(v["url"].as_str().and_then(Cover::open)));
+    }
+    hand(In::Say(v));
+}
+
+/// Островок. Пока он жив, окно открыто; `drop` закрывает его и ждёт, пока поток закончит.
+pub struct Host {
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Host {
+    /// `keep`: настройки из `island.json`. `act`: просьбы островка, те же сообщения, что присылала страница.
+    pub fn open(spot: Spot, keep: Map<String, Value>, act: impl Fn(Value) + Send + 'static) -> Option<Host> {
+        INBOX.lock().unwrap().clear();
+        LIVE.store(true, Ordering::Release);
+        let (tell, told) = channel();
+        let thread = std::thread::Builder::new().name("isle".into()).spawn(move || unsafe {
+            let ok = make(spot, keep, Box::new(act)).is_ok();
+            let _ = tell.send(ok);
+            if ok {
+                run();
+            }
+            LIVE.store(false, Ordering::Release);
+            WINDOW.store(0, Ordering::Release);
+        });
+        let host = Host { thread: Some(thread.ok()?) };
+        told.recv().unwrap_or(false).then_some(host)
+    }
+
+    pub fn place(&self, spot: Spot) {
+        hand(In::Place(spot));
+    }
+}
+
+impl Drop for Host {
+    fn drop(&mut self) {
+        hand(In::Close);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+unsafe fn make(spot: Spot, keep: Map<String, Value>, act: Box<dyn Fn(Value) + Send>) -> Result<()> {
+    SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    let card = Card::wake()?;
+    let module = GetModuleHandleW(None)?;
+    let class = WNDCLASSW { lpfnWndProc: Some(heard), hInstance: module.into(), lpszClassName: CLASS, hCursor: LoadCursorW(None, IDC_ARROW)?, ..Default::default() };
+    RegisterClassW(&class);
+    // LAYERED вместе с TRANSPARENT пропускает нажатия сквозь окно в чужие программы
+    let style = WS_EX_NOREDIRECTIONBITMAP | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
+    let h = CreateWindowExW(style, CLASS, w!("Островок"), WS_POPUP, spot.x, spot.y, 100, 100, None, None, Some(module.into()), None)?;
+    let _ = SetLayeredWindowAttributes(h, COLORREF(0), 255, LWA_ALPHA);
+    let mut i = Isle::new(h, spot, &keep, act, still());
+    i.seat();
+    if i.renew(Some(card)).is_none() {
+        let _ = DestroyWindow(h);
+        return Err(E_FAIL.into());
+    }
+    i.tell_size();
+    WINDOW.store(h.0 as isize, Ordering::Release);
+    ISLE.with(|c| *c.borrow_mut() = Some(i));
+    Ok(())
+}
+
+unsafe fn run() {
+    let (mut m, mut moving) = (MSG::default(), true);
+    loop {
+        // сначала дождаться экрана, потом разобрать мышь: кадр получается по самому свежему её месту
+        if moving {
+            with(|i| i.p.as_ref().inspect(|p| p.wait()).is_some());
+        }
+        while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
+            if m.message == WM_QUIT {
+                ISLE.with(|v| v.borrow_mut().take());
+                return;
+            }
+            DispatchMessageW(&m);
+        }
+        let Some((live, wake, close)) = with(|i| {
+            let close = i.turn();
+            (i.live && i.shown, i.next(), close)
+        }) else { continue };
+        if close {
+            ISLE.with(|v| v.borrow_mut().take());
+            let _ = DestroyWindow(HWND(WINDOW.swap(0, Ordering::AcqRel) as _));
+            continue;
+        }
+        moving = live;
+        if !live {
+            MsgWaitForMultipleObjectsEx(None, wake, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+        }
+    }
+}
+
+unsafe extern "system" fn heard(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    let (x, y) = ((l.0 & 0xFFFF) as i16 as f32, (l.0 >> 16 & 0xFFFF) as i16 as f32);
+    match m {
+        RING | WM_DPICHANGED => {}
+        WM_ERASEBKGND => return LRESULT(1),
+        WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
+        // из многих движений подряд важно только последнее
+        WM_MOUSEMOVE => EVENTS.with(|q| {
+            let mut q = q.borrow_mut();
+            if let Some(Ev::Move(a, b)) = q.back_mut() {
+                (*a, *b) = (x, y);
+            } else {
+                q.push_back(Ev::Move(x, y));
+            }
+        }),
+        WM_LBUTTONDOWN => {
+            SetCapture(h);
+            put(Ev::Down(x, y));
+        }
+        WM_LBUTTONUP => {
+            // сначала само отпускание: потеря мыши сняла бы нажатие раньше
+            put(Ev::Up(x, y));
+            let _ = ReleaseCapture();
+        }
+        WM_CAPTURECHANGED => put(Ev::Lost),
+        #[cfg(debug_assertions)]
+        WM_COPYDATA => {
+            use windows::Win32::System::DataExchange::COPYDATASTRUCT;
+            let c = &*(l.0 as *const COPYDATASTRUCT);
+            if c.dwData != 9 || c.lpData.is_null() || !quiet() {
+                return LRESULT(0);
+            }
+            let t = String::from_utf16_lossy(std::slice::from_raw_parts(c.lpData as *const u16, c.cbData as usize / 2));
+            put(Ev::Test(serde_json::from_str(&t).unwrap_or_default()));
+            let _ = PostMessageW(Some(h), RING, WPARAM(0), LPARAM(0));
+            return LRESULT(1);
+        }
+        // закрывает островок только сама программа
+        WM_CLOSE => {}
+        WM_DESTROY => PostQuitMessage(0),
+        _ => return DefWindowProcW(h, m, w, l),
+    }
+    LRESULT(0)
+}
+
+impl Isle {
+    /// Разбирает всё, что накопилось, и рисует кадр, если есть что. true: пора закрываться.
+    fn turn(&mut self) -> bool {
+        let idle = !self.live;
+        self.now = self.born.elapsed().as_secs_f64();
+        while let Some(e) = EVENTS.with(|q| q.borrow_mut().pop_front()) {
+            let at = |x: f32, y: f32| (x / self.spot.scale - STAGE.0 / 2.0, y / self.spot.scale - TOP);
+            match e {
+                Ev::Move(x, y) => {
+                    let (x, y) = at(x, y);
+                    self.moved(x, y);
+                }
+                Ev::Down(x, y) => {
+                    let (x, y) = at(x, y);
+                    self.pressed(x, y);
+                }
+                Ev::Up(x, y) => {
+                    let (x, y) = at(x, y);
+                    self.released(x, y);
+                }
+                Ev::Lost => self.lost(),
+                #[cfg(debug_assertions)]
+                Ev::Test(v) => self.test(&v),
+            }
+        }
+        loop {
+            let Some(i) = INBOX.lock().unwrap().pop_front() else { break };
+            match i {
+                In::Say(v) => self.heard(&v),
+                In::Art(c) => self.dressed(c),
+                In::Place(spot) => self.place(spot),
+                In::Close => return true,
+            }
+        }
+        self.overdue();
+        self.solidify();
+        if !self.live {
+            return false;
+        }
+        // после покоя первый шаг короткий: иначе движение началось бы со скачка
+        let dt = if idle { 0.004 } else { (self.now - self.last) as f32 };
+        self.last = self.now;
+        #[cfg(debug_assertions)]
+        self.paces.push(dt * 1000.0);
+        let seen = !self.spot.covered;
+        let busy = self.step(dt.clamp(0.0, 0.05));
+        self.live = busy;
+        if seen && (self.p.is_none() && self.renew(None).is_none() || self.frame(busy).is_none() && self.renew(None).is_none()) {
+            // видеокарты пока нет: попробуем ещё раз через секунду
+            self.live = false;
+            self.later(Due::Look, 1.0);
+            return false;
+        }
+        if seen != self.shown {
+            self.shown = seen;
+            let how = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | if seen { SWP_SHOWWINDOW } else { SWP_HIDEWINDOW };
+            let _ = unsafe { SetWindowPos(self.h, Some(HWND_TOPMOST), 0, 0, 0, 0, how) };
+        }
+        false
+    }
+
+    /// Через сколько миллисекунд проснуться самому.
+    fn next(&self) -> u32 {
+        let now = self.born.elapsed().as_secs_f64();
+        self.due.iter().map(|d| d.1).reduce(f64::min).map_or(u32::MAX, |t| ((t - now).max(0.0) * 1000.0) as u32 + 1)
+    }
+
+    /// Новая видеокарта: картинки на ней создаются заново.
+    fn renew(&mut self, card: Option<Card>) -> Option<()> {
+        self.p = None;
+        self.pet.fresh();
+        if let Some(c) = &mut self.cover {
+            c.fresh();
+        }
+        let card = card.or_else(|| Card::wake().ok())?;
+        self.p = Some(Paint::new(self.h, self.size(), self.spot.scale, card).ok()?);
+        self.easy = easy(self.h);
+        self.settle(); // ширина часов известна только теперь
+        self.live = true;
+        Some(())
+    }
+
+    /// Плеер прислал новую обложку.
+    pub(super) fn dressed(&mut self, c: Option<Cover>) {
+        self.cover = c;
+        self.live = true;
+    }
+
+    fn size(&self) -> (u32, u32) {
+        ((STAGE.0 * self.spot.scale).round() as u32, (STAGE.1 * self.spot.scale).round() as u32)
+    }
+
+    /// Зовётся раз в секунду: окно трогаем, только если что-то сменилось.
+    fn place(&mut self, spot: Spot) {
+        let new = self.spot != spot;
+        self.spot = spot;
+        self.seat();
+        if new {
+            self.live = true;
+            self.easy = easy(self.h);
+            self.settle();
+        }
+    }
+
+    /// Ставит окно на место, если оно сбилось.
+    fn seat(&mut self) {
+        let (w, h) = self.size();
+        let (left, top) = (self.spot.x - w as i32 / 2, self.spot.y);
+        unsafe {
+            let mut a = RECT::default();
+            let _ = GetWindowRect(self.h, &mut a);
+            if (a.left, a.top, a.right - a.left, a.bottom - a.top) != (left, top, w as i32, h as i32) {
+                let _ = SetWindowPos(self.h, None, left, top, w as i32, h as i32, SWP_NOZORDER | SWP_NOACTIVATE);
+                self.live = true;
+            }
+        }
+        if let Some(p) = self.p.as_mut().filter(|p| p.scale != self.spot.scale) {
+            self.pet.fresh();
+            self.live = true;
+            if p.resize((w, h), self.spot.scale).is_err() {
+                self.p = None;
+            }
+        }
+    }
+
+    /// Пока курсор снаружи, окно прозрачно для нажатий.
+    fn solidify(&mut self) {
+        let on = self.hover;
+        if self.solid == on {
+            return;
+        }
+        self.solid = on;
+        unsafe {
+            let was = GetWindowLongPtrW(self.h, GWL_EXSTYLE);
+            let bit = WS_EX_TRANSPARENT.0 as isize;
+            SetWindowLongPtrW(self.h, GWL_EXSTYLE, if on { was & !bit } else { was | bit });
+            if !on && GetCapture() == self.h {
+                let _ = ReleaseCapture();
+            }
+        }
+    }
+}
+
+// ---------- проверки за краем экрана ----------
+
+/// Островок сам по себе: просьбы никуда не уходят, а только записываются.
+#[cfg(debug_assertions)]
+static SENT: Mutex<Vec<Value>> = Mutex::new(Vec::new());
+
+#[cfg(debug_assertions)]
+pub fn serve() {
+    if !quiet() {
+        return;
+    }
+    let scale = std::env::var("OSTROVOK_SCALE").ok().and_then(|s| s.parse().ok()).unwrap_or(1.0);
+    let spot = Spot { x: -4000, y: 0, scale, covered: false };
+    if let Some(mut h) = Host::open(spot, Map::new(), |v| SENT.lock().unwrap().push(v)) {
+        let _ = h.thread.take().map(|t| t.join());
+    }
+}
+
+#[cfg(debug_assertions)]
+impl Isle {
+    fn test(&mut self, v: &Value) {
+        let n = |k: &str| v[k].as_f64().unwrap_or(0.0) as f32;
+        match v["do"].as_str().unwrap_or("") {
+            "feed" if v["m"]["t"] == "art" => self.dressed(v["m"]["url"].as_str().and_then(Cover::open)),
+            "feed" => self.heard(&v["m"]),
+            "move" => self.moved(n("x"), n("y")),
+            "down" => self.pressed(n("x"), n("y")),
+            "up" => self.released(n("x"), n("y")),
+            "time" => {
+                self.fixed = v["at"].as_str().and_then(Moment::of);
+                self.tick();
+            }
+            // подложка под снимок
+            "back" => {
+                self.back = v["c"].as_u64().map(|c| c as C);
+                self.live = true;
+            }
+            "blink" => self.blink(),
+            "bars" => {
+                v["list"].as_array().into_iter().flatten().zip(&mut self.bars).for_each(|(v, b)| *b = v.as_f64().unwrap_or(0.2) as f32);
+                self.live = true;
+            }
+            "trick" => {
+                self.played = -9.0;
+                self.trick();
+            }
+            "nap" => {
+                self.pet.sleep(self.now, true);
+                self.live = true;
+            }
+            "calm" => self.due.retain(|d| !matches!(d.0, Due::Blink | Due::Nap)),
+            "scale" => {
+                let spot = Spot { scale: n("k"), ..self.spot };
+                self.place(spot);
+            }
+            "cover" => {
+                let spot = Spot { covered: v["on"] == true, ..self.spot };
+                self.place(spot);
+            }
+            "lose" => {
+                self.p = None;
+                self.live = true;
+            }
+            "reset" => {
+                self.paces.clear();
+                SENT.lock().unwrap().clear();
+            }
+            "quit" => {
+                hand(In::Close);
+            }
+            _ => {}
+        }
+        let Some(to) = v["say"].as_str() else { return };
+        let now = self.now;
+        let all = json!({
+            "w": [self.w.x, self.w.to], "h": [self.tall.x, self.tall.to], "sat": [self.sat.x, self.sat.to], "round": self.round.x, "scene": format!("{:?}", self.scene),
+            "live": self.live, "shown": self.shown, "hover": self.hover, "clock": self.clock.text, "left": self.left.text, "date": self.date,
+            "main": self.main(), "ring": self.ring.0.b, "reading": self.reading(), "hand": self.hand.x(now), "bars": self.bars, "alive": self.alive, "hearing": self.hearing,
+            "cover": self.cover.as_ref().map(|c| format!("{:08x}", c.tone)), "pet": self.pet.report(now), "sent": *SENT.lock().unwrap(), "paces": self.paces, "press": self.press.x(now),
+            "due": self.due.iter().map(|d| d.1 - now).collect::<Vec<_>>(), "solid": self.solid,
+        });
+        let _ = std::fs::write(to, all.to_string());
+    }
+}

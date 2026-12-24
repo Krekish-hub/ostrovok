@@ -10,6 +10,7 @@ mod field;
 mod files;
 mod folders;
 mod instead;
+mod isle;
 mod manage;
 mod media;
 mod mouse;
@@ -299,6 +300,10 @@ fn main() {
     #[cfg(debug_assertions)]
     if std::env::args().nth(1).is_some_and(|a| a == "--bar") {
         return bar::serve();
+    }
+    #[cfg(debug_assertions)]
+    if std::env::args().nth(1).is_some_and(|a| a == "--isle") {
+        return isle::serve();
     }
     if std::env::args().nth(1).is_some_and(|a| a == "--wall") {
         wall::serve();

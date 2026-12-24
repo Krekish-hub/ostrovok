@@ -108,6 +108,8 @@ pub struct S {
     pub mono: bool,
     /// Цифры одной ширины.
     pub num: bool,
+    /// Крупное начертание шрифта, как у часов островка.
+    pub show: bool,
     /// Сколько строк: 1, больше или 0 (без ограничения).
     pub lines: u8,
 }
@@ -119,7 +121,7 @@ pub enum Align {
     Right,
 }
 
-pub const TEXT: S = S { size: 130, weight: 500, align: Align::Left, mono: false, num: false, lines: 1 };
+pub const TEXT: S = S { size: 130, weight: 500, align: Align::Left, mono: false, num: false, show: false, lines: 1 };
 
 impl S {
     pub const fn size(self, size: u16) -> S {
@@ -137,6 +139,21 @@ impl S {
     pub const fn num(self) -> S {
         S { num: true, ..self }
     }
+    pub const fn show(self) -> S {
+        S { show: true, ..self }
+    }
+}
+
+/// Чем закрашен готовый рисунок: одним цветом или переходом сверху вниз.
+pub enum Ink {
+    Flat(C),
+    Down(C, C),
+}
+
+/// Готовый рисунок, см. `stamp`.
+pub struct Stamp {
+    form: ID2D1GeometryRealization,
+    brush: ID2D1Brush,
 }
 
 struct Words {
@@ -156,7 +173,7 @@ pub struct Paint {
     free: std::cell::Cell<bool>,
     size: (u32, u32),
     d2: ID2D1Factory1,
-    pub dc: ID2D1DeviceContext,
+    pub dc: ID2D1DeviceContext1,
     swap: IDXGISwapChain2,
     ready: HANDLE,
     _hold: (IDCompositionDevice, IDCompositionTarget, IDCompositionVisual),
@@ -173,6 +190,13 @@ pub struct Paint {
     casts: HashMap<[u32; 4], ID2D1Bitmap1>,
     /// Почти неподвижные рисунки, см. `still`.
     stills: [Option<(u64, ID2D1Bitmap1)>; 2],
+    /// Прозрачные листы размером с окно, см. `pane`.
+    pane: Option<ID2D1Bitmap1>,
+    /// Листы под размытие, см. `mist`.
+    mists: [Option<ID2D1Bitmap1>; 3],
+    haze: Option<ID2D1Effect>,
+    /// Кисть для `light` и её цвет.
+    lamp: Option<(C, ID2D1RadialGradientBrush)>,
     moved: Vec<Matrix3x2>,
     /// Холст для картинок, которые рисуются отдельно от кадра.
     aside: Option<ID2D1DeviceContext>,
@@ -229,7 +253,7 @@ impl Paint {
             target.SetRoot(&visual)?;
             screen.Commit()?;
             let d2: ID2D1Factory1 = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
-            let dc = d2.CreateDevice(&dxgi)?.CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)?;
+            let dc: ID2D1DeviceContext1 = d2.CreateDevice(&dxgi)?.CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)?.cast()?;
             dc.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
             let brush = dc.CreateSolidColorBrush(&color(0, 1.0), None)?;
             let round = d2.CreateStrokeStyle(&D2D1_STROKE_STYLE_PROPERTIES1 { startCap: D2D1_CAP_STYLE_ROUND, endCap: D2D1_CAP_STYLE_ROUND, dashCap: D2D1_CAP_STYLE_ROUND, lineJoin: D2D1_LINE_JOIN_ROUND, miterLimit: 4.0, ..Default::default() }, None)?;
@@ -246,7 +270,7 @@ impl Paint {
             let mut me = Paint {
                 scale, alpha: 1.0, frame: 0, pace: 1, free: Default::default(), size, d2, dc, swap, ready, _hold: (screen, target, visual), brush, round, write, fluent,
                 family: if fluent { "Segoe UI Variable Text" } else { "Segoe UI" }.into(),
-                formats: HashMap::new(), words: HashMap::new(), shapes: HashMap::new(), folders: HashMap::new(), casts: HashMap::new(), stills: Default::default(), moved: Vec::new(), aside: None,
+                formats: HashMap::new(), words: HashMap::new(), shapes: HashMap::new(), folders: HashMap::new(), casts: HashMap::new(), stills: Default::default(), pane: None, mists: Default::default(), haze: None, lamp: None, moved: Vec::new(), aside: None,
             };
             me.attach()?;
             Ok(me)
@@ -335,12 +359,12 @@ impl Paint {
         }
     }
 
-    /// Рамка внутри прямоугольника.
     pub fn oval(&self, a: R, c: C) {
         let (x, y) = a.mid();
         unsafe { self.dc.FillEllipse(&D2D1_ELLIPSE { point: Vector2 { X: x, Y: y }, radiusX: a.w / 2.0, radiusY: a.h / 2.0 }, self.ink(c)) };
     }
 
+    /// Рамка внутри прямоугольника.
     pub fn border(&self, a: R, round: f32, width: f32, c: C) {
         let a = a.grow(-width / 2.0);
         let k = (round - width / 2.0).max(0.0);
@@ -365,7 +389,7 @@ impl Paint {
         // короткая сторона целиком, без растягивания
         let side = |v: f32| if px(v) < corner * 2 + 2 { px(v).max(1) } else { 0 };
         let key = [px(round), px(soft), side(a.w), side(a.h)];
-        if self.casts.len() > 24 {
+        if self.casts.len() > 48 {
             self.casts.clear();
         }
         if !self.casts.contains_key(&key) {
@@ -503,6 +527,184 @@ impl Paint {
         }
     }
 
+    /// Кладёт цвет под всё, что уже нарисовано. Нужно только снимкам: Windows отдаёт их без прозрачности.
+    #[cfg(debug_assertions)]
+    pub fn under(&self, c: C) {
+        unsafe {
+            let Ok(e) = self.dc.CreateEffect(&CLSID_D2D1Flood) else { return };
+            let k = color(c, 1.0);
+            let all: Vec<u8> = [k.r, k.g, k.b, k.a].iter().flat_map(|v| v.to_ne_bytes()).collect();
+            let _ = e.SetValue(D2D1_FLOOD_PROP_COLOR.0 as u32, D2D1_PROPERTY_TYPE_VECTOR4, &all);
+            if let Ok(out) = e.GetOutput() {
+                self.dc.DrawImage(&out, None, None, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, D2D1_COMPOSITE_MODE_DESTINATION_OVER);
+            }
+        }
+    }
+
+    /// Прозрачный лист размером `px`: прежний, если подходит.
+    fn sheet(&self, old: Option<ID2D1Bitmap1>, px: D2D_SIZE_U) -> Option<ID2D1Bitmap1> {
+        let dpi = self.scale * 96.0;
+        let how = D2D1_BITMAP_PROPERTIES1 { pixelFormat: BGRA, dpiX: dpi, dpiY: dpi, bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET, ..Default::default() };
+        let fits = |b: &ID2D1Bitmap1| unsafe {
+            let (mut x, mut y) = (0.0, 0.0);
+            b.GetDpi(&mut x, &mut y);
+            b.GetPixelSize() == px && x == dpi
+        };
+        old.filter(fits).or_else(|| unsafe { self.dc.CreateBitmap(px, None, 0, &how).ok() })
+    }
+
+    /// Рисует `f` на отдельном листе и кладёт в кадр обрезанным по прямоугольнику с круглыми углами. Звать вне `clip`.
+    pub fn within(&mut self, a: R, round: f32, f: impl FnOnce(&mut Paint)) {
+        unsafe {
+            let px = D2D_SIZE_U { width: self.size.0, height: self.size.1 };
+            let Some(b) = self.sheet(self.pane.clone(), px) else { return };
+            let Ok(was) = self.dc.GetTarget() else { return };
+            self.dc.SetTarget(&b);
+            self.dc.Clear(Some(&color(0, 1.0)));
+            f(self);
+            self.dc.SetTarget(&was);
+            let how = D2D1_BITMAP_BRUSH_PROPERTIES1 { extendModeX: D2D1_EXTEND_MODE_CLAMP, extendModeY: D2D1_EXTEND_MODE_CLAMP, interpolationMode: D2D1_INTERPOLATION_MODE_LINEAR };
+            if let Ok(brush) = self.dc.CreateBitmapBrush(&b, Some(&how), None) {
+                let brush: ID2D1BitmapBrush1 = brush;
+                // лист уже нарисован со сдвигом и сжатием, второй раз их не применяем
+                brush.SetTransform(&back(self.moved.last().copied().unwrap_or(Matrix3x2::identity())));
+                self.dc.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: a.d2d(), radiusX: round, radiusY: round }, &brush);
+            }
+            self.pane = Some(b);
+        }
+    }
+
+    /// То, что `f` рисует внутри `a`, размытым на `soft` точек, как filter: blur. Звать вне `clip`.
+    pub fn mist(&mut self, slot: usize, a: R, soft: f32, f: impl FnOnce(&mut Paint)) {
+        if soft < 0.08 {
+            return f(self);
+        }
+        unsafe {
+            let px = D2D_SIZE_U { width: (a.w * self.scale).ceil().max(1.0) as u32, height: (a.h * self.scale).ceil().max(1.0) as u32 };
+            let old = self.mists[slot].take();
+            let Some(b) = self.sheet(old, px) else { return };
+            let Ok(was) = self.dc.GetTarget() else { return };
+            let m = Matrix3x2 { M11: 1.0, M12: 0.0, M21: 0.0, M22: 1.0, M31: -a.x, M32: -a.y };
+            self.moved.push(m);
+            self.dc.SetTarget(&b);
+            self.dc.SetTransform(&m);
+            self.dc.Clear(Some(&color(0, 1.0)));
+            f(self);
+            self.dc.SetTarget(&was);
+            self.pop();
+            if self.haze.is_none() {
+                self.haze = self.dc.CreateEffect(&CLSID_D2D1GaussianBlur).ok();
+            }
+            if let Some(e) = &self.haze {
+                e.SetInput(0, &b, true);
+                let _ = e.SetValue(D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION.0 as u32, D2D1_PROPERTY_TYPE_FLOAT, &soft.to_ne_bytes());
+                if let Ok(out) = e.GetOutput() {
+                    self.dc.DrawImage(&out, Some(&Vector2 { X: a.x, Y: a.y }), None, D2D1_INTERPOLATION_MODE_LINEAR, D2D1_COMPOSITE_MODE_SOURCE_OVER);
+                }
+                e.SetInput(0, None, true);
+            }
+            self.mists[slot] = Some(b);
+        }
+    }
+
+    /// Мягкое пятно света на прямоугольнике с круглыми углами: в середине цвет `c`, к краю сходит на нет.
+    pub fn light(&mut self, a: R, round: f32, (x, y): (f32, f32), far: f32, c: C) {
+        unsafe {
+            if self.lamp.as_ref().is_none_or(|l| l.0 != c) {
+                let stops = [D2D1_GRADIENT_STOP { position: 0.0, color: color(c, 1.0) }, D2D1_GRADIENT_STOP { position: 1.0, color: color(c & !255, 0.0) }];
+                let Ok(stops) = ID2D1RenderTarget::CreateGradientStopCollection(&self.dc, &stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP) else { return };
+                let Ok(b) = self.dc.CreateRadialGradientBrush(&Default::default(), None, &stops) else { return };
+                self.lamp = Some((c, b));
+            }
+            let Some((_, b)) = &self.lamp else { return };
+            b.SetCenter(Vector2 { X: x, Y: y });
+            b.SetRadiusX(far);
+            b.SetRadiusY(far);
+            b.SetOpacity(self.alpha);
+            self.dc.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: a.d2d(), radiusX: round, radiusY: round }, b);
+        }
+    }
+
+    /// Дуга кольца от верха по часовой стрелке, `part` от 0 до 1.
+    pub fn arc(&self, (x, y): (f32, f32), far: f32, part: f32, c: C, bold: f32) {
+        if part >= 0.999 {
+            return unsafe { self.dc.DrawEllipse(&D2D1_ELLIPSE { point: Vector2 { X: x, Y: y }, radiusX: far, radiusY: far }, self.ink(c), bold, None) };
+        }
+        if part <= 0.0 {
+            return;
+        }
+        unsafe {
+            let Ok(g) = self.d2.CreatePathGeometry() else { return };
+            let Ok(sink) = g.Open() else { return };
+            let (s, k) = (part * std::f32::consts::TAU).sin_cos();
+            sink.BeginFigure(Vector2 { X: x, Y: y - far }, D2D1_FIGURE_BEGIN_HOLLOW);
+            sink.AddArc(&D2D1_ARC_SEGMENT { point: Vector2 { X: x + far * s, Y: y - far * k }, size: D2D_SIZE_F { width: far, height: far }, rotationAngle: 0.0, sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE, arcSize: if part > 0.5 { D2D1_ARC_SIZE_LARGE } else { D2D1_ARC_SIZE_SMALL } });
+            sink.EndFigure(D2D1_FIGURE_END_OPEN);
+            if sink.Close().is_ok() {
+                self.dc.DrawGeometry(&g, self.ink(c), bold, &self.round);
+            }
+        }
+    }
+
+    // ---------- рисунки из путей ----------
+
+    /// Путь, записанный как в SVG: команды M, L, C, Z.
+    pub fn path(&self, d: &str) -> Option<ID2D1PathGeometry1> {
+        unsafe {
+            let g = self.d2.CreatePathGeometry().ok()?;
+            let sink = g.Open().ok()?;
+            outline(d, &sink);
+            sink.Close().ok()?;
+            Some(g)
+        }
+    }
+
+    pub fn solid(&self, g: &ID2D1PathGeometry1, c: C) {
+        unsafe { self.dc.FillGeometry(g, self.ink(c), None) };
+    }
+
+    /// Готовит путь к частому рисованию: на треугольники он разбирается один раз, а не в каждом кадре.
+    /// `bold`: не заливка, а линия такой толщины. `big`: во сколько раз его потом самое большее увеличат.
+    pub fn stamp(&self, g: &ID2D1PathGeometry1, bold: Option<f32>, ink: Ink, big: f32) -> Option<Stamp> {
+        let fine = 0.25 / (self.scale * big).max(1.0);
+        unsafe {
+            let form = match bold {
+                Some(w) => self.dc.CreateStrokedGeometryRealization(g, fine, w, &self.round),
+                None => self.dc.CreateFilledGeometryRealization(g, fine),
+            };
+            let brush = match ink {
+                Ink::Flat(c) => self.dc.CreateSolidColorBrush(&color(c, 1.0), None).ok()?.cast().ok()?,
+                Ink::Down(from, to) => {
+                    let a = g.GetBounds(None).ok()?;
+                    let stops = [D2D1_GRADIENT_STOP { position: 0.0, color: color(from, 1.0) }, D2D1_GRADIENT_STOP { position: 1.0, color: color(to, 1.0) }];
+                    let stops = ID2D1RenderTarget::CreateGradientStopCollection(&self.dc, &stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP).ok()?;
+                    let how = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES { startPoint: Vector2 { X: 0.0, Y: a.top }, endPoint: Vector2 { X: 0.0, Y: a.bottom } };
+                    self.dc.CreateLinearGradientBrush(&how, None, &stops).ok()?.cast().ok()?
+                }
+            };
+            Some(Stamp { form: form.ok()?, brush })
+        }
+    }
+
+    /// `c`: другой цвет вместо своего.
+    pub fn press(&self, s: &Stamp, c: Option<C>) {
+        unsafe {
+            s.brush.SetOpacity(self.alpha);
+            match c {
+                Some(c) => self.dc.DrawGeometryRealization(&s.form, self.ink(c)),
+                None => self.dc.DrawGeometryRealization(&s.form, &s.brush),
+            }
+        }
+    }
+
+    /// Дальше рисуем через любое преобразование: растяжение, наклон и сдвиг.
+    pub fn bend(&mut self, m: [f32; 6]) {
+        let was = self.moved.last().copied().unwrap_or(Matrix3x2::identity());
+        let m = Matrix3x2 { M11: m[0], M12: m[1], M21: m[2], M22: m[3], M31: m[4], M32: m[5] } * was;
+        self.moved.push(m);
+        unsafe { self.dc.SetTransform(&m) };
+    }
+
     /// Дальше рисуем повёрнутым на `deg` градусов вокруг точки `at`.
     pub fn spin(&mut self, at: (f32, f32), deg: f32) {
         let was = self.moved.last().copied().unwrap_or(Matrix3x2::identity());
@@ -532,6 +734,13 @@ impl Paint {
         self.push((0.0, 0.0), (k, k), (a.x, a.y));
         unsafe { self.dc.DrawGeometry(&g, self.ink(c), bold, &self.round) };
         self.pop();
+    }
+
+    /// Залитый рисунок из того же короткого языка, в своих точках.
+    pub fn figure(&mut self, shape: &'static str, c: C) {
+        if let Some(g) = self.shape(shape) {
+            self.solid(&g, c);
+        }
     }
 
     fn shape(&mut self, text: &'static str) -> Option<ID2D1PathGeometry1> {
@@ -720,7 +929,7 @@ impl Paint {
         let f = unsafe {
             let axis = |tag: &[u8; 4], value| DWRITE_FONT_AXIS_VALUE { axisTag: DWRITE_FONT_AXIS_TAG(u32::from_le_bytes(*tag)), value };
             let new = match self.write.cast::<IDWriteFactory6>() {
-                Ok(six) if self.fluent && !s.mono => six.CreateTextFormat(w!("Segoe UI Variable"), None, &[axis(b"wght", s.weight as f32), axis(b"opsz", (size * 0.75).clamp(8.0, 36.0))], size, w!("ru")).and_then(|f| f.cast::<IDWriteTextFormat>()),
+                Ok(six) if self.fluent && !s.mono => six.CreateTextFormat(w!("Segoe UI Variable"), None, &[axis(b"wght", s.weight as f32), axis(b"opsz", if s.show { 36.0 } else { (size * 0.75).clamp(8.0, 36.0) })], size, w!("ru")).and_then(|f| f.cast::<IDWriteTextFormat>()),
                 _ => Err(E_NOTIMPL.into()),
             };
             let f = match new {
@@ -811,6 +1020,31 @@ impl Paint {
         let zoomed = self.moved.last().is_some_and(|m| m.M11 != 1.0 || m.M22 != 1.0);
         let how = if zoomed { D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT | D2D1_DRAW_TEXT_OPTIONS_NO_SNAP } else { D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT };
         unsafe { self.dc.DrawTextLayout(Vector2 { X: x, Y: y }, l, self.ink(c), how) };
+    }
+
+    /// Надпись, которая едет: `by` это сдвиг от места, где она стоит. Едет плавно, а не по целым точкам, и на месте не вздрагивает.
+    pub fn drift(&mut self, t: &str, s: S, a: R, by: f32, c: C) {
+        if by == 0.0 {
+            return self.text(t, s, a, c);
+        }
+        let Some(l) = self.words(t, s, a.w, a.h, 0) else { return };
+        unsafe {
+            let (mut m, mut line, mut n) = (DWRITE_TEXT_METRICS::default(), [DWRITE_LINE_METRICS::default()], 0);
+            let _ = l.GetMetrics(&mut m);
+            let _ = l.GetLineMetrics(Some(&mut line), &mut n);
+            // стоящую надпись Windows ставит нижней линией букв на целую точку: туда же и приезжаем
+            let base = m.top + line[0].baseline;
+            let y = self.snap(a.y + base) - base + by;
+            self.dc.DrawTextLayout(Vector2 { X: a.x, Y: y }, &l, self.ink(c), D2D1_DRAW_TEXT_OPTIONS_NO_SNAP);
+        }
+    }
+
+    /// Точная ширина, без округления: по ней стоят прокручивающиеся цифры.
+    pub fn exact(&mut self, t: &str, s: S) -> f32 {
+        let Some(l) = self.words(t, s, 10_000.0, 10_000.0, 0) else { return 0.0 };
+        let mut m = DWRITE_TEXT_METRICS::default();
+        let _ = unsafe { l.GetMetrics(&mut m) };
+        m.widthIncludingTrailingWhitespace
     }
 
     /// Ширина и высота надписи.
@@ -947,9 +1181,28 @@ unsafe fn outline(text: &str, sink: &ID2D1GeometrySink) {
     shut(&mut open, D2D1_FIGURE_END_OPEN);
 }
 
+/// Обратное преобразование.
+fn back(m: Matrix3x2) -> Matrix3x2 {
+    let d = m.M11 * m.M22 - m.M12 * m.M21;
+    if d.abs() < 1e-6 {
+        return Matrix3x2::identity();
+    }
+    let (a, b, c, e) = (m.M22 / d, -m.M12 / d, -m.M21 / d, m.M11 / d);
+    Matrix3x2 { M11: a, M12: b, M21: c, M22: e, M31: -(m.M31 * a + m.M32 * c), M32: -(m.M31 * b + m.M32 * e) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inverse() {
+        let m = Matrix3x2 { M11: 0.8, M12: 0.3, M21: -0.2, M22: 1.1, M31: 12.0, M32: -5.0 };
+        let one = m * back(m);
+        for (got, want) in [(one.M11, 1.0), (one.M12, 0.0), (one.M21, 0.0), (one.M22, 1.0), (one.M31, 0.0), (one.M32, 0.0)] {
+            assert!((got - want as f32).abs() < 1e-4, "{one:?}");
+        }
+    }
 
     /// Пружина приходит точно в цель и не перелетает её, сколько бы кадров ни пропустили.
     #[test]

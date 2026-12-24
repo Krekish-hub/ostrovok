@@ -633,6 +633,18 @@ pub unsafe fn make(name: PCWSTR, title: PCWSTR, heard: WNDPROC) -> Result<(HWND,
     Ok((h, glass))
 }
 
+/// Сколько обновлений экрана держать кадр, чтобы вышло 100–120 кадров в секунду: мелким движениям больше не нужно.
+pub fn easy(h: HWND) -> u32 {
+    let mut mode = DEVMODEW { dmSize: size_of::<DEVMODEW>() as u16, ..Default::default() };
+    let mut screen = MONITORINFOEXW::default();
+    screen.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
+    let known = unsafe {
+        GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mut screen as *mut _ as _).as_bool()
+            && EnumDisplaySettingsW(PCWSTR(screen.szDevice.as_ptr()), ENUM_CURRENT_SETTINGS, &mut mode).as_bool()
+    };
+    if known { (mode.dmDisplayFrequency / 100).clamp(1, 4) } else { 1 }
+}
+
 /// В настройках Windows анимации выключены.
 pub fn still() -> bool {
     let mut moves = BOOL(1);

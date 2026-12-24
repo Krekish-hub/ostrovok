@@ -14,7 +14,7 @@ mod folder;
 mod pic;
 mod signs;
 mod snow;
-mod when;
+pub mod when;
 mod window;
 pub use pic::shrink;
 use when::Moment;

@@ -18,6 +18,8 @@ const OF: [&str; 12] = ["января", "февраля", "марта", "апр�
 const SHORT: [&str; 12] = ["янв", "февр", "мар", "апр", "мая", "июн", "июл", "авг", "сент", "окт", "нояб", "дек"];
 const WEEK: [&str; 7] = ["понедельник", "вторник", "среда", "четверг", "пятница", "суббота", "воскресенье"];
 
+const WEEKDAY: [&str; 7] = ["пн", "вт", "ср", "чт", "пт", "сб", "вс"];
+
 /// Сколько дней от 1.1.1970.
 fn days(y: i32, m: i32, d: i32) -> i32 {
     let y = if m <= 2 { y - 1 } else { y };
@@ -68,6 +70,10 @@ impl Moment {
     /// 24 дек
     pub fn short(&self) -> String {
         format!("{} {}", self.day, SHORT[self.month as usize - 1])
+    }
+    /// чт, 24 дек
+    pub fn brief(&self) -> String {
+        format!("{}, {}", WEEKDAY[week(days(self.year, self.month, self.day))], self.short())
     }
     /// четверг, 24 декабря
     pub fn long(&self) -> String {
