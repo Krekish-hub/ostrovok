@@ -5,8 +5,8 @@ use crate::{bar, start, tasks, tray, Hit};
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, RecvTimeoutError};
-use std::sync::Mutex;
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
+use std::sync::{Mutex, OnceLock};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 use windows::core::HSTRING;
@@ -23,6 +23,8 @@ pub enum Cmd {
     Ready,
     /// Панель показалась: сверить окна сразу, а не в следующий раз.
     Look,
+    /// Windows сообщила, что с окнами что-то случилось.
+    Stir,
     Off,
     /// Значки этих программ и стороны, в которых они нужны, в пикселях.
     Icons(Vec<String>, Vec<u32>),
@@ -44,6 +46,18 @@ pub static HIDE: AtomicBool = AtomicBool::new(true);
 pub static SHOWN: AtomicBool = AtomicBool::new(false);
 /// Нижний край экрана: курсор, задержавшийся здесь, выдвигает спрятанную панель.
 pub static EDGE: Mutex<Hit> = Mutex::new(Hit { left: 0, top: 0, right: 0, bottom: 0 });
+
+/// Сюда `stir` шлёт известия об окнах.
+pub static BELL: OnceLock<Sender<Cmd>> = OnceLock::new();
+/// Известие уже в очереди: второе ни к чему.
+static RUNG: AtomicBool = AtomicBool::new(false);
+
+/// Окна сменились: посмотреть на них сейчас, а не по часам.
+pub fn stir() {
+    if ON.load(Ordering::Relaxed) && !RUNG.swap(true, Ordering::Relaxed) {
+        let _ = BELL.get().map(|b| b.send(Cmd::Stir));
+    }
+}
 
 /// Отдельный поток: внутри ли курсор. Пока он снаружи, окно панели прозрачно для нажатий.
 pub fn watch_cursor() {
@@ -268,10 +282,23 @@ pub fn watch(commands: Receiver<Cmd>) {
     let mut beside: HashMap<isize, (String, String)> = HashMap::new(); // то же для окон, чьи значки стоят у часов
     let mut before = 0isize; // последнее обычное окно впереди
     let mut alive = Alive::default();
+    let (mut looked, mut due) = (Instant::now(), None::<Instant>);
+    let mut tongue = String::new();
     loop {
-        // спрятанной панели достаточно знать, не опустел ли рабочий стол
-        let pace = Duration::from_millis(if SHOWN.load(Ordering::Relaxed) { 300 } else { 700 });
+        // об окнах Windows сообщает сама; по часам сверяем то, о чём она молчит: раскладку, другой рабочий стол
+        let pace = Duration::from_millis(if SHOWN.load(Ordering::Relaxed) { 300 } else { 2500 });
+        let pace = due.map_or(pace, |d| d.saturating_duration_since(Instant::now()));
         let cmd = if std::mem::take(&mut again) { Ok(Cmd::Ready) } else if on { commands.recv_timeout(pace) } else { commands.recv().map_err(|_| RecvTimeoutError::Disconnected) };
+        match cmd {
+            // бегущий заголовок меняется хоть каждый кадр: не чаще восьми раз в секунду
+            Ok(Cmd::Stir) => {
+                RUNG.store(false, Ordering::Relaxed);
+                due = due.or_else(|| Some((looked + Duration::from_millis(125)).max(Instant::now() + Duration::from_millis(12))));
+                continue;
+            }
+            Err(RecvTimeoutError::Timeout) if due.is_none() && looked.elapsed() < Duration::from_millis(2500) && !HIDDEN.load(Ordering::Relaxed) && lang() == tongue => continue,
+            _ => due = None,
+        }
         let valid = |h: isize| start::windows().into_iter().map(|w| w.0).find(|w| w.0 as isize == h);
         match cmd {
             Ok(Cmd::Ready) => {
@@ -293,7 +320,10 @@ pub fn watch(commands: Receiver<Cmd>) {
             Ok(Cmd::Icons(..)) if !on => {}
             Ok(Cmd::Icons(ids, sides)) => {
                 let one = |id: String| {
-                    let item = apps.items.get(&id).map(|a| a.1.clone()).or_else(|| unsafe { SHCreateItemFromParsingName(&HSTRING::from(&id), None).ok() });
+                    let item = apps.items.get(&id).map(|a| a.1.clone()).or_else(|| match crate::piles::path(&id) {
+                        Some(p) => start::by_path(&p.to_string_lossy()),
+                        None => unsafe { SHCreateItemFromParsingName(&HSTRING::from(&id), None).ok() },
+                    });
                     (id, item.map(|i| start::pixels(&i, &sides)).unwrap_or_default())
                 };
                 bar::pics(ids.into_iter().map(one).collect());
@@ -326,12 +356,13 @@ pub fn watch(commands: Receiver<Cmd>) {
                 with_win(VK_SPACE);
                 sleep(Duration::from_millis(120));
             }
-            Ok(Cmd::Look) | Err(RecvTimeoutError::Timeout) => {}
+            Ok(Cmd::Look | Cmd::Stir) | Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return,
         }
         if !on || HIDDEN.load(Ordering::Relaxed) {
             continue;
         }
+        looked = Instant::now();
         let list = start::windows();
         known.retain(|h, _| list.iter().any(|w| w.0 .0 as isize == *h));
         // новая программа могла быть только что установлена
@@ -367,7 +398,8 @@ pub fn watch(commands: Receiver<Cmd>) {
                 (!key.is_empty() && !key.starts_with('#')).then(|| json!({"id": id, "key": key, "name": name}))
             })
             .collect();
-        let v = json!({"t": "run", "list": run, "front": before as i64, "lang": lang(), "alive": alive.ids, "tray": icons});
+        tongue = lang();
+        let v = json!({"t": "run", "list": run, "front": before as i64, "lang": tongue, "alive": alive.ids, "tray": icons});
         if v != last {
             bar::tell(v.clone());
             last = v;

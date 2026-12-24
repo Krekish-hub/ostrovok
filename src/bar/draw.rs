@@ -62,11 +62,11 @@ impl View {
         TEXT.size((self.em(k) * 10.0).round() as u16)
     }
 
-    fn glow(&self, id: Id) -> f32 {
+    pub(super) fn glow(&self, id: Id) -> f32 {
         self.warm.get(&id).map_or(0.0, |g| g.x.clamp(0.0, 1.0))
     }
 
-    fn push(&self, id: Id) -> f32 {
+    pub(super) fn push(&self, id: Id) -> f32 {
         self.firm.get(&id).map_or(0.0, |g| g.x.clamp(0.0, 1.0))
     }
 
@@ -78,6 +78,7 @@ impl View {
         let t = self.time();
         p.push((0.0, 0.0), (1.0, 1.0), (0.0, (1.0 - self.slide.x) * 100.0));
         self.panel(&mut p, &t, now);
+        self.snowfall(&mut p);
         self.hint(&mut p);
         for what in POPS {
             if self.leaf(what).k.x > 0.004 {
@@ -89,7 +90,9 @@ impl View {
         self.p = Some(p);
         // часы идут сами: просыпаемся ровно со сменой минуты, а с открытым календарём секунды
         let left = if self.leaf(Pop::Cal).on { 1000 - t.ms } else { 60_000 - t.sec * 1000 - t.ms };
-        self.soon = self.fixed.is_none().then(|| now + Duration::from_millis(left as u64 + 4));
+        let blink = self.blink().into_iter().chain(self.slow.then_some(Duration::from_millis(33)));
+        let next = self.fixed.is_none().then(|| blink.fold(Duration::from_millis(left as u64 + 4), Duration::min));
+        self.soon = next.into_iter().chain(self.snow.flows.then_some(Duration::from_millis(15))).min().map(|d| now + d);
         Some(())
     }
 
@@ -108,6 +111,7 @@ impl View {
         p.clip(r(a.x, a.y, a.w, 5.0));
         p.border(a, 22.0, 1.0, 0xffffff1f);
         p.unclip();
+        self.dress(p, a);
         let held = self.drag.as_ref().filter(|d| d.moved).map(|d| d.key.clone());
         let mut all: Vec<usize> = (0..self.items.len()).collect();
         all.sort_by_key(|n| held.as_ref() == Some(&self.items[*n].key)); // взятый значок поверх остальных
@@ -117,8 +121,12 @@ impl View {
     }
 
     fn one(&mut self, p: &mut Paint, n: usize, t: &Moment, now: Instant) {
-        let View { items, icons, .. } = self;
-        let i = &items[n];
+        let time = (now - self.zero).as_secs_f32();
+        let folder = Some(self.items[n].key.clone()).filter(|k| k.starts_with('+'));
+        // значок, который отпустят в папку, уменьшается под неё
+        let into = self.into.is_some() && self.drag.as_ref().is_some_and(|d| d.key == self.items[n].key);
+        let View { items, icons, blue, .. } = self;
+        let (i, blue) = (&mut items[n], *blue);
         let (mut x, mut base) = (i.x + i.off.x, self.tall - 19.0);
         // в покое всё стоит точно по точкам экрана: края и значки чёткие
         let still = self.wake == 0.0 && self.slide.x == 1.0 && i.off.x == 0.0 && i.lift == 0.0 && i.a == 1.0;
@@ -136,23 +144,26 @@ impl View {
         }
         let dot = i.dot.x.clamp(0.0, 1.0);
         if dot > 0.01 {
-            let (w, h) = (i.wide.x * dot, 4.0 * dot);
+            let (tone, wide) = i.live.dot(mix(0xffffffa0, blue, (i.wide.x - 4.0) / 10.0), i.wide.x);
+            let (w, h) = (wide * dot, 4.0 * dot);
             if i.back {
                 // работает без окон: не точка, а колечко
                 let d = 5.0 * dot;
                 p.border(r(x - d / 2.0, self.tall - 14.0 - d / 2.0, d, d), d / 2.0, 1.2, 0xffffffa0);
             } else {
-                p.fill(r(x - w / 2.0, self.tall - 14.0 - h / 2.0, w, h), 2.0, mix(0xffffffa0, self.blue, (i.wide.x - 4.0) / 10.0));
+                p.fill(r(x - w / 2.0, self.tall - 14.0 - h / 2.0, w, h), 2.0, tone);
             }
         }
         let hop = i.hop.map_or(0.0, |t| ((now - t).as_secs_f32() / HOP).fract() * std::f32::consts::PI).sin() * 26.0;
-        let k = i.s * (0.4 + 0.6 * i.a) * (1.0 + 0.1 * i.lift);
+        let k = i.s * (0.4 + 0.6 * i.a) * (1.0 + 0.1 * i.lift + 0.12 * i.take) * if into { 0.6 } else { 1.0 };
         let k = if (k - 1.0).abs() < 0.0005 { 1.0 } else { k };
         p.push((x, base), (k, k), (0.0, -(hop + i.lift * 9.0 + i.hot * 4.0)));
         p.alpha = i.a * (1.0 - 0.3 * i.firm);
         let small = r(x - 20.0, base - 42.0, 40.0, 40.0);
         let tile = mix(0xffffff1c, 0xffffff2e, i.warm);
+        let (warm, take) = (i.warm, i.take);
         match i.tool {
+            None if folder.is_some() => self.tile(p, &folder.unwrap_or_default(), x, base, warm, take),
             Some(Tool::Clock) => {
                 p.fill(r(x - 34.0, base - 42.0, 68.0, 40.0), 12.0, tile);
                 p.text(&t.clock(), TEXT.size(140).bold().mid().num(), r(x - 34.0, base - 36.4, 68.0, 16.1), INK);
@@ -183,6 +194,7 @@ impl View {
                         p.text(&one, TEXT.size(170).bold().mid(), small, INK);
                     }
                 }
+                signs::draw(&mut i.live, p, x, base, blue, time, k == 1.0 && still);
             }
         }
         p.pop();
@@ -192,9 +204,9 @@ impl View {
     /// Название под курсором.
     fn hint(&mut self, p: &mut Paint) {
         let carried = self.drag.as_ref().is_some_and(|d| d.moved);
-        let it = if carried || self.open().is_some() { None } else { self.under() };
+        let it = if carried || self.open().is_some() { None } else { self.under().filter(|i| !i.sep) };
         let found = it.map(|i| {
-            let name = if i.tool == Some(Tool::Clock) { self.time().long() } else if i.back { format!("{} · работает в фоне", i.name) } else { i.name.clone() };
+            let name = if i.tool == Some(Tool::Clock) { self.time().long() } else if i.back { format!("{} · работает в фоне", i.name) } else { i.live.percent().map_or_else(|| i.name.clone(), |n| format!("{} · {n} %", i.name)) };
             (name, i.x, self.tall - 31.0 - ICON * i.s)
         });
         self.tip.on = found.is_some();
@@ -235,6 +247,8 @@ impl View {
                 ((cols as f32 * CELL + 1.54) * e, (1.84 + 1.95 + rows * CELL - 0.3 + 2.5) * e)
             }
             Pop::Cal => (22.0 * e, 25.715 * e),
+            Pop::Fan => self.fan_size(),
+            Pop::Group => self.group_size(),
             Pop::Peek => {
                 let (n, w) = (self.shots.len().max(1) as f32, self.shot());
                 (1.2 * e + n * w + (n - 1.0) * 0.6 * e, (1.2 + 1.0 + 1.9) * e + 0.56 * w)
@@ -282,6 +296,9 @@ impl View {
     }
 
     fn card(&mut self, p: &mut Paint, what: Pop, t: &Moment) {
+        if what == Pop::Fan {
+            return self.fan_card(p, self.leaf(what).on);
+        }
         let e = self.em(1.0);
         let l = self.leaf(what);
         let (k, on, x, w, h) = (l.k.x.clamp(0.0, 1.0), l.on, l.x.x, l.w, l.h);
@@ -306,6 +323,8 @@ impl View {
             Pop::Quick => self.quick_card(p, a, on),
             Pop::Tray => self.tray_card(p, a, on),
             Pop::Cal => self.cal_card(p, a, on, t),
+            Pop::Fan => {}
+            Pop::Group => self.group_card(p, a, on),
             Pop::Peek => self.peek_card(p, a, on),
         }
         p.alpha = 1.0;
@@ -589,7 +608,7 @@ impl View {
 
 impl Icon {
     /// Картинка на видеокарте; создаётся при первом показе. `big`: для увеличенного значка.
-    fn bitmap(&mut self, p: &Paint, big: bool) -> Option<ID2D1Bitmap1> {
+    pub(super) fn bitmap(&mut self, p: &Paint, big: bool) -> Option<ID2D1Bitmap1> {
         if self.bmp.is_empty() {
             self.bmp = self.pics.iter().filter_map(|i| p.bitmap(&i.0, i.1, i.2).ok()).collect();
         }

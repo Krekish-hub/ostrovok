@@ -1,11 +1,11 @@
 //! Значки у часов. Программы отдают их окну класса `Shell_TrayWnd`, поэтому ставим своё такое окно впереди
 //! окна Проводника, запоминаем значок и передаём каждое сообщение дальше. У Windows остаётся полная копия:
 //! выключили панель или упали, и её значки на месте.
-use crate::{bar, start, taskbar, tasks};
+use crate::{band, bar, start, taskbar, tasks};
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::{Arc, Mutex};
-use windows::core::{w, GUID, PCWSTR};
+use windows::core::{w, GUID};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
@@ -85,6 +85,8 @@ struct State {
     open: bool,
     at: POINT,
     explorer: isize,
+    /// Окно, куда программы присылают ход загрузки и метки.
+    band: Option<HWND>,
     created: u32,
     /// Список уже скоро уйдёт панели.
     soon: bool,
@@ -127,7 +129,7 @@ pub fn stop() {
 
 /// Картинка из значка любого вида: рисуем на чёрном и на белом, разница и есть прозрачность.
 /// На чёрном цвет получается уже умноженным на неё.
-fn image(icon: HICON) -> Option<bar::Pic> {
+pub fn image(icon: HICON) -> Option<bar::Pic> {
     unsafe {
         let mut info = ICONINFO::default();
         GetIconInfo(icon, &mut info).ok()?;
@@ -303,10 +305,8 @@ fn stay_first(host: HWND) {
         }
         if now != old {
             with(|s| s.explorer = now);
-            // по этой метке программы находят, куда сообщать ход загрузки
-            const BAND: PCWSTR = w!("TaskbandHWND");
-            if now != 0 {
-                let _ = SetPropW(host, BAND, Some(GetPropW(HWND(now as _), BAND)));
+            if let (true, Some(b)) = (now != 0, with(|s| s.band).flatten()) {
+                band::aim(host, b, HWND(GetPropW(HWND(now as _), band::BAND).0));
             }
             static MET: AtomicBool = AtomicBool::new(false);
             if now != 0 && MET.swap(true, Ordering::Relaxed) {
@@ -422,11 +422,13 @@ pub fn watch() {
         RegisterClassW(&class); // при повторном включении класс уже есть
         let (wide, high) = (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
         let created = RegisterWindowMessageW(w!("TaskbarCreated"));
-        STATE.with(|s| *s.borrow_mut() = Some(State { list: Vec::new(), next: 0, open: OPENED.load(Ordering::Relaxed), at: POINT::default(), explorer: 0, created, soon: false }));
+        STATE.with(|s| *s.borrow_mut() = Some(State { list: Vec::new(), next: 0, open: OPENED.load(Ordering::Relaxed), at: POINT::default(), explorer: 0, band: None, created, soon: false }));
         let Ok(host) = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, w!("Shell_TrayWnd"), None, WS_POPUP, 0, high - 48, wide, 48, None, None, Some(module.into()), None) else { return };
         // программы с меньшими правами тоже должны достучаться
         let _ = ChangeWindowMessageFilterEx(host, WM_COPYDATA, MSGFLT_ALLOW, None);
         HOST.store(host.0 as isize, Ordering::Relaxed);
+        let own = band::make(host);
+        with(|s| s.band = own);
         stay_first(host);
         SetTimer(Some(host), TOP, 500, None);
         let _ = PostMessageW(Some(host), WAKE, WPARAM(0), LPARAM(0));

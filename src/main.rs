@@ -2,6 +2,7 @@
 #![windows_subsystem = "windows"]
 
 mod audio;
+mod band;
 mod bar;
 mod bright;
 mod dock;
@@ -13,6 +14,7 @@ mod manage;
 mod media;
 mod mouse;
 mod paint;
+mod piles;
 mod pose;
 mod quick;
 mod sensors;
@@ -404,6 +406,7 @@ fn main() {
     let (starter, starts) = std::sync::mpsc::channel::<start::Cmd>();
     let (hider, hides) = std::sync::mpsc::channel::<taskbar::Cmd>();
     let (docker, docks) = std::sync::mpsc::channel::<dock::Cmd>();
+    let _ = dock::BELL.set(docker.clone());
     let mut queues = Some((wanted, commands, files, updates, starts, hides, docks));
     let mut dock: Option<bar::Bar> = None;
     let mut keep = Value::Null; // закреплённые программы и вид для нижней панели, хранит их страница островка
@@ -637,6 +640,11 @@ fn main() {
                             to_ui(json!({"t": "pins", "list": v["list"]}));
                             return;
                         }
+                        "stacks" => {
+                            keep["dock"]["stacks"] = v["list"].clone();
+                            to_ui(json!({"t": "stacks", "list": v["list"]}));
+                            return;
+                        }
                         // программы без ярлыка: запомнить или забыть
                         "own" => start::adopt(v["id"].as_str().unwrap_or(""), v["on"] == true),
                         _ => {}
@@ -696,6 +704,16 @@ fn main() {
                         // панель Windows ненадолго: если какой-то значок к нам не попал
                         "windows" => {
                             let _ = hider.send(taskbar::Cmd::Peek);
+                            return;
+                        }
+                        "piles" => {
+                            let ids = v["ids"].as_array().into_iter().flatten().filter_map(|i| i.as_str().map(String::from)).collect();
+                            return piles::send(piles::Cmd::Set(ids, v["side"].as_u64().unwrap_or(40).clamp(16, 160) as u32));
+                        }
+                        "opened" => return piles::send(piles::Cmd::Seen(v["id"].as_str().unwrap_or("").into())),
+                        "whole" | "open" | "reveal" => {
+                            let (what, path) = (what.to_string(), v["path"].as_str().or(v["id"].as_str()).unwrap_or("").to_string());
+                            std::thread::spawn(move || piles::open(&what, &path));
                             return;
                         }
                         "front" => return start::front(),

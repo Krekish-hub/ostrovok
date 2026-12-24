@@ -224,6 +224,7 @@ enum Act {
     Fresh(String),
     Reopen,
     Pin(String),
+    Dock(String),
     Outside(String),
     OutsidePick(String),
     Info(String),
@@ -1033,6 +1034,7 @@ impl View {
                 }
                 self.save();
             }
+            Act::Dock(p) => crate::folders::dock(&p),
             Act::Outside(p) => self.native(json!({"do": "windows", "path": p})),
             Act::OutsidePick(p) => self.native(json!({"do": "windows", "path": p, "select": true})),
             Act::Info(p) => self.native(json!({"do": "info", "path": p})),
@@ -1280,7 +1282,7 @@ impl View {
             when(one && it.dir, row("Открыть в новой вкладке", "", Act::Fresh(p.clone()))), when(file && RUN.contains(&e.as_str()), row("Запуск от имени администратора", "", Act::Admin(p.clone()))), when(file, row("Открыть с помощью…", "", Act::With(p.clone()))),
             when(one, row("Быстрый просмотр", "Пробел", Act::Look)), when(self.page.seek && one, row("Перейти к файлу", "", Act::GoPick(above(&p), p.clone()))), line(),
             row("Копировать", "Ctrl + C", Act::Copy), row("Вырезать", "Ctrl + X", Act::Cut), when(one, row("Переименовать", "F2", Act::Rename)), row("Скопировать путь", "", Act::CopyPath), line(),
-            when(one && it.dir, row(if self.keep.pins.contains(&p) { "Убрать сбоку" } else { "Закрепить сбоку" }, "", Act::Pin(p.clone()))), row("Показать в Проводнике Windows", "", Act::OutsidePick(p.clone())), when(one, row("Свойства", "", Act::Info(p))),
+            when(one && it.dir, row(if self.keep.pins.contains(&p) { "Убрать сбоку" } else { "Закрепить сбоку" }, "", Act::Pin(p.clone()))), when(one && it.dir && crate::folders::docked(), row("Поставить в док", "", Act::Dock(p.clone()))), row("Показать в Проводнике Windows", "", Act::OutsidePick(p.clone())), when(one, row("Свойства", "", Act::Info(p))),
             row("Меню Windows…", "", Act::Windows), line(), Some(Row { text: "В корзину".into(), key: "Delete", act: Act::Drop, bad: true }),
         ]);
     }

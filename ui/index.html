@@ -122,6 +122,8 @@ nav sup:empty{display:none}
 .seg button[aria-checked=true]{color:var(--ink)}
 .seg i{position:absolute;left:2px;top:2px;width:62px;height:22px;border-radius:11px;background:#5a5a61;transform:translateX(calc(var(--at,0)*62px));transition:transform .4s var(--out)}
 .set{height:26px;justify-content:space-between}
+.tick{height:24px;padding:0 11px;border-radius:12px;font-size:12px;color:var(--dim)}
+.tick[aria-checked=true]{background:#5a5a61;color:var(--ink)}
 .more{gap:7px}
 .more .pill{flex:1;padding:0;height:32px;border-radius:16px}
 #p-look .set,#p-wall .set{height:30px}
@@ -489,6 +491,7 @@ nav .nest{display:block;width:24px;height:24px;margin:0 auto}
         <div class="row set">Размер<div class="row seg" id="d-size" role="radiogroup" aria-label="Размер панели"><i></i><button role="radio">Малый</button><button role="radio">Средний</button><button role="radio">Большой</button></div></div>
         <div class="row set">Увеличение<div class="row seg" id="d-grow" role="radiogroup" aria-label="Увеличение значков под курсором"><i></i><button role="radio">Нет</button><button role="radio">Немного</button><button role="radio">Сильное</button></div></div>
         <div class="row set">Программы в фоне<div class="row seg" id="d-tray" role="radiogroup" aria-label="Где показывать программы, работающие в фоне"><i></i><button role="radio">Стрелка</button><button role="radio">В доке</button></div></div>
+        <div class="row set">Показывать<div class="row" style="gap:6px"><button class="pill tick" role="switch" id="d-live" title="Непрочитанное и ход загрузки на значках">Метки</button><button class="pill tick" role="switch" id="d-load" title="Папка «Загрузки» веером">Загрузки</button><button class="pill tick" role="switch" id="d-snow" title="До середины января">Снег</button></div></div>
         <div class="dim" id="d-hint" style="font-size:12px;margin-top:6px"></div>
       </section>
 
@@ -1091,13 +1094,14 @@ addEventListener('pointermove', e => {
 });
 addEventListener('pointerup', () => {
   if (!A.grab) return; A.grab.b.classList.remove('held'); A.grab = null;
-  if (A.moved){ const here = [...grid.querySelectorAll('.app.pin')].map(b => b._a.id); setPins([...here, ...pinned().filter(p => !here.includes(p))]) }
+  if (A.moved){ const here = [...grid.querySelectorAll('.app.pin')].map(b => b._a.id), q = [...here]; setPins(pinned().map(p => here.includes(p) ? q.shift() : p)) }
 });
 function startEvent(m){
   // Win при открытом «Пуске»: системный на миг забирает клавиатуру, и наш мог закрыться сам чуть раньше сообщения
   if (m.t === 'hotkey'){ if (A.held || m.win && performance.now() - A.gone < 400) closeStart(); else openTab('start') }
   if (m.t === 'wins'){ A.wins = m.list; if (A.held) drawWins() }
   if (m.t === 'nodock') setBar('win');
+  if (m.t === 'stacks'){ dockLook.stacks = m.list; store.set('dock', dockLook); lookDock() }
   if (m.t === 'pins'){ A.pins = m.list; store.set('pins', A.pins); if (A.held && !find.value) drawApps() }     // закрепили в нижней панели
   if (m.t === 'apps'){ A.all = m.list.sort((a, b) => a.name.localeCompare(b.name)); sharePins(); if (A.held){ const n = A.sel; drawApps(); if (n > 0) pick(n) } }
   if (m.t === 'icons'){ m.list.forEach(i => A.icons[i.id] = i.url); if (A.held) grid.querySelectorAll('.app').forEach(b => { if (b.firstChild.className === 'stub' && A.icons[b._a.id]) appIcon(b, b._a.id, b._a.name) }) }
@@ -1581,15 +1585,21 @@ $('#s-update').onclick = () => { if (newer) return getUpdate(); updButton('Пр�
 $('#s-upd').onclick = () => { S.upd = !S.upd; store.set('upd', S.upd); native({ t:'update', do:'auto', on: S.upd }); settings(); if (!S.upd) offer() };
 $('#s-track').onclick = () => { S.track = !S.track; store.set('track', S.track); settings() };
 const dockLook = { hide:true, size:1, grow:2, ...store.get('dock', {}) };
+const stacks = () => dockLook.stacks ?? ['*downloads'];     // папки с диска, стоящие в доке
 function lookDock(){
   $('#d-hide').ariaChecked = dockLook.hide;
   for (const k of ['size', 'grow']){ $('#d-' + k).style.setProperty('--at', dockLook[k]); $$(`#d-${k} button`).forEach((b, n) => b.ariaChecked = n === dockLook[k]) }
   const beside = dockLook.tray === 'dock';
   $('#d-tray').style.setProperty('--at', +beside); $$('#d-tray button').forEach((b, n) => b.ariaChecked = n === +beside);
+  const now = new Date, day = (now.getMonth() + 1) * 100 + now.getDate();
+  $('#d-snow').hidden = day < 1215 && day > 114;
+  $('#d-live').ariaChecked = dockLook.live !== false; $('#d-snow').ariaChecked = dockLook.snow !== false; $('#d-load').ariaChecked = stacks().includes('*downloads');
   $('#d-hint').textContent = beside ? 'Колечко под значком: открыта в фоне. Правая кнопка: её меню' : dockLook.hide ? 'Подведите курсор к нижнему краю, и она выедет' : 'Под панель внизу экрана выделено место';
 }
 $('#d-tray').onclick = e => { const n = [...$('#d-tray').querySelectorAll('button')].indexOf(e.target.closest('button')), to = ['arrow', 'dock'][n]; if (to && to !== (dockLook.tray || 'arrow')){ dockLook.tray = to; store.set('dock', dockLook); keep(); lookDock() } };
 $('#d-hide').onclick = () => { dockLook.hide = !dockLook.hide; store.set('dock', dockLook); keep(); lookDock() };
+for (const k of ['live', 'snow']) $('#d-' + k).onclick = () => { dockLook[k] = dockLook[k] === false; store.set('dock', dockLook); keep(); lookDock() };
+$('#d-load').onclick = () => { const l = stacks(); dockLook.stacks = l.includes('*downloads') ? l.filter(k => k !== '*downloads') : ['*downloads', ...l]; store.set('dock', dockLook); keep(); lookDock() };
 for (const k of ['size', 'grow']) $('#d-' + k).onclick = e => { const n = [...$('#d-' + k).querySelectorAll('button')].indexOf(e.target.closest('button')); if (n >= 0 && n !== dockLook[k]){ dockLook[k] = n; store.set('dock', dockLook); keep(); lookDock() } };
 for (const t of ['tasks', 'files']) $('#to-' + t).onclick = () => { native({ t }); S.open = false; render() };
 $('#to-dock').onclick = () => openTab('dock'); lookDock();

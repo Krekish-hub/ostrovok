@@ -171,6 +171,8 @@ pub struct Paint {
     folders: HashMap<u32, ID2D1Bitmap1>,
     /// Готовые тени: скругление, размытие и стороны в пикселях (0: сторона любая, середина растягивается).
     casts: HashMap<[u32; 4], ID2D1Bitmap1>,
+    /// Почти неподвижные рисунки, см. `still`.
+    stills: [Option<(u64, ID2D1Bitmap1)>; 2],
     moved: Vec<Matrix3x2>,
     /// Холст для картинок, которые рисуются отдельно от кадра.
     aside: Option<ID2D1DeviceContext>,
@@ -244,7 +246,7 @@ impl Paint {
             let mut me = Paint {
                 scale, alpha: 1.0, frame: 0, pace: 1, free: Default::default(), size, d2, dc, swap, ready, _hold: (screen, target, visual), brush, round, write, fluent,
                 family: if fluent { "Segoe UI Variable Text" } else { "Segoe UI" }.into(),
-                formats: HashMap::new(), words: HashMap::new(), shapes: HashMap::new(), folders: HashMap::new(), casts: HashMap::new(), moved: Vec::new(), aside: None,
+                formats: HashMap::new(), words: HashMap::new(), shapes: HashMap::new(), folders: HashMap::new(), casts: HashMap::new(), stills: Default::default(), moved: Vec::new(), aside: None,
             };
             me.attach()?;
             Ok(me)
@@ -334,6 +336,11 @@ impl Paint {
     }
 
     /// Рамка внутри прямоугольника.
+    pub fn oval(&self, a: R, c: C) {
+        let (x, y) = a.mid();
+        unsafe { self.dc.FillEllipse(&D2D1_ELLIPSE { point: Vector2 { X: x, Y: y }, radiusX: a.w / 2.0, radiusY: a.h / 2.0 }, self.ink(c)) };
+    }
+
     pub fn border(&self, a: R, round: f32, width: f32, c: C) {
         let a = a.grow(-width / 2.0);
         let k = (round - width / 2.0).max(0.0);
@@ -464,6 +471,50 @@ impl Paint {
         let m = Matrix3x2 { M11: k.0, M12: 0.0, M21: 0.0, M22: k.1, M31: at.0 * (1.0 - k.0) + by.0, M32: at.1 * (1.0 - k.1) + by.1 } * was;
         self.moved.push(m);
         unsafe { self.dc.SetTransform(&m) };
+    }
+
+    /// Рисунок внутри `a`, который почти не меняется: рисуется на своей картинке, когда сменился `key`, а в кадр идёт готовым.
+    /// Звать вне `clip`.
+    pub fn still(&mut self, slot: usize, key: u64, a: R, f: impl FnOnce(&mut Paint)) {
+        let s = self.scale;
+        let px = D2D_SIZE_U { width: (a.w * s).ceil().max(1.0) as u32, height: (a.h * s).ceil().max(1.0) as u32 };
+        if self.stills[slot].as_ref().is_none_or(|b| b.0 != key) {
+            unsafe {
+                let old = self.stills[slot].take().map(|b| b.1).filter(|b| b.GetPixelSize() == px);
+                let how = D2D1_BITMAP_PROPERTIES1 { pixelFormat: BGRA, dpiX: s * 96.0, dpiY: s * 96.0, bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET, ..Default::default() };
+                let Some(b) = old.or_else(|| self.dc.CreateBitmap(px, None, 0, &how).ok()) else { return };
+                let Ok(was) = self.dc.GetTarget() else { return };
+                let alpha = std::mem::replace(&mut self.alpha, 1.0);
+                let m = Matrix3x2 { M11: 1.0, M12: 0.0, M21: 0.0, M22: 1.0, M31: -a.x, M32: -a.y };
+                self.moved.push(m);
+                self.dc.SetTarget(&b);
+                self.dc.SetTransform(&m);
+                self.dc.Clear(Some(&color(0, 1.0)));
+                f(self);
+                self.dc.SetTarget(&was);
+                self.pop();
+                self.alpha = alpha;
+                self.stills[slot] = Some((key, b));
+            }
+        }
+        if let Some((_, b)) = &self.stills[slot] {
+            let to = r(a.x, a.y, px.width as f32 / s, px.height as f32 / s);
+            unsafe { self.dc.DrawBitmap(b, Some(&to.d2d()), self.alpha, D2D1_INTERPOLATION_MODE_LINEAR, None, None) };
+        }
+    }
+
+    /// Дальше рисуем повёрнутым на `deg` градусов вокруг точки `at`.
+    pub fn spin(&mut self, at: (f32, f32), deg: f32) {
+        let was = self.moved.last().copied().unwrap_or(Matrix3x2::identity());
+        let (s, c) = deg.to_radians().sin_cos();
+        let m = Matrix3x2 { M11: c, M12: s, M21: -s, M22: c, M31: at.0 - at.0 * c + at.1 * s, M32: at.1 - at.0 * s - at.1 * c } * was;
+        self.moved.push(m);
+        unsafe { self.dc.SetTransform(&m) };
+    }
+
+    pub fn line(&self, from: (f32, f32), to: (f32, f32), c: C, bold: f32) {
+        let v = |p: (f32, f32)| Vector2 { X: p.0, Y: p.1 };
+        unsafe { self.dc.DrawLine(v(from), v(to), self.ink(c), bold, &self.round) };
     }
 
     pub fn pop(&mut self) {

@@ -535,9 +535,27 @@ unsafe extern "system" fn heard(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESUL
     match d.dwData {
         3 => *REAL.lock().unwrap() = Some(Instant::now()),
         4 => ON.store(replaced(), Ordering::Relaxed),
+        5 => {
+            let t = String::from_utf16_lossy(std::slice::from_raw_parts(d.lpData as *const u16, d.cbData as usize / 2));
+            crate::bar::tell(serde_json::json!({"t": "stack", "path": t}));
+        }
         _ => return LRESULT(0),
     }
     LRESULT(1)
+}
+
+/// Док на экране: в него можно поставить папку.
+pub fn docked() -> bool {
+    unsafe { FindWindowW(w!("OstrovokBar"), None) }.is_ok()
+}
+
+/// Просьба из окна проводника: поставить папку в док.
+pub fn dock(path: &str) {
+    unsafe {
+        if let Ok(h) = FindWindowExW(Some(HWND_MESSAGE), None, CLASS, None) {
+            send(h, 5, path);
+        }
+    }
 }
 
 /// Ждёт вестей из окна проводника.

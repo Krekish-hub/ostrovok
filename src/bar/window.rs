@@ -81,6 +81,23 @@ pub fn tray(list: Vec<(u32, String, Option<Pic>)>) {
     hand(In::Tray(list));
 }
 
+/// Ход загрузки, метка или просьба обратить внимание от программы с этим окном.
+pub fn sign(h: isize, s: crate::band::Sign) {
+    hand(In::Sign(h, s));
+}
+
+/// Свежие файлы папки, сколько их всего и сколько новых.
+pub fn files(key: String, list: Vec<File>, total: u32, fresh: u32) {
+    hand(In::Files(key, list, total, fresh));
+}
+
+/// Сколько миллисекунд никто не трогает мышь и клавиатуру.
+pub(super) fn idle() -> u32 {
+    let mut i = LASTINPUTINFO { cbSize: size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
+    let _ = unsafe { GetLastInputInfo(&mut i) };
+    unsafe { windows::Win32::System::SystemInformation::GetTickCount() }.wrapping_sub(i.dwTime)
+}
+
 /// Окно, которое сейчас впереди.
 pub(super) fn front() -> isize {
     unsafe { GetForegroundWindow() }.0 as isize
@@ -156,6 +173,8 @@ unsafe fn make(spot: Spot, keep: Value, act: Box<dyn Fn(Value) + Send>) -> Resul
     if !quiet() {
         dock::ON.store(true, Ordering::Relaxed);
     }
+    // программы прислали это ещё до нас и повторять не станут
+    crate::band::all().into_iter().for_each(|(h, s)| v.sign(h, s));
     v.gather();
     v.dock("ready");
     WINDOW.store(h.0 as isize, Ordering::Release);
@@ -289,6 +308,8 @@ impl View {
                     self.live = true;
                 }
                 In::Tray(list) => self.marks(list),
+                In::Sign(h, s) => self.sign(h, s),
+                In::Files(key, list, total, fresh) => self.filed(key, list, total, fresh),
                 In::Place(spot) => self.place(spot),
                 In::Close => return true,
             }
@@ -362,6 +383,8 @@ impl View {
         self.p = None;
         self.icons.values_mut().for_each(|i| i.bmp.clear());
         self.marks.iter_mut().filter_map(|m| m.icon.as_mut()).for_each(|i| i.bmp.clear());
+        self.items.iter_mut().filter_map(|i| i.live.icon.as_mut()).for_each(|i| i.bmp.clear());
+        self.files.values_mut().flat_map(|f| f.0.iter_mut()).filter_map(|f| f.1.as_mut()).for_each(|i| i.bmp.clear());
         let card = card.or_else(|| Card::wake().ok())?;
         self.p = Some(Paint::new(self.h, self.size(), self.unit(), card).ok()?);
         self.live = true;
@@ -567,6 +590,7 @@ impl View {
         if quiet() {
             return;
         }
+        crate::piles::send(crate::piles::Cmd::Off);
         dock::ON.store(false, Ordering::Relaxed);
         dock::SHOWN.store(false, Ordering::Relaxed);
         *dock::AREA.lock().unwrap() = Zone { left: 0, right: 0, top: 0, bottom: 0 };
@@ -656,6 +680,21 @@ impl View {
                 let list = v["list"].as_array().into_iter().flatten().map(|i| (i["id"].as_u64().unwrap_or(0) as u32, text(&i["tip"]), Some(square(&format!("tray:{}", i["id"]))))).collect();
                 self.marks(list);
             }
+            // то, что прислала бы программа: {h, load: [вид, тысячные], badge: имя, call}
+            "sign" => {
+                use crate::band::{Phase, Sign};
+                let load = v["load"].as_array().map(|l| ([Phase::Busy, Phase::Going, Phase::Stuck, Phase::Paused][l[0].as_u64().unwrap_or(1) as usize], l[1].as_u64().unwrap_or(0) as u16));
+                let badge = v["badge"].as_str().map(|b| { let p = square(b); shrink(&p.0, p.1, 16) });
+                self.sign(v["h"].as_i64().unwrap_or(0) as isize, Sign { load, badge, call: v["call"] == true });
+            }
+            "files" => {
+                let list = v["list"].as_array().into_iter().flatten().map(|f| {
+                    let photo = f["photo"] == true;
+                    let p = square(&text(&f["name"]));
+                    File { path: format!(r"C:\Test\{}", text(&f["name"])), name: text(&f["name"]), pic: Some(if photo { Arc::new((p.0[..64 * 40 * 4].to_vec(), 64, 40)) } else { shrink(&p.0, p.1, 40) }), photo }
+                });
+                self.filed(text(&v["key"]), list.collect(), n("total") as u32, n("fresh") as u32);
+            }
             "place" => {
                 let s = self.spot;
                 self.place(Spot { x: v["x"].as_i64().map_or(s.x, |x| x as i32), scale: v["scale"].as_f64().unwrap_or(s.scale), covered: v["covered"] == true, ..s });
@@ -697,16 +736,17 @@ impl View {
         hits.extend(self.hits.iter().map(|h| json!([name(h.id), h.a.x, h.a.y, h.a.w, h.a.h])));
         let t = self.time();
         let open = |p: Pop| self.leaf(p).on;
-        let card = [(Pop::Tray, "tray"), (Pop::Cal, "cal"), (Pop::Peek, "peek")].into_iter().find(|b| open(b.0)).map(|b| b.1);
+        let card = [(Pop::Tray, "tray"), (Pop::Cal, "cal"), (Pop::Peek, "peek"), (Pop::Fan, "fan"), (Pop::Group, "group")].into_iter().find(|b| open(b.0)).map(|b| b.1);
         json!({
             "w": self.w, "h": self.tall, "order": self.order, "pins": self.pins, "left": self.left, "width": self.width, "wake": self.wake, "eye": self.eye, "up": self.up, "slide": self.slide.x, "over": self.over, "shown": self.shown,
-            "items": items.iter().map(|i| json!({"key": i.key, "x": i.x, "off": i.off.x, "s": i.s, "a": i.a, "w": i.w, "lift": i.lift, "back": i.back, "run": i.run, "front": i.front, "gone": i.gone, "hop": i.hop.is_some()})).collect::<Vec<_>>(),
+            "items": items.iter().map(|i| json!({"key": i.key, "x": i.x, "off": i.off.x, "s": i.s, "a": i.a, "w": i.w, "lift": i.lift, "back": i.back, "run": i.run, "front": i.front, "gone": i.gone, "hop": i.hop.is_some(), "live": i.live.report(), "name": i.name})).collect::<Vec<_>>(),
             "menu": open(Pop::Menu).then(|| json!({"x": self.at_x[0], "lines": self.rows.iter().filter(|r| !matches!(r.deed, Deed::Line)).map(|r| json!({"text": r.text, "bad": matches!(r.deed, Deed::Close)})).collect::<Vec<_>>()})),
             "box": card, "quick": open(Pop::Quick), "lists": {"nets": self.q.fold[0], "outs": self.q.fold[1]},
             "leaf": self.open().map(|p| json!([self.at_x[p as usize], self.leaf(p).w, self.leaf(p).h])), "cap": self.cap.0,
             "level": {"vol": self.q.level[0], "bright": self.q.level[1], "mute": self.q.mute}, "note": self.q.note, "peek": self.peek, "panes": self.panes.len(),
             "tip": self.tip.on.then(|| json!({"text": self.tip.text, "x": self.tip.x})), "hits": hits, "area": self.area,
             "cal": {"title": t.title(self.month), "days": t.grid(self.month).iter().map(|c| json!([c.day, format!("{}{}{}", if c.off { "off " } else { "" }, if c.free { "free " } else { "" }, if c.today { "today" } else { "" }).trim()])).collect::<Vec<_>>()},
+            "stacks": self.stacks, "groups": self.groups, "packed": self.packed(), "into": self.into, "festive": self.festive(), "snow": self.snow_report(), "blink": self.blink().is_some(),
             "sent": *self.sent.borrow(), "live": self.live, "paces": self.paces,
         })
     }
