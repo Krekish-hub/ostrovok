@@ -330,7 +330,7 @@ impl Isle {
         self.pics.fresh();
         let card = card.or_else(|| Card::wake().ok())?;
         self.p = Some(Paint::new(self.h, self.size(), self.spot.scale, card).ok()?);
-        self.p.iter_mut().for_each(|p| p.plain = self.lite);
+        self.p.iter_mut().for_each(|p| (p.plain, p.firm) = (self.lite, true));
         self.easy = easy(self.h);
         self.settle(); // ширина часов известна только теперь
         self.live = true;
@@ -530,6 +530,7 @@ impl Isle {
             "due": self.due.iter().map(|d| d.1 - now).collect::<Vec<_>>(), "solid": self.solid,
             "tab": format!("{:?}", self.tab), "open": self.open, "pop": self.pop.map(|p| format!("{p:?}")), "near": self.near, "over": self.over, "held": self.launch_held(),
             "hot": self.ui.over.map(|k| (k.1, k.2)), "keep": self.keep, "vol": self.loud.vol, "bright": self.loud.bright,
+            "yard": self.yard_report(),
             "hits": self.ui.hits.iter().map(|(a, k, kind)| json!([k.1, k.2, a.x, a.y, a.w, a.h, format!("{kind:?}")])).collect::<Vec<_>>(),
         });
         let _ = std::fs::write(to, all.to_string());

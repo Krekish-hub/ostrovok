@@ -65,14 +65,16 @@ struct Look {
     moves: [(f32, f32); 2],
 }
 
+/// Цвета островка и кнопок, между которыми выбирают в настройках. Первый цвет кнопок значит «как есть».
+const BG: [C; 6] = [0x000000ff, 0x18191eff, 0x0c1533ff, 0x20112fff, 0x0a2019ff, 0x0b0b0fbd];
+const ACC: [C; 6] = [GOOD, 0x5b9dffff, 0xa98bffff, 0xff7eb6ff, 0xffa04dff, 0x3fcfc0ff];
+
 impl Look {
     fn read(v: &Value) -> Look {
-        const BG: [C; 6] = [0x000000ff, 0x18191eff, 0x0c1533ff, 0x20112fff, 0x0a2019ff, 0x0b0b0fbd];
-        const ACC: [C; 5] = [0x5b9dffff, 0xa98bffff, 0xff7eb6ff, 0xffa04dff, 0x3fcfc0ff];
         const LIGHT: [C; 3] = [0xffffff00, 0xffffff12, 0xffffff26];
         const MOVES: [[(f32, f32); 2]; 3] = [[(230.0, 30.0), (330.0, 36.0)], [(260.0, 23.0), (330.0, 31.0)], [(300.0, 17.0), (330.0, 24.0)]];
         let n = |k: &str, d: usize| v[k].as_u64().map_or(d, |n| n as usize);
-        let acc = n("acc", 0).checked_sub(1).and_then(|n| ACC.get(n)).copied();
+        let acc = Some(n("acc", 0)).filter(|n| *n > 0).and_then(|n| ACC.get(n)).copied();
         Look {
             bg: BG.get(n("bg", 0)).copied().unwrap_or(BG[0]),
             main: acc.unwrap_or(GOOD),
@@ -976,7 +978,7 @@ impl Isle {
 
     /// Дружба растёт от внимания и никогда не убывает.
     fn care(&mut self, n: u64) {
-        let level = |n: u64| [0, 12, 40, 100, 220].iter().filter(|l| n >= **l).count();
+        use pet::level;
         let was = self.love.get(&self.pet.id).and_then(|v| v.as_u64()).unwrap_or(0);
         let new = (was + n).min(999);
         self.love.insert(self.pet.id.clone(), json!(new));
@@ -1005,7 +1007,7 @@ impl Isle {
             self.stroked.0 = 0.0;
         }
         self.stroked = (self.stroked.0 + by, self.now);
-        if self.stroked.0 < 70.0 || self.now - self.played < 0.7 {
+        if self.stroked.0 < 70.0 * self.pet.place().2.max(1.0) || self.now - self.played < 0.7 {
             return;
         }
         (self.stroked.0, self.played) = (0.0, self.now);
@@ -1016,7 +1018,7 @@ impl Isle {
             self.pet.wiggle(self.now, 1);
             self.pet.purr(self.now);
             let (now, luck) = (self.now, &mut self.luck);
-            self.pet.hearts(now, 1, &mut || lucky(luck));
+            self.pet.hearts(now, 1 + self.open as u32, &mut || lucky(luck));
         }
     }
 
@@ -1172,7 +1174,10 @@ impl Isle {
                 self.care(1);
             } else if self.now - self.played > 0.5 {
                 self.tapped = self.now;
-                self.hop(6.0, 1.3);
+                self.hop(if self.open { 13.0 } else { 6.0 }, 1.3);
+                if self.open {
+                    self.puff(1);
+                }
             }
             return;
         }
@@ -1366,8 +1371,8 @@ impl Isle {
                 self.tune_heard(v);
             }
             "lvl" if self.playing => self.level(n("v").unwrap_or(0.0)),
-            "hotkey" | "apps" | "icons" | "wins" | "nodock" | "stacks" | "pins" => self.launch_heard(v),
-            "autostart" => self.options_heard(v),
+            "hotkey" | "apps" | "icons" | "wins" | "nodock" | "pins" => self.launch_heard(v),
+            "autostart" | "stacks" => self.options_heard(v),
             // программа просит раскрыться на вкладке (только проверки)
             #[cfg(debug_assertions)]
             "tab" => {
