@@ -123,6 +123,7 @@ pub fn name(h: HWND) -> &'static str {
         "OstrovokFiles" => "проводник",
         "OstrovokManager" => "диспетчер",
         "OstrovokWall" => "обои",
+        "OstrovokPal" => "питомец",
         _ => "другое",
     }
 }
@@ -434,7 +435,7 @@ fn choice() -> String {
     let all = prefs::all();
     let own = |k: &str| all.get(k).filter(|v| !v.is_null()).map(|v| format!("{k} {v}"));
     let dock = all.get("dock").map(|d| ["hide", "size", "grow", "tray", "live"].iter().filter(|k| !d[**k].is_null()).map(|k| format!("{k} {}", d[*k])).collect::<Vec<_>>().join(", "));
-    let mut list: Vec<String> = ["bar", "look", "wall", "win", "upd", "notes", "track", "pet", "pet.id", "rings", "shift", "lite"].iter().filter_map(|k| own(k)).collect();
+    let mut list: Vec<String> = ["bar", "look", "wall", "win", "upd", "notes", "track", "pet", "pet.id", "pet.desk", "rest", "rings", "shift", "lite"].iter().filter_map(|k| own(k)).collect();
     list.extend(dock.filter(|d| !d.is_empty()).map(|d| format!("док: {d}")));
     list.join("; ").replace('"', "")
 }

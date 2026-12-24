@@ -259,6 +259,10 @@ fn main() {
     if std::env::args().nth(1).is_some_and(|a| a == "--isle") {
         return isle::serve();
     }
+    #[cfg(debug_assertions)]
+    if std::env::args().nth(1).is_some_and(|a| a == "--pal") {
+        return isle::roam::serve();
+    }
     if std::env::args().nth(1).is_some_and(|a| a == "--wall") {
         wall::serve();
         return;
@@ -309,7 +313,9 @@ fn main() {
     let mut keep = Value::Null; // закреплённые программы и вид для нижней панели
     let mut wall: Option<wall::Wall> = None;
     let main_proxy = proxy.clone();
+    let mut pal: Option<isle::roam::Host> = None;
     let mut meter = false; // островок показывает полоски музыки
+    let mut beat = false; // под неё танцует питомец
     let mut fullscreen = false;
     // громкость и яркость для быстрых настроек панели: их открывают и тогда, когда ничего не менялось
     let mut levels = [Value::Null, Value::Null];
@@ -333,6 +339,7 @@ fn main() {
             isle = None;
             prefs::save();
             close(&mut dock);
+            pal = None;
             wall = None;
             taskbar::restore();
             bright::restore();
@@ -355,6 +362,9 @@ fn main() {
             Msg::ToUi(v) if fullscreen && v["t"] == "mouse" => {}
             Msg::ToUi(mut v) => {
                 log::heard(&v);
+                if v["t"] == "media" {
+                    isle::roam::music(v["playing"] == true);
+                }
                 if let Some(n) = ["vol", "bright"].iter().position(|t| v["t"] == *t) {
                     levels[n] = v.clone();
                     if quick {
@@ -378,7 +388,10 @@ fn main() {
                 let on = HIDDEN.load(Ordering::Relaxed);
                 if on != fullscreen {
                     fullscreen = on;
-                    sys::METER.set(meter && !on);
+                    sys::METER.set((meter || beat) && !on);
+                }
+                if let (Some(p), Some(s)) = (&pal, spot(&window)) {
+                    p.place(s, at.x);
                 }
                 *hit.lock().unwrap() = hit_area(&at, size);
                 if let (Some(d), Some(at)) = (&dock, spot(&window)) {
@@ -481,10 +494,16 @@ fn main() {
                         let _ = keeper.send(shelf::Cmd::Info(shelf::paths(&v)));
                     }
                 },
-                "meter" => {
-                    meter = v["on"].as_bool().unwrap_or(false);
-                    sys::METER.set(meter && !fullscreen);
+                "meter" | "beat" => {
+                    *(if v["t"] == "beat" { &mut beat } else { &mut meter }) = v["on"] == true;
+                    sys::METER.set((meter || beat) && !fullscreen);
                 }
+                // питомец на рабочем столе: просьбы островка ему и его новости островку
+                "roam" => {
+                    let ask = main_proxy.clone();
+                    isle::roam::Host::hang(&mut pal, &v, spot(&window).map(|s| (s, at.x)), move |v| drop(ask.send_event(Msg::Ipc(v))));
+                }
+                "pal" => to_ui(v),
                 "sense" => sensors::WANTED.set(v["on"] == true),
                 "tint" => tint::WANTED.set(true),
                 "mute" => sys::set_mute(v["on"].as_bool().unwrap_or(false)),

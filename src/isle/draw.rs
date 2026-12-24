@@ -386,7 +386,7 @@ impl Isle {
         let part = bend(OUT, (went - 0.12) / 0.9);
         let (left, right) = (a.x + 16.0, a.right() - 16.0);
         let by = rise(p, 0.04);
-        let clock = roll(p, &self.clock, LARGE, now, (left, y), by, INK) + if self.pet_on { 35.0 } else { 0.0 };
+        let clock = roll(p, &self.clock, LARGE, now, (left, y), by, INK) + if self.pet_on && !self.out { 35.0 } else { 0.0 };
         let by = rise(p, 0.14);
         let tail = if self.timer.is_some() {
             self.timing(p, LARGE, (right, y), by, part)

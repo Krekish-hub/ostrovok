@@ -26,8 +26,8 @@ const EDGE: (f32, f32) = (150.0, 2.0);
 impl Isle {
     pub(super) fn resting(&self) -> Rest {
         let own = ALL.iter().find(|a| self.pref("rest") == a.1).map_or(Rest::Full, |a| a.0);
-        // питомца спрятали на его странице: пустого места вместо него не оставляем
-        if own == Rest::Pet && !self.pet_on { Rest::Drop } else { own }
+        // питомца спрятали или он ушёл гулять по столу: пустого места вместо него не оставляем
+        if own == Rest::Pet && (!self.pet_on || self.out) { Rest::Drop } else { own }
     }
 
     /// Капсулы в покое не видно.

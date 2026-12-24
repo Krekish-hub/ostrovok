@@ -237,6 +237,11 @@ impl Pet {
         self.seen.go(now, self.on as u8 as f32, if self.on { 0.2 } else { 0.18 }, 0.0, EASE);
     }
 
+    /// Цвет лапки, которой он держит игрушку.
+    pub fn paw(&self) -> C {
+        crate::paint::mix(self.tint.0, self.tint.1, 0.75)
+    }
+
     pub fn place(&self) -> (f32, f32, f32) {
         (self.x.b, self.y.b, self.s.b)
     }

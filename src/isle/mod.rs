@@ -24,6 +24,7 @@ mod options;
 mod pet;
 mod pops;
 mod rest;
+pub mod roam;
 mod shelf;
 mod sky;
 mod tune;
@@ -478,6 +479,8 @@ pub struct Isle {
 
     pet: Pet,
     pet_on: bool,
+    /// Питомец гуляет по рабочему столу: в покое и при наведении места на островке ему не нужно.
+    out: bool,
     love: Map<String, Value>,
     stroked: (f32, f64),
     played: f64,
@@ -501,7 +504,7 @@ impl Isle {
             clock: Roll::default(), left: Roll::default(), date: String::new(), vals: Vec::new(), rings: None, sys: Value::Null, ring: (Tw::at(0.0), GOOD), timer: None, hand: Tw::at(100.0),
             media: false, playing: false, alive: false, cover: None, bars: [0.2; 4], peak: 1.0, hearing: false,
             pops: Default::default(), tune: Default::default(), house: Default::default(), loud: Default::default(), launch: Default::default(), shelf: Default::default(), opts: Default::default(), yard: Default::default(), events: Default::default(), sky: Default::default(),
-            pet: Pet::new("cloud", "none"), pet_on: true, love: Map::new(), stroked: (0.0, 0.0), played: -9.0, tapped: -9.0, luck: 0x9e3779b9 ^ std::process::id(),
+            pet: Pet::new("cloud", "none"), pet_on: true, out: false, love: Map::new(), stroked: (0.0, 0.0), played: -9.0, tapped: -9.0, luck: 0x9e3779b9 ^ std::process::id(),
             #[cfg(debug_assertions)]
             fixed: None,
             #[cfg(debug_assertions)]
@@ -613,7 +616,7 @@ impl Isle {
             None if self.hover => Peek,
             None => Idle,
         };
-        let pet = self.pet_on as u8 as f32;
+        let pet = self.pet_in() as u8 as f32;
         let (w, h, round) = match self.scene {
             Idle if self.rest_size().is_some() => self.rest_size().unwrap_or_default(),
             Idle if timing => (176.0 + 18.0 * pet, 34.0, 17.0),
@@ -716,7 +719,7 @@ impl Isle {
             },
             Tab::Settings => 215.0,
             Tab::Look => 230.0,
-            Tab::Pet => 195.0,
+            Tab::Pet => 226.0,
             Tab::Wall => 214.0,
             Tab::Dock => 185.0,
             Tab::Rings => 32.0 + 51.0 * self.vals.len().div_ceil(3) as f32,
@@ -839,6 +842,9 @@ impl Isle {
         if self.flag("win", false) {
             self.ask(json!({"t": "instead", "on": true}));
         }
+        if self.flag("pet.desk", false) && self.pet_on {
+            self.roam();
+        }
         self.share();
         // «win» вернёт панель Windows, если прошлый запуск оборвался
         self.ask(json!({"t": "taskbar", "mode": self.bar_mode()}));
@@ -916,7 +922,7 @@ impl Isle {
     fn settle(&mut self) {
         let clock = |me: &mut Isle, size| me.p.as_mut().map_or(36.0, |p| draw::wide(p, "00:00", size));
         let at = match self.scene {
-            _ if !self.pet_on => None,
+            _ if !self.pet_in() => None,
             Idle if self.rest_size().is_some() => self.rest_nest(),
             Idle => {
                 let art = if self.music_on() { 24.0 } else { 0.0 };
@@ -1523,7 +1529,8 @@ impl Isle {
                 self.music(v);
                 self.tune_heard(v);
             }
-            "lvl" if self.playing => self.level(n("v").unwrap_or(0.0)),
+            "pal" => self.yard_heard(v),
+            "lvl" if self.playing && self.hearing => self.level(n("v").unwrap_or(0.0)),
             "hotkey" | "apps" | "icons" | "wins" | "nodock" | "pins" | "found" => self.launch_heard(v),
             "autostart" | "stacks" => self.options_heard(v),
             // «Настроить док» в меню дока. Курсор внизу экрана: ждём, пока до островка доведут мышь

@@ -3,7 +3,7 @@ use crate::{audio, shelf, startup, Hit, Msg};
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::sleep;
@@ -419,6 +419,8 @@ pub fn watch_volume(p: Proxy) {
 
 /// Нужен ли сейчас уровень звука: полоски музыки видны на экране.
 pub static METER: Flag = Flag::new();
+/// Он же сейчас, от 0 до 1000: под него танцует питомец.
+pub static LEVEL: AtomicI32 = AtomicI32::new(0);
 
 /// Уровень звука для полосок музыки, 30 раз в секунду и только пока их видно.
 pub fn watch_meter(p: Proxy) {
@@ -436,6 +438,7 @@ pub fn watch_meter(p: Proxy) {
         }
         let peak = device.as_ref().and_then(|d| unsafe { d.GetPeakValue() }.ok()).unwrap_or(0.0);
         let now = (peak * 1000.0) as i32;
+        LEVEL.store(now, Ordering::Relaxed);
         if now != last || now > 0 {
             last = now;
             ui(&p, json!({"t": "lvl", "v": now}));

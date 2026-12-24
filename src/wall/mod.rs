@@ -2,11 +2,13 @@
 //! поэтому выключить их значит просто закрыть окно. Рисует отдельный процесс `--wall`: видеодрайвер
 //! занимает память там, где его открыли, а сбой рисунка не заденет островок.
 mod scenes;
+pub mod sea;
 pub mod sun;
 
 use crate::log;
 use crate::paint::{ease, Card, Paint};
 use scenes::{Kit, Mouse, Scene, Tone, TALL, TONES};
+use sea::Sea;
 use serde_json::{json, Value};
 use std::io::Write;
 use std::os::windows::process::CommandExt;
@@ -218,15 +220,19 @@ thread_local! {
 }
 
 unsafe fn is_desk(h: HWND, desk: HWND) -> bool {
-    !h.is_invalid() && {
-        let top = GetAncestor(h, GA_ROOT);
-        top == desk || matches!(class_of(top).as_str(), "Progman" | "WorkerW")
-    }
+    !h.is_invalid() && (GetAncestor(h, GA_ROOT) == desk || on_desk(h))
+}
+
+/// Окно рабочего стола. Питомец гуляет по нему и столом тоже считается: иначе обои под ним замирали бы.
+pub fn on_desk(h: HWND) -> bool {
+    !h.is_invalid() && matches!(class_of(unsafe { GetAncestor(h, GA_ROOT) }).as_str(), "Progman" | "WorkerW" | "OstrovokPal")
 }
 
 /// Один экран со своей сценой. Прежняя тает поверх новой.
 struct View {
     at: RECT,
+    /// Он же на общем столе, вместе с остальными экранами.
+    screen: RECT,
     /// Пикселей в единице сцены.
     k: f32,
     wide: f32,
@@ -279,7 +285,7 @@ impl Show {
             let at = RECT { left: a.left - whole.left, top: a.top - whole.top, right: a.right - whole.left, bottom: a.bottom - whole.top };
             let mut mouse = Mouse { x: wide / 2.0, y: TALL / 2.0, ..Default::default() };
             (mouse.sx.x, mouse.sy.x) = (mouse.x, mouse.y);
-            views.push(View { at, k, wide, scene: Scene::new(&kit, &p, &want.id, tone, wide, k)?, old: None, mouse });
+            views.push(View { at, screen: *a, k, wide, scene: Scene::new(&kit, &p, &want.id, tone, wide, k)?, old: None, mouse });
         }
         Ok(Show { p, kit, views, since: Instant::now() - Duration::from_secs(9), shown: 0.0, bare: false, tone, slow: 0.8 })
     }
@@ -439,6 +445,7 @@ unsafe fn run(h: HWND, desk: HWND, icons: Option<HWND>, whole: RECT, all: &[RECT
     let mut raised = false;
     let mut shut: Option<Instant> = None;
     let mut cover = false;
+    let sea = Sea::make();
     let mut m = MSG::default();
     loop {
         step(0);
@@ -583,6 +590,12 @@ unsafe fn run(h: HWND, desk: HWND, icons: Option<HWND>, whole: RECT, all: &[RECT
         if show.shown <= 0.0 && leaving {
             want.id = "none".into();
             return Ok(());
+        }
+        // питомцу на волнах нужно их время; в тихом режиме они стоят, и кататься не на чем
+        if !calm && !leaving && show.shown >= 1.0 && want.id == "waves" {
+            if let Some(s) = &sea {
+                s.tell(t, &mut show.views.iter().map(|v| (&v.screen, &v.mouse)));
+            }
         }
         // пока с обоями играют, кадров больше
         show.p.pace = pace(refresh, if awake || leaving || show.shown < 1.0 { 120 } else { 48 });

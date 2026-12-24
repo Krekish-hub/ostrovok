@@ -12,9 +12,19 @@ pub(super) fn about(name: &str, n: usize) -> Option<&'static str> {
         "kind" => pet::who(KINDS.get(n)?).0,
         "wear" => ["Без наряда", "Колпак", "Бантик", "Корона", "Цилиндр", "Очки"].get(n)?,
         "trick" => "Покажет, что умеет",
+        "desk" => "Гуляет по столу под окнами программ",
+        "roam" => return ROAM.get(n).map(|t| t.2),
         _ => return None,
     })
 }
+
+/// Что можно попросить у питомца на рабочем столе: просьба, кнопка, подсказка.
+const ROAM: [(&str, &str, &str); 4] = [
+    ("dance", "Танец", "Под музыку танцует и сам"),
+    ("gun", "Автомат", "Стреляет вверх пробками и конфетти. То же самое: двойной щелчок по питомцу"),
+    ("balloon", "Шарик", "Взлетит. Щёлкните, и шарик лопнет"),
+    ("ride", "Волны", "Катается по волнам живых обоев"),
+];
 
 /// Как у остальных слабых плиток: фон до того, как навели.
 const FAINT: C = 0xffffff14;
@@ -251,6 +261,14 @@ impl Isle {
             "ball" => self.ball(),
             "trick" => self.trick(),
             "pet" => self.show_pet(!self.pet_on),
+            "desk" => {
+                self.store("pet.desk", json!(!self.flag("pet.desk", false)));
+                if !self.pet_on {
+                    self.show_pet(true);
+                }
+                self.roam();
+            }
+            "roam" => self.ask(json!({"t": "roam", "do": ROAM[k.2.min(ROAM.len() - 1)].0})),
             "kind" => {
                 let id = KINDS[k.2.min(KINDS.len() - 1)];
                 if !self.pet_on {
@@ -261,6 +279,7 @@ impl Isle {
                 }
                 self.store("pet.id", json!(id));
                 self.pet.dress(id, &self.pet.wear.clone());
+                self.roam();
                 self.wake();
                 self.smile(1.2);
                 if !self.still {
@@ -272,6 +291,7 @@ impl Isle {
                 let id = WEARS[k.2.min(WEARS.len() - 1)];
                 self.store("pet.wear", json!(id));
                 self.pet.dress(&self.pet.id.clone(), id);
+                self.roam();
                 self.hop(7.0, 1.1);
                 if !self.still {
                     self.pet.wear_on(now);
@@ -285,8 +305,33 @@ impl Isle {
     fn show_pet(&mut self, on: bool) {
         self.pet_on = on;
         self.store("pet", json!(on));
+        self.roam();
         self.go();
         self.wake();
+    }
+
+    /// Питомец сидит на самом островке, а не гуляет.
+    pub(super) fn pet_in(&self) -> bool {
+        self.pet_on && !(self.out && matches!(self.scene, Idle | Peek))
+    }
+
+    /// Рассказать питомцу на рабочем столе, гулять ли ему и как он выглядит.
+    pub(super) fn roam(&self) {
+        let on = self.pet_on && self.flag("pet.desk", false);
+        if on || !self.pref("pet.desk").is_null() {
+            self.ask(json!({"t": "roam", "on": on, "id": self.pet.id, "wear": self.pet.wear}));
+        }
+    }
+
+    /// Новости с рабочего стола: вышел, вернулся или его там погладили.
+    pub(super) fn yard_heard(&mut self, v: &Value) {
+        if v["pat"] == true {
+            self.care(1);
+        }
+        if let Some(out) = v["out"].as_bool().filter(|o| *o != self.out) {
+            self.out = out;
+            self.go();
+        }
     }
 
     pub(super) fn yard_scroll(&mut self, _k: Key, _d: f32) {}
@@ -446,6 +491,21 @@ impl Isle {
         let y = a.y + 173.0;
         self.switch(p, Key(Part::Yard, "pet", 0), (a.right(), y), self.pet_on);
         say(p, "Виден", S { align: Align::Right, ..TEXT }, r(a.right() - 151.0, y - 13.0, 100.0, 26.0), INK);
+        // рабочий стол: переключатель, а рядом просьбы, пока он там
+        let (y, desk) = (y + 31.0, self.pet_on && self.flag("pet.desk", false));
+        self.switch(p, Key(Part::Yard, "desk", 0), (a.right(), y), desk);
+        self.label(p, r(a.x, y - 13.0, 220.0, 26.0), if desk { "На столе" } else { "Гуляет по рабочему столу" });
+        if desk {
+            let wall = self.whole("wall");
+            let sea = wall["id"] == "waves" && wall["calm"] != true;
+            let (s, mut x) = (TEXT.size(120), a.right() - 50.0);
+            for (n, (_, text, _)) in ROAM.iter().enumerate().rev().filter(|(n, _)| *n < 3 || sea) {
+                let w = p.exact(text, s) + 18.0;
+                x -= w;
+                self.pill(p, Key(Part::Yard, "roam", n), r(x, y - 13.0, w, 26.0), text, ui::Skin { s, ..PLAIN });
+                x -= 5.0;
+            }
+        }
     }
 
     /// Плитка с маленьким рисунком стороной `side`: рисуется один раз, под курсором чуть подпрыгивает.
@@ -493,6 +553,42 @@ impl Isle {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn desk() {
+        let log = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let to = log.clone();
+        let act = Box::new(move |v: Value| to.lock().unwrap().push(v));
+        let keep = json!({"pet.id": "fox"});
+        let mut i = Isle::new(HWND::default(), Spot { x: 0, y: 0, scale: 1.0, covered: false }, keep.as_object().unwrap(), act, false);
+        let tap = |i: &mut Isle, name: &'static str, n: usize| {
+            log.lock().unwrap().clear();
+            i.yard_click(Key(Part::Yard, name, n));
+            let all: Vec<Value> = log.lock().unwrap().iter().filter(|v| v["t"] == "roam").cloned().collect();
+            all
+        };
+        // пока на стол не звали, о нём и речи нет
+        assert!(tap(&mut i, "wear", 1).is_empty());
+        assert_eq!(tap(&mut i, "desk", 0), [json!({"t": "roam", "on": true, "id": "fox", "wear": "hat"})]);
+        assert_eq!(tap(&mut i, "roam", 1), [json!({"t": "roam", "do": "gun"})]);
+        assert_eq!(tap(&mut i, "kind", 1)[0]["id"], "cat");
+        // вышел: в капсуле его места нет, а на раскрытом островке он на месте
+        let wide = i.w.to;
+        i.heard(&json!({"t": "pal", "out": true}));
+        assert!(!i.pet.on && i.w.to < wide);
+        i.show(Tab::Pet);
+        assert!(i.pet.on);
+        i.shut();
+        let love = i.love.clone();
+        i.heard(&json!({"t": "pal", "pat": true}));
+        assert_ne!(i.love, love, "погладили на столе: дружба та же");
+        // спрятали совсем: уходит и со стола
+        assert_eq!(tap(&mut i, "pet", 0)[0]["on"], false);
+        i.heard(&json!({"t": "pal", "out": false}));
+        assert!(!i.pet.on);
+        assert_eq!(tap(&mut i, "pet", 0)[0]["on"], true);
+        assert!(i.pet.on && i.w.to == wide);
+    }
 
     #[test]
     fn toys() {

@@ -881,6 +881,42 @@ pub struct Waves {
     lean: Vec<Matrix3x2>,
 }
 
+/// Сколько в море линий.
+pub const ROWS: usize = 24;
+
+/// Одна линия моря: насколько она близко (0 у горизонта, 1 у берега) и где стоит в штиль.
+#[derive(Clone, Copy)]
+pub struct Row {
+    pub near: f32,
+    pub base: f32,
+}
+
+impl Row {
+    pub fn new(n: usize) -> Row {
+        let near = n as f32 / (ROWS - 1) as f32;
+        Row { near, base: 215.0 + 800.0 * near.powf(1.12) }
+    }
+
+    /// Высота над точкой `x`. По этой же формуле на волнах стоит питомец.
+    /// `hill`: сглаженное место курсора и насколько он сейчас над столом.
+    pub fn y(&self, x: f32, t: f32, hill: (f32, f32, f32), taps: &[(f32, f32, f32)]) -> f32 {
+        let (u, base) = (self.near, self.base);
+        let mut y = base
+            + (26.0 + 30.0 * u) * (x * 0.0021 + t * 0.21 + u * 2.6).sin()
+            + (13.0 + 12.0 * u) * (x * 0.0052 - t * 0.29 + u * 5.1).sin()
+            + 5.0 * (x * 0.0127 + t * 0.52 + u * 9.0).sin();
+        // под курсором линии поднимаются холмом
+        let (dx, dy) = ((x - hill.0) / 190.0, (base - hill.1) / 250.0);
+        y -= 76.0 * hill.2 * (-dx * dx - dy * dy).exp();
+        for &(tx, ty, age) in taps {
+            let d = (x - tx).hypot((base - ty) * 1.5);
+            let ring = (d - age * 430.0) / 80.0;
+            y -= 40.0 * (-ring * ring).exp() * (ring * 1.7).cos() * soft((2.4 - age) / 1.8);
+        }
+        y
+    }
+}
+
 const REACH: f32 = 360.0;
 /// Длина одного кусочка волны.
 const STEP: f32 = 12.0;
@@ -902,31 +938,19 @@ impl Waves {
     }
 
     fn draw(&mut self, kit: &Kit, p: &Paint, t: f32, m: &Mouse) {
-        const ROWS: usize = 24;
         kit.put(p, &self.sky, self.k, 0.0, 0.0);
         self.to.clear();
         self.ink.clear();
         self.lean.clear();
         let light = rgb(self.tone.light);
         for n in 0..ROWS {
-            let u = n as f32 / (ROWS - 1) as f32;
-            let base = 215.0 + 800.0 * u.powf(1.12);
+            let row = Row::new(n);
+            let u = row.near;
             let own = rgb(mix(self.tone.haze, self.tone.light, 0.45 * u));
             let mut last: Option<f32> = None;
             let mut x = -STEP;
             while x < self.wide + STEP * 2.0 {
-                let mut y = base
-                    + (26.0 + 30.0 * u) * (x * 0.0021 + t * 0.21 + u * 2.6).sin()
-                    + (13.0 + 12.0 * u) * (x * 0.0052 - t * 0.29 + u * 5.1).sin()
-                    + 5.0 * (x * 0.0127 + t * 0.52 + u * 9.0).sin();
-                // под курсором линии поднимаются холмом
-                let (dx, dy) = ((x - m.sx.x) / 190.0, (base - m.sy.x) / 250.0);
-                y -= 76.0 * m.here.x * (-dx * dx - dy * dy).exp();
-                for &(tx, ty, age) in &m.taps {
-                    let d = (x - tx).hypot((base - ty) * 1.5);
-                    let ring = (d - age * 430.0) / 80.0;
-                    y -= 40.0 * (-ring * ring).exp() * (ring * 1.7).cos() * soft((2.4 - age) / 1.8);
-                }
+                let y = row.y(x, t, (m.sx.x, m.sy.x, m.here.x), &m.taps);
                 if let Some(was) = last {
                     // возле курсора линия светлеет и становится чуть толще
                     let lit = 0.75 * m.here.x * (1.0 - (x - STEP / 2.0 - m.sx.x).hypot((y + was) / 2.0 - m.sy.x) / REACH).max(0.0);
