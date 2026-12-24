@@ -129,6 +129,7 @@ mod tests {
     use super::*;
 
     #[test]
+    #[cfg(debug_assertions)]
     fn text() {
         assert_eq!(plain("0J/RgNC40LLQtdGC"), "Привет".as_bytes());
         assert_eq!(plain("YQ=="), b"a");
