@@ -837,8 +837,8 @@ impl Isle {
 /// Подпись под картинкой: посередине, а длинная, как в браузере, от левого края и с многоточием.
 pub fn caption(p: &mut Paint, t: &str, s: S, a: R, by: f32) {
     let long = p.exact(t, s) > a.w;
-    // буквы здесь чуть шире, чем в браузере: с запасом в точку имя обрывается на той же букве
-    let (s, a) = if long { (S { align: Align::Left, ..s }, r(a.x, a.y, a.w + 1.5, a.h)) } else { (s, a) };
+    // буквы здесь чуть шире, чем в браузере: с небольшим запасом имя обрывается на той же букве
+    let (s, a) = if long { (S { align: Align::Left, ..s }, r(a.x, a.y, a.w + 0.8, a.h)) } else { (s, a) };
     p.drift(t, s, a, by, INK);
 }
 
