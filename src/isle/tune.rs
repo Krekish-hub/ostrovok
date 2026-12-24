@@ -220,7 +220,7 @@ impl Isle {
         if was && !same && !self.still && self.tune_shown() {
             self.tune.names = (now, self.tune.dir);
         }
-        if !same && !first && self.playing && self.flag("track", true) && !self.open && !self.hover && !matches!(self.pop, Some(Note | Done | Device)) {
+        if !same && !first && self.playing && self.flag("track", true) && !self.open && !self.hover && !matches!(self.pop, Some(Note | Done | Device | Live)) {
             self.popup(Track, 3.0);
         }
     }
@@ -328,7 +328,8 @@ impl Isle {
     /// Зовётся в конце `go`: сцена, вкладка и размер уже новые. Отсюда начинается перелёт обложки.
     pub(super) fn tune_scene(&mut self) {
         let at = Some(if self.scene == Open { (Open, self.tab, false) } else { (self.scene, Tab::Home, self.music_on()) });
-        let sat = std::mem::replace(&mut self.tune.sat, self.sat.to > 0.0);
+        let now = self.sat_tune();
+        let sat = std::mem::replace(&mut self.tune.sat, now);
         let was = std::mem::replace(&mut self.tune.was, at);
         if was != at {
             let from = if !self.media || self.still { None } else { self.tune.fly.map(|f| f.perch(self.now)).or_else(|| self.perch(was, sat)) };

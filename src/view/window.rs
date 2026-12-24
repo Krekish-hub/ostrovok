@@ -638,6 +638,16 @@ pub unsafe fn make(name: PCWSTR, title: PCWSTR, heard: WNDPROC) -> Result<(HWND,
 
 /// Сколько обновлений экрана держать кадр, чтобы вышло 100–120 кадров в секунду: мелким движениям больше не нужно.
 pub fn easy(h: HWND) -> u32 {
+    rate(h).map_or(1, |hz| (hz / 100).clamp(1, 4))
+}
+
+/// То же для движений, которые идут долго: не больше 60 кадров в секунду.
+pub fn calm(h: HWND) -> u32 {
+    rate(h).map_or(1, |hz| hz.saturating_sub(5).div_ceil(60).clamp(1, 4))
+}
+
+/// Сколько раз в секунду обновляется экран, на котором окно.
+fn rate(h: HWND) -> Option<u32> {
     let mut mode = DEVMODEW { dmSize: size_of::<DEVMODEW>() as u16, ..Default::default() };
     let mut screen = MONITORINFOEXW::default();
     screen.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
@@ -645,7 +655,8 @@ pub fn easy(h: HWND) -> u32 {
         GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mut screen as *mut _ as _).as_bool()
             && EnumDisplaySettingsW(PCWSTR(screen.szDevice.as_ptr()), ENUM_CURRENT_SETTINGS, &mut mode).as_bool()
     };
-    if known { (mode.dmDisplayFrequency / 100).clamp(1, 4) } else { 1 }
+    // 0 и 1 значат «как решит видеокарта»
+    Some(mode.dmDisplayFrequency).filter(|hz| known && *hz > 1)
 }
 
 /// В настройках Windows анимации выключены.

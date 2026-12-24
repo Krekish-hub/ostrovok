@@ -136,6 +136,10 @@ impl Isle {
                 self.ask(json!({"t": "autostart", "on": self.opts.auto}));
             }
             "notes" | "track" => drop(self.flip(k.1, true)),
+            "events" => {
+                let on = self.flip("events", true);
+                self.events_flip(on);
+            }
             "win" => {
                 let on = self.flip("win", false);
                 self.ask(json!({"t": "instead", "on": on}));
@@ -474,6 +478,8 @@ impl Isle {
             let b = r(a.x + (one + 7.0) * (at % 3) as f32, a.y + 31.0 + 51.0 * (at / 3) as f32, one, 44.0);
             self.ring_card(p, b, n, list.contains(&GAUGES[n]));
         }
+        let on = self.flag("events", true);
+        self.toggle_row(p, r(a.x, a.y + self.page_tall() - 40.0, a.w, 28.0), Isle::own("events"), "Загрузки, копирование и звонки", on);
     }
 
     fn ring_card(&mut self, p: &mut Paint, a: R, n: usize, on: bool) {

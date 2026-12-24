@@ -1,7 +1,7 @@
 //! Окно островка: поток, сообщения, место на экране.
 use super::*;
 use crate::paint::Card;
-use crate::view::window::{easy, quiet, still};
+use crate::view::window::{calm, easy, quiet, still};
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
@@ -361,7 +361,7 @@ impl Isle {
         let card = card.or_else(|| Card::wake().ok())?;
         self.p = Some(Paint::new(self.h, self.size(), self.spot.scale, card).ok()?);
         self.p.iter_mut().for_each(|p| (p.plain, p.firm) = (self.lite, true));
-        self.easy = easy(self.h);
+        (self.easy, self.calm) = (easy(self.h), calm(self.h));
         self.settle(); // ширина часов известна только теперь
         self.live = true;
         Some(())
@@ -379,7 +379,7 @@ impl Isle {
         self.seat();
         if new {
             self.live = true;
-            self.easy = easy(self.h);
+            (self.easy, self.calm) = (easy(self.h), calm(self.h));
             self.settle();
         }
     }
@@ -420,6 +420,20 @@ impl Isle {
                 let _ = ReleaseCapture();
             }
         }
+    }
+
+    /// Где курсор: `x` от середины островка, `y` от его верха. В проверках мышь человека не спрашиваем, место приходит в сообщении.
+    pub(super) fn cursor(&self, v: &Value) -> Option<(f32, f32)> {
+        if quiet() {
+            return Some((v["x"].as_f64()? as f32, v["y"].as_f64()? as f32));
+        }
+        let (mut c, mut a) = (POINT::default(), RECT::default());
+        unsafe {
+            GetCursorPos(&mut c).ok()?;
+            GetWindowRect(self.h, &mut a).ok()?;
+        }
+        let k = self.spot.scale;
+        Some(((c.x - a.left) as f32 / k - STAGE.0 / 2.0, (c.y - a.top) as f32 / k - TOP))
     }
 
     pub(super) fn free_mouse(&self) {
@@ -587,6 +601,7 @@ impl Isle {
         all["tune"] = self.tune_report();
         all["house"] = self.house_report();
         all["yard"] = self.yard_report();
+        all["events"] = self.events_report();
         let _ = std::fs::write(to, all.to_string());
     }
 }

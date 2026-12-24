@@ -751,6 +751,19 @@ impl Paint {
         unsafe { self.dc.FillGeometry(g, self.ink(c), None) };
     }
 
+    /// То же, но вместо того, что было, как `replace`.
+    pub fn cover(&self, g: &ID2D1PathGeometry1, c: C) {
+        unsafe {
+            self.dc.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_COPY);
+            self.dc.FillGeometry(g, self.ink(c), None);
+            self.dc.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
+        }
+    }
+
+    pub fn stroke(&self, g: &ID2D1PathGeometry1, c: C, bold: f32) {
+        unsafe { self.dc.DrawGeometry(g, self.ink(c), bold, None) };
+    }
+
     /// Готовит путь к частому рисованию: на треугольники он разбирается один раз, а не в каждом кадре.
     /// `bold`: не заливка, а линия такой толщины. `big`: во сколько раз его потом самое большее увеличат.
     pub fn stamp(&self, g: &ID2D1PathGeometry1, bold: Option<f32>, ink: Ink, big: f32) -> Option<Stamp> {
