@@ -31,6 +31,9 @@ const PATIENCE: f64 = 12.0;
 /// На сколько точек капля отходит, прежде чем оторваться.
 const BREAK: f32 = 6.6;
 
+/// Та же программа снова взяла микрофон раньше, чем через столько: о ней уже говорили.
+const AGAIN: f64 = 600.0;
+
 /// Номера дел.
 const TOLD: u8 = 0;
 
@@ -195,6 +198,8 @@ pub struct Events {
     roll: Roll,
     /// Когда последний раз говорили о мелком файле.
     rare: Option<f64>,
+    /// Чей звонок был последним и когда его видели.
+    rang: Option<(String, f64)>,
     /// Капля уже оторвалась.
     free: bool,
 }
@@ -220,7 +225,10 @@ impl Isle {
         let at = self.events.all.iter().position(|o| o.id == id);
         if v["state"] == "gone" || !self.events_on() {
             if let Some(n) = at {
-                self.events.all.remove(n);
+                let o = self.events.all.remove(n);
+                if o.what == What::Call {
+                    self.events.rang = Some((o.name, self.now));
+                }
                 self.events_left();
             }
             return;
@@ -232,8 +240,13 @@ impl Isle {
         let now = self.now;
         let Some(n) = at else {
             let id = new.id.clone();
+            let mut told = false;
+            if new.what == What::Call {
+                told = self.events.rang.as_ref().is_some_and(|(who, t)| *who == new.name && now - t < AGAIN);
+                self.events.rang = Some((new.name.clone(), now));
+            }
             self.events.all.push(new);
-            if self.events_may() {
+            if !told && self.events_may() {
                 self.tell_event(id, HELLO);
             }
             return self.go();
@@ -351,20 +364,22 @@ impl Isle {
 
     // ---------- что в кружке ----------
 
-    /// Главное: только что закончившееся, звонок, потом то, что кончится раньше.
+    /// Главное: только что закончившееся, выключенный микрофон, потом то, что кончится раньше. Обычный звонок
+    /// в покое не показываем: сказали о нём один раз, и хватит. Навели на островок, и кружок с выключателем рядом.
     fn events_face(&self) -> Option<Face> {
         let all = &self.events.all;
         let own = |o: &One| Some(Face::Event(o.id.clone()));
-        if let Some(o) = all.iter().rfind(|o| o.done()).or_else(|| all.iter().find(|o| o.what == What::Call)) {
+        if let Some(o) = all.iter().rfind(|o| o.done()).or_else(|| all.iter().find(|o| o.what == What::Call && o.muted)) {
             return own(o);
         }
+        let call = all.iter().find(|o| o.what == What::Call).filter(|_| self.scene == Peek);
         let rest = |o: &One| match o.left {
             // на виду остаётся прежнее, пока другое не обгонит его заметно: иначе кружок прыгал бы туда и обратно
             Some(s) if self.events.face == own(o) => s * 0.7,
             Some(s) => s,
             None => 1e9,
         };
-        all.iter().min_by(|a, b| rest(a).total_cmp(&rest(b))).and_then(own)
+        all.iter().filter(|o| o.what != What::Call).min_by(|a, b| rest(a).total_cmp(&rest(b))).or(call).and_then(own)
     }
 
     /// Зовётся из `go`: выходит ли кружок при этой сцене.
@@ -910,7 +925,9 @@ mod tests {
         i.heard(&load("b", json!({"left": 20, "part": 0.6})));
         assert_eq!(i.events.face, Some(Face::Event("b".into())));
         i.heard(&json!({"t": "event", "id": "call", "kind": "call", "state": "on", "name": "Discord"}));
-        assert_eq!(i.events.face, Some(Face::Event("call".into())), "звонок важнее всего");
+        assert_eq!(i.events.face, Some(Face::Event("b".into())), "обычный звонок загрузке не мешает");
+        i.heard(&json!({"t": "event", "id": "call", "kind": "call", "state": "on", "name": "Discord", "muted": true}));
+        assert_eq!(i.events.face, Some(Face::Event("call".into())), "выключенный микрофон важнее всего");
         // уведомление перебивает плашку, а события остаются
         i.popup(Note, 5.0);
         assert_eq!((i.scene, i.events.all.len()), (Note, 3));
@@ -925,7 +942,7 @@ mod tests {
     #[test]
     fn hand() {
         let mut i = isle(json!({}));
-        i.heard(&json!({"t": "event", "id": "call", "kind": "call", "state": "on", "name": "Discord"}));
+        i.heard(&load("a", json!({"part": 0.3})));
         wait(&mut i, 4.0);
         let x = i.w.to / 2.0 + 25.0;
         i.mouse = (x, 17.0);
@@ -941,6 +958,36 @@ mod tests {
         i.hover(true);
         assert_eq!((i.scene, i.sat.to), (Peek, 100.0));
         i.moved(i.w.to / 2.0 + 25.0, 17.0);
+        assert_eq!(i.scene, Live);
+    }
+
+    #[test]
+    fn calls() {
+        let mut i = isle(json!({}));
+        let call = |muted: bool| json!({"t": "event", "id": "call", "kind": "call", "state": "on", "name": "Discord", "muted": muted});
+        i.heard(&call(false));
+        assert_eq!(i.scene, Live, "сказал один раз");
+        wait(&mut i, 4.0);
+        assert_eq!((i.scene, i.sat.to, i.events_side()), (Idle, 0.0, 0), "и спрятался");
+        // выключатель под рукой: навели на островок, потом на кружок
+        i.mouse = (0.0, 17.0);
+        i.hover(true);
+        assert_eq!((i.scene, i.sat.to, i.events_side()), (Peek, 100.0, 42));
+        i.moved(i.w.to / 2.0 + 25.0, 17.0);
+        assert_eq!((i.scene, i.tall.to), (Live, 112.0));
+        i.heard(&call(true));
+        i.hover(false);
+        wait(&mut i, 2.0);
+        assert_eq!((i.scene, i.sat.to), (Idle, 100.0), "выключенный микрофон остаётся на виду");
+        i.heard(&call(false));
+        assert_eq!((i.scene, i.sat.to), (Idle, 0.0));
+        // вышел из канала и вернулся: второй раз не говорим, а о другой программе скажем
+        i.heard(&json!({"t": "event", "id": "call", "state": "gone"}));
+        wait(&mut i, 5.0);
+        i.heard(&call(false));
+        assert_eq!((i.scene, i.sat.to), (Idle, 0.0));
+        i.heard(&json!({"t": "event", "id": "call", "state": "gone"}));
+        i.heard(&json!({"t": "event", "id": "call", "kind": "call", "state": "on", "name": "Zoom"}));
         assert_eq!(i.scene, Live);
     }
 
