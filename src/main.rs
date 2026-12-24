@@ -197,6 +197,7 @@ fn catch_falls() {
         let _ = unsafe { TerminateProcess(GetCurrentProcess(), 101) };
     }));
 }
+
 /// Экран для нижней панели: тот же, что у островка.
 fn spot(window: &Window) -> Option<bar::Spot> {
     monitor(window).map(|(m, covered)| bar::Spot { x: m.x, y: m.y, w: m.w, h: m.h, scale: m.scale, covered })

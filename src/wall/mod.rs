@@ -173,6 +173,8 @@ struct Show {
     /// Когда сменилась сцена и сколько уже проявлена вся картинка.
     since: Instant,
     shown: f32,
+    /// Картинки отданы, пока рабочего стола не видно.
+    bare: bool,
 }
 
 #[derive(Clone, PartialEq)]
@@ -196,7 +198,23 @@ impl Show {
             (mouse.sx.x, mouse.sy.x) = (mouse.x, mouse.y);
             views.push(View { at, k, wide, scene: Scene::new(&kit, &p, &want.id, want.tone, wide, k)?, old: None, mouse });
         }
-        Ok(Show { p, kit, views, since: Instant::now() - Duration::from_secs(9), shown: 0.0 })
+        Ok(Show { p, kit, views, since: Instant::now() - Duration::from_secs(9), shown: 0.0, bare: false })
+    }
+
+    fn rest(&mut self) {
+        for v in &mut self.views {
+            (v.scene, v.old) = (Scene::Gone, None);
+        }
+        self.bare = true;
+        self.p.trim();
+    }
+
+    fn wake(&mut self, want: &Want) -> Result<()> {
+        for v in &mut self.views {
+            v.scene = Scene::new(&self.kit, &self.p, &want.id, want.tone, v.wide, v.k)?;
+        }
+        self.bare = false;
+        Ok(())
     }
 
     fn change(&mut self, want: &Want) -> Result<()> {
@@ -320,6 +338,8 @@ unsafe fn run(h: HWND, desk: HWND, icons: Option<HWND>, whole: RECT, all: &[RECT
     let mut fake: Option<(f32, f32, bool)> = None;
     let mut busy = true;
     let mut raised = false;
+    let mut shut: Option<Instant> = None;
+    let mut cover = false;
     let mut m = MSG::default();
     loop {
         while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
@@ -332,6 +352,8 @@ unsafe fn run(h: HWND, desk: HWND, icons: Option<HWND>, whole: RECT, all: &[RECT
         loop {
             match asks.try_recv() {
                 Ok(v) => {
+                    // проверка: будто рабочий стол закрыли окнами
+                    cover = v["cover"].as_bool().unwrap_or(cover);
                     if let Some(a) = v["mouse"].as_array() {
                         fake = Some((a[0].as_f64().unwrap_or(0.0) as f32, a[1].as_f64().unwrap_or(0.0) as f32, v["tap"] == true));
                         continue;
@@ -340,7 +362,7 @@ unsafe fn run(h: HWND, desk: HWND, icons: Option<HWND>, whole: RECT, all: &[RECT
                     read(&v, &mut new);
                     leaving = new.id == "none";
                     if !leaving {
-                        if (&new.id, new.tone) != (&want.id, want.tone) {
+                        if (&new.id, new.tone) != (&want.id, want.tone) && !show.bare {
                             show.change(&new)?;
                         }
                         *want = new;
@@ -359,7 +381,7 @@ unsafe fn run(h: HWND, desk: HWND, icons: Option<HWND>, whole: RECT, all: &[RECT
         }
         if now - looked > Duration::from_millis(250) {
             looked = now;
-            open = quiet() || seen(all, desk);
+            open = if quiet() { !cover } else { seen(all, desk) };
             if screens().0 != whole {
                 return Err(E_FAIL.into());
             }
@@ -367,8 +389,17 @@ unsafe fn run(h: HWND, desk: HWND, icons: Option<HWND>, whole: RECT, all: &[RECT
         if !open {
             // рабочий стол закрыт окнами или игрой: не рисуем и почти не просыпаемся
             last = now;
+            // надолго: видеопамять нужнее игре. На экране остаётся последний кадр
+            if now - *shut.get_or_insert(now) > Duration::from_secs(if quiet() { 1 } else { 60 }) && !show.bare {
+                show.rest();
+            }
             MsgWaitForMultipleObjectsEx(None, 250, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
             continue;
+        }
+
+        shut = None;
+        if show.bare {
+            show.wake(want)?;
         }
 
         // курсор, пока он над рабочим столом

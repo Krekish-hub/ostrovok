@@ -79,6 +79,12 @@ impl Mouse {
     }
 }
 
+/// Готовый слой: картинка и на какой высоте она начинается.
+struct Layer {
+    b: ID2D1Bitmap1,
+    top: f32,
+}
+
 /// Чем рисуем: холст, мягкое пятно и размеры экрана.
 pub struct Kit {
     blob: ID2D1Bitmap1,
@@ -146,21 +152,23 @@ impl Kit {
         }
     }
 
-    /// Готовая картинка размером с экран и запасом по краям. `k`: пикселей в единице сцены.
-    fn layer(&self, p: &Paint, wide: f32, k: f32, draw: impl FnOnce(&Dc) -> Result<()>) -> Result<ID2D1Bitmap1> {
+    /// Готовая картинка шириной с экран и запасом по краям. `k`: пикселей в единице сцены.
+    /// Выше `top` в ней пусто: это место не держим, на экране 4K оно занимало бы десятки мегабайт.
+    fn layer(&self, p: &Paint, wide: f32, k: f32, top: f32, draw: impl FnOnce(&Dc) -> Result<()>) -> Result<Layer> {
         unsafe {
+            let skip = (top.max(0.0) * k).floor();
             let dc = p.dc.GetDevice()?.CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)?;
             let how = D2D1_BITMAP_PROPERTIES1 { pixelFormat: BGRA, dpiX: 96.0, dpiY: 96.0, bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET, ..Default::default() };
-            let size = D2D_SIZE_U { width: ((wide + EDGE * 2.0) * k).ceil() as u32, height: (TALL * k).ceil() as u32 };
+            let size = D2D_SIZE_U { width: ((wide + EDGE * 2.0) * k).ceil() as u32, height: ((TALL * k).ceil() - skip).max(1.0) as u32 };
             let b = dc.CreateBitmap(size, None, 0, &how)?;
             dc.SetTarget(&b);
             dc.BeginDraw();
             dc.Clear(Some(&color(0, 1.0)));
-            dc.SetTransform(&Matrix3x2 { M11: k, M12: 0.0, M21: 0.0, M22: k, M31: EDGE * k, M32: 0.0 });
+            dc.SetTransform(&Matrix3x2 { M11: k, M12: 0.0, M21: 0.0, M22: k, M31: EDGE * k, M32: -skip });
             draw(&dc)?;
             dc.EndDraw(None, None)?;
             dc.SetTarget(None);
-            Ok(b)
+            Ok(Layer { b, top: skip / k })
         }
     }
 
@@ -291,6 +299,8 @@ pub enum Scene {
     City(City),
     Links(Links),
     Waves(Waves),
+    /// Обои не видны, картинки отданы.
+    Gone,
 }
 
 impl Scene {
@@ -313,6 +323,7 @@ impl Scene {
             Scene::City(s) => return s.draw(kit, p, t, dt, m),
             Scene::Links(s) => return s.draw(kit, p, t, dt, m),
             Scene::Waves(s) => s.draw(kit, p, t, m),
+            Scene::Gone => {}
         }
         false
     }
@@ -330,7 +341,7 @@ pub struct Peaks {
     k: f32,
     tone: Tone,
     sky: ID2D1Bitmap1,
-    rows: Vec<ID2D1Bitmap1>,
+    rows: Vec<Layer>,
     stars: Vec<Star>,
 }
 
@@ -349,7 +360,8 @@ impl Peaks {
                 base - rise * (v * (1.0 - far * 0.35) - 0.25)
             };
             let c = mix(mix(tone.haze, tone.low, 0.52 + 0.4 * far), tone.ink, (0.24 + 0.80 * far).min(1.0));
-            rows.push(kit.layer(p, wide, k, |dc| unsafe {
+            // выше самой высокой вершины и толщины гребня не бывает ничего
+            rows.push(kit.layer(p, wide, k, base - rise * (0.995 * (1.0 - far * 0.35) - 0.25) - 4.0, |dc| unsafe {
                 let mut line: Vec<Vector2> = (0..=((wide + EDGE * 2.0) / 4.0) as i32).map(|i| at(i as f32 * 4.0 - EDGE, top(i as f32 * 4.0 - EDGE))).collect();
                 line.extend([at(wide + EDGE, TALL), at(-EDGE, TALL)]);
                 let g = kit.path(&line, true)?;
@@ -370,7 +382,7 @@ impl Peaks {
         meteors(kit, p, self.wide, t, m, self.tone.light);
         for (n, row) in self.rows.iter().enumerate() {
             let far = n as f32 / 4.0;
-            kit.put(p, row, self.k, drift(m, self.wide, 7.0 + 36.0 * far), rise * (1.0 + 7.0 * far) + 8.0 * far);
+            kit.put(p, &row.b, self.k, drift(m, self.wide, 7.0 + 36.0 * far), row.top + rise * (1.0 + 7.0 * far) + 8.0 * far);
             // туман между хребтами медленно плывёт
             if n < 4 {
                 for i in 0..3 {
@@ -409,7 +421,7 @@ pub struct Forest {
     k: f32,
     tone: Tone,
     sky: ID2D1Bitmap1,
-    rows: Vec<ID2D1Bitmap1>,
+    rows: Vec<Layer>,
     stars: Vec<Star>,
     flies: Vec<Fly>,
     boom: f32,
@@ -423,7 +435,8 @@ impl Forest {
             let far = n as f32 / 3.0;
             let mut dice = Dice::new(40 + n);
             let c = mix(mix(tone.haze, tone.low, 0.45 + 0.4 * far), tone.ink, (0.28 + 0.80 * far).min(1.0));
-            rows.push(kit.layer(p, wide, k, |dc| unsafe {
+            let sky_to = 830.0 + 62.0 * n as f32 - 29.0 + 14.0 - (150.0 + 92.0 * n as f32) * 1.22 - 4.0;
+            rows.push(kit.layer(p, wide, k, sky_to, |dc| unsafe {
                 let ground = |x: f32| 830.0 + 62.0 * n as f32 + 22.0 * wave(n + 5, x / 260.0) + 7.0 * wave(n + 15, x / 60.0);
                 let brush = shade(dc, 430.0 + 70.0 * n as f32, TALL, c, mix(c, tone.haze, 0.24 * (1.0 - far)))?;
                 let mut x = -EDGE - 30.0;
@@ -481,7 +494,7 @@ impl Forest {
         }
         for (n, row) in self.rows.iter().enumerate() {
             let far = n as f32 / 3.0;
-            kit.put(p, row, self.k, drift(m, self.wide, 7.0 + 38.0 * far), 6.0 * far);
+            kit.put(p, &row.b, self.k, drift(m, self.wide, 7.0 + 38.0 * far), row.top + 6.0 * far);
             if n < 3 {
                 for i in 0..2 {
                     let span = self.wide + 1500.0;
@@ -543,7 +556,7 @@ pub struct City {
     k: f32,
     tone: Tone,
     sky: ID2D1Bitmap1,
-    rows: Vec<ID2D1Bitmap1>,
+    rows: Vec<Layer>,
     stars: Vec<Star>,
     panes: Vec<Pane>,
     masts: Vec<(f32, f32, usize)>,
@@ -584,7 +597,9 @@ impl City {
                     masts.push((x + w / 2.0, y - 52.0, n));
                 }
             }
-            rows.push(kit.layer(p, wide, k, |dc| unsafe {
+            // мачты и скаты поднимаются над крышами не больше чем на 60
+            let sky_to = boxes.iter().fold(TALL, |a, b| a.min(b.1)) - 60.0;
+            rows.push(kit.layer(p, wide, k, sky_to, |dc| unsafe {
                 let brush = shade(dc, 380.0, TALL, c, mix(c, tone.haze, 0.30 * (1.0 - far)))?;
                 let edge = dc.CreateSolidColorBrush(&color(see(tone.light, 0.10 * (1.0 - far) + 0.035), 1.0), None)?;
                 for &(x, y, w, kind) in &boxes {
@@ -624,7 +639,7 @@ impl City {
         for (layer, row) in self.rows.iter().enumerate() {
             let far = layer as f32 / 2.0;
             let by = drift(m, self.wide, 6.0 + 26.0 * far);
-            kit.put(p, row, self.k, by, 0.0);
+            kit.put(p, &row.b, self.k, by, row.top);
             while n < self.panes.len() && self.panes[n].layer == layer {
                 let q = &mut self.panes[n];
                 n += 1;

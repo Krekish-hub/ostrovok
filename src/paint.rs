@@ -229,6 +229,18 @@ impl Card {
 const FLAGS: DXGI_SWAP_CHAIN_FLAG = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
 
 impl Paint {
+    /// Отдать видеопамять, которая сейчас не нужна: рисовать пока нечего.
+    pub fn trim(&self) {
+        unsafe {
+            if let Ok(d) = self.dc.GetDevice() {
+                d.ClearResources(0);
+                if let Ok(d) = d.cast::<ID2D1Device2>().and_then(|d| d.GetDxgiDevice()).and_then(|d| d.cast::<IDXGIDevice3>()) {
+                    d.Trim();
+                }
+            }
+        }
+    }
+
     pub fn new(h: HWND, size: (u32, u32), scale: f32, card: Card) -> Result<Paint> {
         unsafe {
             let dxgi = card.0;
