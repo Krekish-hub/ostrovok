@@ -484,6 +484,8 @@ impl Isle {
                 self.live = true;
             }
             "blink" => self.blink(),
+            // падение нарочно: панель Windows должна вернуться, а островок открыться заново
+            "fall" => panic!("проверка"),
             "bars" => {
                 v["list"].as_array().into_iter().flatten().zip(&mut self.bars).for_each(|(v, b)| *b = v.as_f64().unwrap_or(0.2) as f32);
                 self.live = true;

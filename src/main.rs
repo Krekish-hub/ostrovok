@@ -42,6 +42,7 @@ use tao::platform::windows::WindowBuilderExtWindows;
 use tao::monitor::MonitorHandle;
 use tao::window::{Window, WindowBuilder};
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+use windows::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
 
 pub enum Msg {
     ToUi(Value),
@@ -187,11 +188,13 @@ fn catch_falls() {
         let _ = std::fs::write(sys::data_dir().join("fall.txt"), format!("{} {why}", update::VERSION));
         // без панели человек остался бы совсем ни с чем, поэтому сначала она
         taskbar::restore();
-        if born.elapsed() > Duration::from_secs(60) {
+        if born.elapsed() > Duration::from_secs(if view::window::quiet() { 3 } else { 60 }) {
             if let Ok(exe) = std::env::current_exe() {
                 let _ = std::process::Command::new(exe).arg("--again").spawn();
             }
         }
+        // сразу и целиком: новый островок ждёт, пока этот освободит место
+        let _ = unsafe { TerminateProcess(GetCurrentProcess(), 101) };
     }));
 }
 /// Экран для нижней панели: тот же, что у островка.
