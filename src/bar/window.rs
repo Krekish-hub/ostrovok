@@ -118,11 +118,16 @@ pub fn files(key: String, list: Vec<File>, total: u32, fresh: u32) {
     hand(In::Files(key, list, total, fresh));
 }
 
-/// Сколько миллисекунд никто не трогает мышь и клавиатуру.
+/// Сколько миллисекунд никто не трогает мышь и клавиатуру. Некоторые из них шлют пустой сигнал каждую секунду, и для Windows
+/// человек никогда не уходит, поэтому смотрим и на курсор, с запасом в четыре минуты: за это время можно долго печатать.
 pub(super) fn idle() -> u32 {
     let mut i = LASTINPUTINFO { cbSize: size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
     let _ = unsafe { GetLastInputInfo(&mut i) };
-    unsafe { windows::Win32::System::SystemInformation::GetTickCount() }.wrapping_sub(i.dwTime)
+    // обе отметки прочитать раньше, чем часы: иначе разность перевернулась бы
+    let moved = dock::MOVED.load(Ordering::Relaxed);
+    let now = unsafe { windows::Win32::System::SystemInformation::GetTickCount() };
+    let still = if moved == 0 { 0 } else { now.wrapping_sub(moved).saturating_sub(240_000) };
+    now.wrapping_sub(i.dwTime).max(still)
 }
 
 /// Окно, которое сейчас впереди.
