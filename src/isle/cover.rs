@@ -47,6 +47,12 @@ impl Cover {
     }
 }
 
+/// Любая картинка из файла, обрезанная до квадрата. Тоже не из потока окна.
+pub fn square(file: &[u8]) -> Option<Pic> {
+    let (px, side, _) = unsafe { decode(file) }.ok()?;
+    Some(std::sync::Arc::new((px, side, side)))
+}
+
 /// Точки, сторона и, если картинка не квадратная, она вся целиком 24 на 24: цвет ищем по всей.
 unsafe fn decode(bytes: &[u8]) -> Result<(Vec<u8>, u32, Option<Vec<u8>>)> {
     let _ = CoInitializeEx(None, COINIT_MULTITHREADED);

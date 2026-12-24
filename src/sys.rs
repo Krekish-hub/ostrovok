@@ -425,24 +425,33 @@ fn base64(bytes: &[u8]) -> String {
     out
 }
 
+/// Значок программы уходит островку картинкой, а в сообщении остаётся только его имя.
 fn logo(n: &UserNotification) -> Result<String> {
-    data_url(&n.AppInfo()?.DisplayInfo()?.GetLogo(Size { Width: 64.0, Height: 64.0 })?.OpenReadAsync()?.join()?)
+    let file = load(&n.AppInfo()?.DisplayInfo()?.GetLogo(Size { Width: 64.0, Height: 64.0 })?.OpenReadAsync()?.join()?)?;
+    let pic = crate::isle::square(&file).ok_or(E_FAIL)?;
+    let name = format!("note:{}", n.Id()?);
+    crate::isle::pics(vec![(name.clone(), pic)]);
+    Ok(name)
 }
 
-/// Картинка из Windows в виде, который понимает CSS.
-pub fn data_url(stream: &IRandomAccessStreamWithContentType) -> Result<String> {
+/// Картинка из Windows как есть, байтами файла.
+pub fn load(stream: &IRandomAccessStreamWithContentType) -> Result<Vec<u8>> {
     let size = stream.Size()?;
     if size == 0 || size > 3_000_000 {
         return Err(E_FAIL.into());
     }
-    let size = size as u32;
-    let kind = stream.ContentType().map(|s| s.to_string()).unwrap_or_default();
-    let kind = if kind.starts_with("image/") { kind } else { "image/png".into() };
     let reader = DataReader::CreateDataReader(stream)?;
-    let got = reader.LoadAsync(size)?.join()?;
+    let got = reader.LoadAsync(size as u32)?.join()?;
     let mut buf = vec![0u8; got as usize];
     reader.ReadBytes(&mut buf)?;
-    Ok(format!("data:{kind};base64,{}", base64(&buf)))
+    Ok(buf)
+}
+
+/// То же в виде, который понимает CSS.
+pub fn data_url(stream: &IRandomAccessStreamWithContentType) -> Result<String> {
+    let kind = stream.ContentType().map(|s| s.to_string()).unwrap_or_default();
+    let kind = if kind.starts_with("image/") { kind } else { "image/png".into() };
+    Ok(format!("data:{kind};base64,{}", base64(&load(stream)?)))
 }
 
 fn describe(n: &UserNotification) -> Result<Value> {

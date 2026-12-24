@@ -13,6 +13,7 @@ use windows::Win32::Foundation::HWND;
 mod anim;
 mod cover;
 mod draw;
+mod gear;
 mod home;
 mod launch;
 mod loud;
@@ -24,6 +25,7 @@ mod tune;
 mod ui;
 mod window;
 mod yard;
+pub use cover::square;
 use ui::{Carry, Key, Kind, Part, Ui};
 #[cfg(debug_assertions)]
 pub use window::serve;
@@ -1483,7 +1485,7 @@ fn lucky(n: &mut u32) -> f32 {
 mod tests {
     use super::*;
 
-    fn isle(keep: Value) -> Isle {
+    pub(super) fn isle(keep: Value) -> Isle {
         Isle::new(HWND::default(), Spot { x: 0, y: 0, scale: 1.0, covered: false }, keep.as_object().unwrap(), Box::new(|_| {}), false)
     }
 
