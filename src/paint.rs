@@ -563,6 +563,11 @@ impl Paint {
         Some(b)
     }
 
+    /// Рисунок уже готов: `sketch` отдаст его сразу.
+    pub fn sketched(&self, key: (&'static str, usize)) -> bool {
+        self.sketches.contains_key(&key)
+    }
+
     /// Рисунок из `sketch` на своём месте `a`, увеличенный в `k` раз от середины. Что вышло за круглые углы, обрезано.
     pub fn crop(&self, b: &ID2D1Bitmap1, a: R, round: f32, k: f32) {
         unsafe {

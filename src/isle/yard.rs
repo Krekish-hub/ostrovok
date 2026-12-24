@@ -31,6 +31,8 @@ pub struct Yard {
     /// На сколько питомец отбежал за мячом.
     dx: f32,
     held: Option<Held>,
+    /// Сколько секунд этого кадра ушло на маленькие рисунки, см. `tile`.
+    spent: f32,
 }
 
 /// Угощение или мяч: когда бросили и, если это мяч, где он остановится.
@@ -396,6 +398,7 @@ impl Isle {
             }
             bx += b.w + 6.8; // цветные значки у браузера чуть уже
         }
+        self.yard.spent = 0.0;
         let wide = (a.w - 35.0) / 8.0;
         for (n, id) in KINDS.into_iter().enumerate() {
             let b = r(a.x + (wide + 5.0) * n as f32, a.y + 107.0, wide, 42.0);
@@ -447,11 +450,19 @@ impl Isle {
             p.border(a, round, 1.5 * ring, fade(self.look.main, ring));
         }
         let full = side + PAD * 2.0;
-        let art = p.sketch((key.1, key.2), (full, full), |p| {
+        // все рисунки разом задержали бы первый кадр страницы: готовим понемногу
+        let own = (key.1, key.2);
+        if self.yard.spent > 0.0015 && !p.sketched(own) {
+            self.live = true;
+            return p.pop();
+        }
+        let start = std::time::Instant::now();
+        let art = p.sketch(own, (full, full), |p| {
             p.push((0.0, 0.0), (1.0, 1.0), (PAD, PAD));
             f(p);
             p.pop();
         });
+        self.yard.spent += start.elapsed().as_secs_f32();
         if let Some(b) = art {
             let (x, y) = (p.snap(a.x + (a.w - full) / 2.0), p.snap(a.y + (a.h - full) / 2.0));
             p.crop(&b, r(x, y - 2.0 * lift, full, full), 0.0, 1.0 + 0.08 * lift);
