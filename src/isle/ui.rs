@@ -26,6 +26,8 @@ pub enum Part {
     Options,
     /// Питомец (`yard.rs`).
     Yard,
+    /// Погода (`sky.rs`).
+    Sky,
     /// Живые события (`events.rs`).
     Events,
 }
@@ -263,6 +265,7 @@ impl Isle {
             (Part::Options, "bg" | "acc", AUTO) => "Цвет от ваших обоев",
             (Part::Options, "tone", DAY) => "По часам: утро, день, закат и ночь",
             (Part::Yard, name, n) => yard::about(name, n)?,
+            (Part::Sky, "where", _) => self.sky_about(),
             _ => return None,
         })
     }

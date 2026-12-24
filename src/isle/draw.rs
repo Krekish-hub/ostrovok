@@ -292,6 +292,7 @@ impl Isle {
                 Tab::Dock => self.dock_page(p, a),
                 Tab::Rings => self.rings_page(p, a),
                 Tab::Report => self.report_page(p, a),
+                Tab::Sky => self.sky_page(p, a),
             });
             p.pop();
         }
@@ -384,8 +385,14 @@ impl Isle {
         };
         let by = rise(p, 0.09);
         let w = p.exact(&self.date, TEXT);
-        let x = left + clock + (right - left - clock - w - tail) / 2.0;
+        let room = right - left - clock - tail;
+        // рядом с датой градусы, если им есть место: с таймером его нет
+        let sky = self.sky_brief(p).filter(|s| self.timer.is_none() && w + 10.0 + s.1 < room - 12.0);
+        let x = left + clock + (room - w - sky.as_ref().map_or(0.0, |s| s.1 + 10.0)) / 2.0;
         p.drift(&self.date, TEXT, r(x, y - 10.0, w + 20.0, 20.0), by, DIM);
+        if let Some((t, _)) = sky {
+            self.sky_mark(p, (x + w + 10.0, y), by, &t);
+        }
         p.alpha = was;
     }
 

@@ -26,6 +26,7 @@ mod prefs;
 mod quick;
 mod sensors;
 mod shelf;
+mod sky;
 mod start;
 mod startup;
 mod sys;
@@ -458,6 +459,7 @@ fn main() {
                     });
                 }
                 "events" => events::asked(&v),
+                "sky" => sky::asked(&v),
                 "shelf" => match v["do"].as_str().unwrap_or("") {
                     // сетевая папка может отвечать минуту, островок её ждать не должен
                     "open" => {

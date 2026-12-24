@@ -24,6 +24,7 @@ mod options;
 mod pet;
 mod pops;
 mod shelf;
+mod sky;
 mod tune;
 mod ui;
 mod window;
@@ -133,8 +134,9 @@ enum Tab {
     Dock,
     Rings,
     Report,
+    Sky,
 }
-const TABS: [Tab; 13] = [Tab::Start, Tab::Home, Tab::Music, Tab::Timer, Tab::Shelf, Tab::Notes, Tab::Settings, Tab::Look, Tab::Pet, Tab::Wall, Tab::Dock, Tab::Rings, Tab::Report];
+const TABS: [Tab; 14] = [Tab::Start, Tab::Home, Tab::Music, Tab::Timer, Tab::Shelf, Tab::Notes, Tab::Settings, Tab::Look, Tab::Pet, Tab::Wall, Tab::Dock, Tab::Rings, Tab::Report, Tab::Sky];
 
 impl Tab {
     /// Открывается из настроек: в шапке горят они.
@@ -157,6 +159,7 @@ impl Tab {
             Tab::Dock => "Док",
             Tab::Rings => "Кружки",
             Tab::Report => "Отчёт",
+            Tab::Sky => "Погода",
         }
     }
 }
@@ -467,6 +470,7 @@ pub struct Isle {
     shelf: shelf::Shelf,
     opts: options::Options,
     yard: yard::Yard,
+    sky: sky::Sky,
     events: events::Events,
 
     pet: Pet,
@@ -493,7 +497,7 @@ impl Isle {
             ui: Ui::default(), pics: Default::default(), grab: None, glow: (0, Tw::at(0.0)), sensing: false, keep: keep.clone(), lite: false, slow: (0, 0, 0.0), hover: false, press: Tw::at(1.0), down: None, lit: Tw::at(0.0), mouse: (0.0, 0.0),
             clock: Roll::default(), left: Roll::default(), date: String::new(), vals: Vec::new(), rings: None, sys: Value::Null, ring: (Tw::at(0.0), GOOD), timer: None, hand: Tw::at(100.0),
             media: false, playing: false, alive: false, cover: None, bars: [0.2; 4], peak: 1.0, hearing: false,
-            pops: Default::default(), tune: Default::default(), house: Default::default(), loud: Default::default(), launch: Default::default(), shelf: Default::default(), opts: Default::default(), yard: Default::default(), events: Default::default(),
+            pops: Default::default(), tune: Default::default(), house: Default::default(), loud: Default::default(), launch: Default::default(), shelf: Default::default(), opts: Default::default(), yard: Default::default(), events: Default::default(), sky: Default::default(),
             pet: Pet::new("cloud", "none"), pet_on: true, love: Map::new(), stroked: (0.0, 0.0), played: -9.0, tapped: -9.0, luck: 0x9e3779b9 ^ std::process::id(),
             #[cfg(debug_assertions)]
             fixed: None,
@@ -546,7 +550,7 @@ impl Isle {
                 Due::Pop if self.hover && self.pop == Some(Live) => self.popup(Live, 0.6),
                 Due::Pop => self.unpop(),
                 Due::Leave | Due::Forget if self.hover => {}
-                Due::Leave if self.launch_stays() => {}
+                Due::Leave if self.launch_stays() || self.sky_stays() => {}
                 Due::Leave | Due::Forget => self.shut(),
                 Due::Wheel => self.wheel_over(),
                 // звонок таймера ничего не рисует, кадр ради него не нужен
@@ -561,6 +565,7 @@ impl Isle {
                     Part::Shelf => self.shelf_due(n),
                     Part::Options => self.options_due(n),
                     Part::Yard => self.yard_due(n),
+                    Part::Sky => self.sky_due(n),
                     Part::Events => self.events_due(n),
                     Part::Home | Part::Nav | Part::Loud => {}
                 },
@@ -676,6 +681,7 @@ impl Isle {
         self.settle();
         self.tune_scene();
         self.launch_scene(self.scene == Open && self.tab == Tab::Start);
+        self.sky_scene();
         self.live = true;
         self.events_scene();
     }
@@ -693,8 +699,8 @@ impl Isle {
                 0 => 104.0,
                 n => n as f32 * 86.0 + 50.0,
             },
-            Tab::Home if self.loud.bright.is_none() => 128.0,
-            Tab::Home => 164.0,
+            Tab::Home => (if self.loud.bright.is_none() { 128.0 } else { 164.0 }) + if self.sky_on() { 38.0 } else { 0.0 },
+            Tab::Sky => self.sky_tall(),
             Tab::Music => 190.0,
             // на странице было 120: строка со звуком внизу не помещалась
             Tab::Timer => 146.0,
@@ -819,6 +825,9 @@ impl Isle {
         if wall["id"] != "none" {
             self.ask(json!({"t": "wall", "id": wall["id"], "tone": wall["tone"], "calm": wall["calm"]}));
         }
+        if self.sky_on() {
+            self.sky_ask(false);
+        }
         self.ask(json!({"t": "update", "do": "auto", "on": self.flag("upd", true)}));
         self.ask(json!({"t": "events", "on": self.flag("events", true)}));
         if self.flag("win", false) {
@@ -852,6 +861,7 @@ impl Isle {
             Tab::Shelf => self.shelf_check(),
             // точка «от обоев» показывает настоящий цвет ещё до выбора
             Tab::Look => self.ask(json!({"t": "tint"})),
+            Tab::Home | Tab::Sky if self.sky_on() => self.ask(json!({"t": "sky", "do": "look"})),
             _ => {}
         }
         self.go();
@@ -867,7 +877,7 @@ impl Isle {
 
     /// Плашка на `long` секунд, 0: пока не закроют. Таймер важнее остальных, а «Пуск» не прерываем на полуслове.
     fn popup(&mut self, s: Scene, long: f64) {
-        if s != Done && (self.pop == Some(Done) || self.launch_held()) {
+        if s != Done && (self.pop == Some(Done) || self.launch_held() || self.sky_held()) {
             return;
         }
         self.pop = Some(s);
@@ -1362,6 +1372,7 @@ impl Isle {
             Part::Shelf => self.shelf_click(k),
             Part::Options => self.options_click(k),
             Part::Yard => self.yard_click(k),
+            Part::Sky => self.sky_click(k),
             Part::Events => self.events_click(k),
         }
         self.live = true;
@@ -1373,6 +1384,7 @@ impl Isle {
             Part::Loud => self.loud_slid(k, x, done),
             Part::Tune => self.tune_slid(k, x, done),
             Part::Launch => self.launch_slid(k, x, done),
+            Part::Sky => self.sky_slid(k, x, done),
             _ => {}
         }
         self.live = true;
@@ -1512,6 +1524,7 @@ impl Isle {
                 self.later(Due::Forget, 12.0);
             }
             "event" => self.events_heard(v),
+            "sky" => self.sky_heard(v),
             // программа просит раскрыться на вкладке (только проверки)
             #[cfg(debug_assertions)]
             "tab" => {
@@ -1606,7 +1619,7 @@ impl Isle {
         self.judge(dt, busy);
         // цифрам, стрелке таймера и взгляду питомца хватает половины частоты быстрого экрана
         let small = pet | self.clock.busy(now) | (self.timer.is_some() && (self.hand.busy(now) || self.left.busy(now)));
-        let spin = self.events_spin();
+        let spin = self.events_spin() || self.sky_spin();
         if let Some(p) = &mut self.p {
             p.pace = if busy { 1 } else if small || !spin { self.easy } else { self.calm };
         }

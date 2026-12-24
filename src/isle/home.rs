@@ -233,6 +233,11 @@ impl Isle {
             line(p, name, TEXT.size(size).mid(), r(x - 40.0, y + side + 5.0, 80.0, tall - side - 5.0), by, DIM);
         }
         p.alpha = was;
+        let mut row = row;
+        if self.sky_on() {
+            self.sky_row(p, r(a.x, a.y + row + 10.0, a.w, 30.0));
+            row += 38.0;
+        }
         self.vol_row(p, r(a.x, a.y + row + 16.0, a.w, 22.0));
         if self.loud.bright.is_some() {
             self.sun_row(p, r(a.x, a.y + row + 52.0, a.w, 22.0));

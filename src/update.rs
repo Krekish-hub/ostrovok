@@ -84,14 +84,20 @@ struct Found {
 }
 
 fn fetch(url: &str) -> Result<IBuffer> {
+    get(url, true)
+}
+
+/// `pack`: согласны на сжатый ответ. Open-Meteo сжимает так, что Windows не может распаковать (0x80072F8F).
+pub fn get(url: &str, pack: bool) -> Result<IBuffer> {
     let filter = HttpBaseProtocolFilter::new()?;
+    filter.SetAutomaticDecompression(pack)?;
     filter.CacheControl()?.SetReadBehavior(HttpCacheReadBehavior::MostRecent)?;
     filter.CacheControl()?.SetWriteBehavior(HttpCacheWriteBehavior::NoCache)?;
     let answer = HttpClient::Create(&filter)?.GetAsync(&Uri::CreateUri(&HSTRING::from(url))?)?.join()?;
     answer.EnsureSuccessStatusCode()?.Content()?.ReadAsBufferAsync()?.join()
 }
 
-fn bytes(b: &IBuffer) -> Result<Vec<u8>> {
+pub fn bytes(b: &IBuffer) -> Result<Vec<u8>> {
     let mut v = vec![0; b.Length()? as usize];
     DataReader::FromBuffer(b)?.ReadBytes(&mut v)?;
     Ok(v)

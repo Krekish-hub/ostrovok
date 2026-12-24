@@ -1,0 +1,389 @@
+//! Погода. Работает, только если её включили. Место говорит сама Windows (с разрешения человека) или его вписали
+//! руками; наружу уходят координаты с точностью до километра и больше ничего. В журнал и в отчёт место не пишем.
+//! Прогноз и поиск по названию: Open-Meteo (без ключа, некоммерческое использование, нужна ссылка рядом с данными).
+//! Название по координатам: BigDataCloud, их правила разрешают спрашивать только о месте самого компьютера.
+//! OpenStreetMap (Nominatim) сюда не брать: их правила запрещают встраивать общий сервер в такие программы.
+use crate::{isle, log, sys, update, HIDDEN};
+use serde_json::{json, Value};
+use std::sync::atomic::Ordering;
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use windows::core::HSTRING;
+use windows::Devices::Geolocation::Geolocator;
+use windows::Foundation::{TimeSpan, Uri};
+
+/// Прогноз меняется раз в 15 минут, чаще получаса спрашивать незачем.
+const FRESH: Duration = Duration::from_secs(30 * 60);
+/// Компьютер переезжает редко, а Windows на каждый вопрос показывает у часов значок места.
+const MOVED: Duration = Duration::from_secs(6 * 3600);
+/// Нет сети: через сколько пробовать снова.
+const AGAIN: [u64; 4] = [20, 60, 300, 900];
+
+/// Дождаться, пока человек ответит на вопрос Windows о месте.
+type Answer = Box<dyn FnOnce() + Send>;
+
+enum Cmd {
+    /// Настройка погоды; вместе с ней ожидание ответа, если Windows спрашивает человека.
+    Set(Value, Option<Answer>),
+    Find(String),
+    /// Страницу открыли: освежить, если пора.
+    Look,
+}
+
+/// Где мы. Координаты уже огрублены.
+#[derive(Clone, PartialEq, Debug)]
+struct Spot {
+    lat: f64,
+    lon: f64,
+    name: String,
+    /// Windows знает место только примерно, название может быть не то.
+    rough: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Fail {
+    /// Windows не разрешает узнать место.
+    Denied,
+    /// Разрешает, но не знает его.
+    Lost,
+    Net,
+}
+
+/// До сотых градуса: это около километра. Точнее ни прогнозу, ни названию посёлка не нужно.
+fn blur(v: f64) -> f64 {
+    (v * 100.0).round() / 100.0
+}
+
+fn tell(v: Value) {
+    isle::tell(v);
+}
+
+/// Просьбы от островка. Зовётся в главном потоке: только там Windows согласна спросить человека о месте.
+pub fn asked(v: &Value) {
+    static LINE: OnceLock<Mutex<Sender<Cmd>>> = OnceLock::new();
+    match v["do"].as_str().unwrap_or("") {
+        // адреса постоянные, от островка их не берём
+        "allow" => return sys::open("ms-settings:privacy-location"),
+        "source" => return sys::open("https://open-meteo.com/"),
+        _ => {}
+    }
+    let cmd = match v["do"].as_str().unwrap_or("") {
+        "set" => {
+            let ask = v["ask"] == true && v["on"] == true && v["auto"] == true && fake("geo").is_none();
+            let wait = ask.then(|| Geolocator::RequestAccessAsync().ok()).flatten().map(|op| Box::new(move || drop(op.join())) as Answer);
+            Cmd::Set(v.clone(), wait)
+        }
+        "find" => Cmd::Find(v["text"].as_str().unwrap_or("").trim().chars().take(60).collect()),
+        "look" => Cmd::Look,
+        _ => return,
+    };
+    if LINE.get().is_none() && !matches!(&cmd, Cmd::Set(v, _) if v["on"] != true) {
+        let (tx, rx) = channel();
+        if LINE.set(Mutex::new(tx)).is_ok() {
+            let _ = std::thread::Builder::new().name("погода".into()).spawn(move || serve(rx));
+        }
+    }
+    if let Some(l) = LINE.get() {
+        let _ = l.lock().unwrap().send(cmd);
+    }
+}
+
+fn serve(rx: Receiver<Cmd>) {
+    let mut set = Value::Null;
+    let mut spot: Option<(Spot, Instant)> = None;
+    let (mut got, mut fails, mut said) = (None::<Instant>, 0usize, None::<Fail>);
+    let mut due: Option<Instant> = None;
+    loop {
+        let wait = due.map_or(Duration::from_secs(3600), |t| t.saturating_duration_since(Instant::now()));
+        let mut finds = None;
+        match rx.recv_timeout(wait) {
+            Ok(Cmd::Set(v, ask)) => {
+                set = v;
+                (spot, got, fails, due, said) = (None, None, 0, None, None);
+                if set["on"] != true {
+                    continue;
+                }
+                tell(json!({"t": "sky", "state": "wait"}));
+                // человек думает над вопросом Windows сколько хочет
+                if let Some(ask) = ask {
+                    ask();
+                }
+                due = Some(Instant::now());
+            }
+            Ok(Cmd::Find(t)) => finds = Some(t),
+            Ok(Cmd::Look) => {
+                if set["on"] == true && got.is_none_or(|t| t.elapsed() > FRESH) {
+                    due = Some(Instant::now());
+                }
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return,
+        }
+        if let Some(mut t) = finds {
+            // набрали ещё, пока искали: старое уже не нужно
+            let mut rest = Vec::new();
+            while let Ok(c) = rx.try_recv() {
+                match c {
+                    Cmd::Find(new) => t = new,
+                    c => rest.push(c),
+                }
+            }
+            tell(find(&t));
+            for c in rest {
+                if let Cmd::Set(v, ask) = c {
+                    if let Some(ask) = ask {
+                        ask();
+                    }
+                    (set, spot, got, fails, due, said) = (v, None, None, 0, Some(Instant::now()), None);
+                }
+            }
+        }
+        if due.is_none_or(|t| t > Instant::now()) || set["on"] != true {
+            continue;
+        }
+        // в игре на весь экран погоду никто не видит
+        if HIDDEN.load(Ordering::Relaxed) {
+            due = Some(Instant::now() + Duration::from_secs(60));
+            continue;
+        }
+        let old = spot.as_ref().is_none_or(|s| s.1.elapsed() > MOVED);
+        let place = if old { place(&set, spot.as_ref().map(|s| &s.0)) } else { Ok(spot.clone().unwrap().0) };
+        let done = place.and_then(|s| {
+            let v = forecast(&s)?;
+            if old {
+                spot = Some((s, Instant::now()));
+            }
+            Ok(v)
+        });
+        match done {
+            Ok(v) => {
+                tell(v);
+                (got, fails, said) = (Some(Instant::now()), 0, None);
+                due = Some(Instant::now() + FRESH);
+            }
+            Err(e) => {
+                if fails == 0 || said != Some(e) {
+                    log::note(match e {
+                        Fail::Denied => "погода: Windows не разрешает узнать место",
+                        Fail::Lost => "погода: Windows не знает места",
+                        Fail::Net => "погода: спрошу позже",
+                    });
+                }
+                // прежний прогноз ещё годится: молчим, пока он не устарел совсем
+                if said != Some(e) && (got.is_none_or(|t| t.elapsed() > FRESH * 6) || e == Fail::Denied) {
+                    said = Some(e);
+                    tell(json!({"t": "sky", "state": match e { Fail::Denied => "denied", Fail::Lost => "lost", Fail::Net => "net" }}));
+                }
+                let after = match e {
+                    Fail::Net => AGAIN[fails.min(AGAIN.len() - 1)],
+                    // человек мог только что разрешить в настройках Windows, а отказ она говорит сразу
+                    Fail::Denied => 30,
+                    Fail::Lost => 1800,
+                };
+                fails += 1;
+                due = Some(Instant::now() + Duration::from_secs(after));
+            }
+        }
+    }
+}
+
+/// Проверка без сети и без настоящего места: ответы из файлов папки `OSTROVOK_SKY`.
+fn fake(name: &str) -> Option<String> {
+    let dir = if cfg!(debug_assertions) { std::env::var_os("OSTROVOK_SKY")? } else { return None };
+    Some(std::fs::read_to_string(std::path::Path::new(&dir).join(name)).unwrap_or_default())
+}
+
+fn fetch(name: &str, url: &str) -> Result<Value, Fail> {
+    let text = match fake(name) {
+        Some(t) => t.into_bytes(),
+        None => update::get(url, false).and_then(|b| update::bytes(&b)).map_err(|e| {
+            // адрес не пишем: в нём координаты
+            log::note(format!("погода: нет ответа ({name}), код {:08X}", e.code().0));
+            Fail::Net
+        })?,
+    };
+    serde_json::from_slice(&text).map_err(|_| Fail::Net)
+}
+
+/// Текст внутрь адреса.
+fn plain(t: &str) -> String {
+    Uri::EscapeComponent(&HSTRING::from(t)).map(|s| s.to_string()).unwrap_or_default()
+}
+
+fn place(set: &Value, was: Option<&Spot>) -> Result<Spot, Fail> {
+    if set["auto"] != true {
+        let n = |k: &str, max: f64| set[k].as_f64().filter(|v| v.abs() <= max).ok_or(Fail::Lost);
+        return Ok(Spot { lat: blur(n("lat", 90.0)?), lon: blur(n("lon", 180.0)?), name: set["name"].as_str().unwrap_or("").into(), rough: false });
+    }
+    let (lat, lon, far) = located()?;
+    let (lat, lon) = (blur(lat), blur(lon));
+    // не переехали: название уже знаем
+    if let Some(s) = was.filter(|s| (s.lat, s.lon) == (lat, lon)) {
+        return Ok(s.clone());
+    }
+    let url = format!("https://api.bigdatacloud.net/data/reverse-geocode-client?latitude={lat}&longitude={lon}&localityLanguage=ru");
+    // без названия погода всё равно верная
+    let name = fetch("place", &url).map(|v| called(&v)).unwrap_or_default();
+    Ok(Spot { lat, lon, name, rough: far > 5000.0 })
+}
+
+/// Посёлок, если служба его знает, иначе город или область.
+fn called(v: &Value) -> String {
+    ["locality", "city", "principalSubdivision"].iter().filter_map(|k| v[*k].as_str()).map(str::trim).find(|t| !t.is_empty()).unwrap_or("").chars().take(60).collect()
+}
+
+/// Широта, долгота и на сколько метров Windows может ошибаться.
+fn located() -> Result<(f64, f64, f64), Fail> {
+    if let Some(t) = fake("geo") {
+        let n: Vec<f64> = t.split_whitespace().filter_map(|n| n.parse().ok()).collect();
+        return if t.trim() == "denied" { Err(Fail::Denied) } else if let [a, b, c] = n[..] { Ok((a, b, c)) } else { Err(Fail::Lost) };
+    }
+    const DENIED: i32 = 0x8007_0005_u32 as i32;
+    let span = |s: u64| TimeSpan { Duration: s as i64 * 10_000_000 };
+    let ask = || -> windows::core::Result<(f64, f64, f64)> {
+        let c = Geolocator::new()?.GetGeopositionAsyncWithAgeAndTimeout(span(3600), span(25))?.join()?.Coordinate()?;
+        let p = c.Point()?.Position()?;
+        Ok((p.Latitude, p.Longitude, c.Accuracy()?))
+    };
+    ask().map_err(|e| if e.code().0 == DENIED { Fail::Denied } else { Fail::Lost })
+}
+
+fn forecast(s: &Spot) -> Result<Value, Fail> {
+    let url = format!(
+        "https://api.open-meteo.com/v1/forecast?latitude={}&longitude={}&current=temperature_2m,apparent_temperature,weather_code,is_day,wind_speed_10m\
+         &hourly=temperature_2m,weather_code,is_day&daily=weather_code,temperature_2m_max,temperature_2m_min&timezone=auto&forecast_days=6&forecast_hours=18&wind_speed_unit=ms",
+        s.lat, s.lon
+    );
+    let mut v = read(&fetch("forecast", &url)?).ok_or(Fail::Net)?;
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    (v["place"], v["rough"], v["at"]) = (json!(s.name), json!(s.rough), json!(now * 1000));
+    Ok(v)
+}
+
+/// Ответ Open-Meteo в сообщение для островка. None: в ответе чего-то нет.
+fn read(v: &Value) -> Option<Value> {
+    // градусы целые, и «минус ноль» это просто ноль
+    let round = |v: &Value| v.as_f64().map(|t| t.round() as i64);
+    let now = &v["current"];
+    let code = |v: &Value| v.as_u64().filter(|c| *c < 100);
+    let list = |part: &'static str, k: &str| v[part][k].as_array().cloned();
+    let (time, warm, codes, day) = (list("hourly", "time")?, list("hourly", "temperature_2m")?, list("hourly", "weather_code")?, list("hourly", "is_day")?);
+    let hours: Vec<Value> = (0..time.len().min(warm.len()).min(codes.len()).min(day.len()))
+        .filter_map(|n| Some(json!({"h": time[n].as_str()?.get(11..13)?.parse::<u32>().ok()?, "v": round(&warm[n])?, "code": code(&codes[n])?, "day": day[n] == 1})))
+        .collect();
+    let (time, codes, max, min) = (list("daily", "time")?, list("daily", "weather_code")?, list("daily", "temperature_2m_max")?, list("daily", "temperature_2m_min")?);
+    let days: Vec<Value> = (0..time.len().min(codes.len()).min(max.len()).min(min.len()))
+        .filter_map(|n| Some(json!({"d": weekday(time[n].as_str()?)?, "max": round(&max[n])?, "min": round(&min[n])?, "code": code(&codes[n])?})))
+        .collect();
+    (!hours.is_empty() && !days.is_empty()).then_some(())?;
+    Some(json!({"t": "sky", "state": "ok", "v": round(&now["temperature_2m"])?, "feel": round(&now["apparent_temperature"])?, "code": code(&now["weather_code"])?,
+        "day": now["is_day"] == 1, "wind": round(&now["wind_speed_10m"]).unwrap_or(0), "hours": hours, "days": days}))
+}
+
+/// День недели по дате «2026-12-25», 0: понедельник.
+fn weekday(date: &str) -> Option<u32> {
+    let n: Vec<i64> = date.split('-').map(|p| p.parse().ok()).collect::<Option<_>>()?;
+    let [y, m, d] = n[..] else { return None };
+    if !(1..=12).contains(&m) || !(1..=31).contains(&d) {
+        return None;
+    }
+    // январь и февраль считаем концом прошлого года
+    let (y, m) = if m < 3 { (y - 1, m + 12) } else { (y, m) };
+    Some((d + (13 * (m + 1)) / 5 + y + y / 4 - y / 100 + y / 400 + 5).rem_euclid(7) as u32)
+}
+
+/// Города и посёлки по названию.
+fn find(t: &str) -> Value {
+    let mut out = json!({"t": "sky", "state": "found", "text": t, "list": []});
+    if t.chars().count() < 2 {
+        return out;
+    }
+    let url = format!("https://geocoding-api.open-meteo.com/v1/search?name={}&count=10&language=ru", plain(t));
+    match fetch("find", &url) {
+        Ok(v) => out["list"] = json!(spots(&v)),
+        Err(_) => out["net"] = json!(true),
+    }
+    out
+}
+
+/// До четырёх мест: название, область и страна, чтобы отличить одинаковые.
+fn spots(v: &Value) -> Vec<Value> {
+    let mut all: Vec<Value> = Vec::new();
+    for p in v["results"].as_array().into_iter().flatten() {
+        let (Some(name), Some(lat), Some(lon)) = (p["name"].as_str(), p["latitude"].as_f64(), p["longitude"].as_f64()) else { continue };
+        let mut sub: Vec<&str> = Vec::new();
+        for k in ["admin2", "admin1", "country"] {
+            if let Some(t) = p[k].as_str().filter(|t| !t.is_empty() && *t != name && !sub.contains(t)) {
+                sub.push(t);
+            }
+        }
+        let new = json!({"name": name, "sub": sub.join(", "), "lat": blur(lat), "lon": blur(lon)});
+        if !all.contains(&new) {
+            all.push(new);
+        }
+    }
+    all.truncate(4);
+    all
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn answer() -> Value {
+        json!({
+            "current": {"time": "2026-12-24T18:00", "temperature_2m": -0.4, "apparent_temperature": -3.2, "weather_code": 53, "is_day": 0, "wind_speed_10m": 2.06},
+            "hourly": {"time": ["2026-12-24T18:00", "2026-12-24T19:00"], "temperature_2m": [0.1, -1.6], "weather_code": [53, 3], "is_day": [0, 1]},
+            "daily": {"time": ["2026-12-24", "2026-12-25"], "weather_code": [56, 77], "temperature_2m_max": [0.8, -0.1], "temperature_2m_min": [-0.1, -3.4]},
+        })
+    }
+
+    #[test]
+    fn reads() {
+        let v = read(&answer()).unwrap();
+        assert_eq!((&v["v"], &v["feel"], &v["code"], &v["day"], &v["wind"]), (&json!(0), &json!(-3), &json!(53), &json!(false), &json!(2)));
+        assert_eq!(v["hours"][1], json!({"h": 19, "v": -2, "code": 3, "day": true}));
+        assert_eq!(v["days"], json!([{"d": 3, "max": 1, "min": 0, "code": 56}, {"d": 4, "max": 0, "min": -3, "code": 77}]));
+        // испорченный ответ не роняет и не показывается
+        for bad in [json!({}), json!({"error": true}), json!([1]), json!({"current": {}, "hourly": {"time": []}, "daily": 5})] {
+            assert!(read(&bad).is_none());
+        }
+        let mut v = answer();
+        v["hourly"]["time"][0] = json!("я");
+        v["hourly"]["weather_code"][1] = json!(-5);
+        assert!(read(&v).is_none());
+    }
+
+    #[test]
+    fn dates() {
+        let all = ["2026-12-24", "2026-12-28", "2027-01-01", "2028-02-29", "2027-03-07", "2026-13-01", "x", ""].map(weekday);
+        assert_eq!(all, [Some(3), Some(0), Some(4), Some(1), Some(6), None, None, None]);
+    }
+
+    #[test]
+    fn places() {
+        let v = json!({"results": [
+            {"name": "Малаховка", "latitude": 55.64776, "longitude": 38.02486, "admin1": "Московская область", "country": "Россия"},
+            {"name": "Малаховка", "latitude": 55.648, "longitude": 38.02, "admin1": "Московская область", "country": "Россия"},
+            {"name": "Москва", "latitude": 55.75, "longitude": 37.62, "admin1": "Москва", "country": "Россия"}, {"name": 5}]});
+        assert_eq!(spots(&v), [json!({"name": "Малаховка", "sub": "Московская область, Россия", "lat": 55.65, "lon": 38.02}), json!({"name": "Москва", "sub": "Россия", "lat": 55.75, "lon": 37.62})]);
+        assert!(spots(&json!({})).is_empty());
+        assert_eq!([json!({"locality": "", "city": "Люберцы"}), json!({"locality": " Малаховка "}), json!(1)].map(|v| called(&v)), ["Люберцы", "Малаховка", ""]);
+        assert_eq!((blur(55.64776), blur(-0.004)), (55.65, 0.0));
+        let own = place(&json!({"on": true, "auto": false, "lat": 55.64776, "lon": 38.02486, "name": "Малаховка"}), None);
+        assert_eq!(own, Ok(Spot { lat: 55.65, lon: 38.02, name: "Малаховка".into(), rough: false }));
+        assert_eq!(place(&json!({"on": true, "lat": 500}), None), Err(Fail::Lost));
+        assert_eq!(plain("Малая Вишера&x"), "%D0%9C%D0%B0%D0%BB%D0%B0%D1%8F%20%D0%92%D0%B8%D1%88%D0%B5%D1%80%D0%B0%26x");
+    }
+
+    /// Настоящий ответ службы про известный город: `cargo test -- --ignored forecast_live`.
+    #[test]
+    #[ignore]
+    fn forecast_live() {
+        let v = forecast(&Spot { lat: 55.75, lon: 37.62, name: "Москва".into(), rough: false }).unwrap();
+        println!("{v}");
+        assert!(v["hours"].as_array().unwrap().len() >= 16 && v["days"].as_array().unwrap().len() == 6);
+        assert!(!find("Малаховка")["list"].as_array().unwrap().is_empty());
+    }
+}

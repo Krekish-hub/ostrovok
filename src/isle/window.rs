@@ -297,8 +297,19 @@ impl Isle {
                     self.launch_letter(c);
                     self.live = true;
                 }
+                Ev::Key(k, ctrl, shift) if self.sky_held() => {
+                    self.sky_press(k, ctrl, shift);
+                    self.live = true;
+                }
+                Ev::Letter(c) if self.sky_held() => {
+                    self.sky_letter(c);
+                    self.live = true;
+                }
                 Ev::Key(..) | Ev::Letter(_) => {}
-                Ev::Blur => self.launch_blur(),
+                Ev::Blur => {
+                    self.launch_blur();
+                    self.sky_drop(true);
+                }
                 #[cfg(debug_assertions)]
                 Ev::Test(v) => self.test(&v),
             }
@@ -493,6 +504,14 @@ impl Isle {
             "middle" => self.middle(self.mouse.0, self.mouse.1),
             "right" => self.second(self.mouse.0, self.mouse.1),
             "wheel" => self.wheel(n("d"), v["ctrl"] == true),
+            "key" if self.sky_held() => {
+                self.sky_press(VIRTUAL_KEY(n("k") as u16), v["ctrl"] == true, v["shift"] == true);
+                self.live = true;
+            }
+            "type" if self.sky_held() => {
+                v["text"].as_str().unwrap_or("").encode_utf16().for_each(|c| self.sky_letter(c));
+                self.live = true;
+            }
             "key" => {
                 self.launch_key(VIRTUAL_KEY(n("k") as u16), v["ctrl"] == true, v["shift"] == true);
                 self.live = true;
@@ -612,6 +631,7 @@ impl Isle {
         all["house"] = self.house_report();
         all["yard"] = self.yard_report();
         all["events"] = self.events_report();
+        all["sky"] = self.sky_report();
         let _ = std::fs::write(to, all.to_string());
     }
 }

@@ -246,6 +246,11 @@ fn covers_monitor(w: HWND) -> bool {
 }
 
 pub fn fullscreen() -> bool {
+    // проверки за краем экрана идут и тогда, когда человек играет
+    #[cfg(debug_assertions)]
+    if std::env::var_os("OSTROVOK_NOGAME").is_some() {
+        return false;
+    }
     match unsafe { SHQueryUserNotificationState() } {
         Ok(QUNS_RUNNING_D3D_FULL_SCREEN | QUNS_PRESENTATION_MODE) => true,
         // «занято» Windows сообщает и из-за прозрачных оверлеев, поэтому проверяем активное окно

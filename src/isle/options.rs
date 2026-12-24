@@ -340,8 +340,9 @@ impl Isle {
             self.pill(p, Key(Part::Options, "to", Tab::Dock as usize), b, "Настроить", Skin { s, ..PLAIN });
         }
         let one = (a.w - 21.0) / 4.0;
-        for (n, (to, name)) in [(Tab::Look, "Вид"), (Tab::Pet, "Питомец"), (Tab::Wall, "Обои"), (Tab::Rings, "Кружки")].into_iter().enumerate() {
-            self.pill(p, Key(Part::Options, "to", to as usize), r(a.x + (one + 7.0) * n as f32, a.y + 139.0, one, 32.0), name, PLAIN);
+        let five = (a.w - 24.0) / 5.0;
+        for (n, (to, name)) in [(Tab::Look, "Вид"), (Tab::Pet, "Питомец"), (Tab::Wall, "Обои"), (Tab::Rings, "Кружки"), (Tab::Sky, "Погода")].into_iter().enumerate() {
+            self.pill(p, Key(Part::Options, "to", to as usize), r(a.x + (five + 6.0) * n as f32, a.y + 139.0, five, 32.0), name, PLAIN);
         }
         let (y, wide) = (a.y + 177.0, one * 2.0 + 7.0);
         let (name, new) = self.update_label();
