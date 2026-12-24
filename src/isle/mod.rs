@@ -506,15 +506,19 @@ impl Isle {
                 Due::Leave if self.launch_stays() => {}
                 Due::Leave | Due::Forget => self.shut(),
                 Due::Wheel => self.wheel_over(),
+                // звонок таймера ничего не рисует, кадр ради него не нужен
+                Due::Own(Part::Home, n) => {
+                    self.home_due(n);
+                    continue;
+                }
                 Due::Own(part, n) => match part {
                     Part::Pops => self.pops_due(n),
                     Part::Tune => self.tune_due(n),
-                    Part::Home => self.home_due(n),
                     Part::Launch => self.launch_due(n),
                     Part::Shelf => self.shelf_due(n),
                     Part::Options => self.options_due(n),
                     Part::Yard => self.yard_due(n),
-                    Part::Nav | Part::Loud => {}
+                    Part::Home | Part::Nav | Part::Loud => {}
                 },
                 Due::Nap if self.hover || self.hearing => self.wake(),
                 Due::Nap => {
