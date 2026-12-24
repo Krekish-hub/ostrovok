@@ -482,10 +482,11 @@ impl Isle {
         p.pop();
         names(p, &self.tune, now, r(a.x + 77.0, a.y, 253.0, 64.0), TEXT.size(160).bold(), 0.0);
         self.waves(p, (a.x + 343.0, a.y + 32.0), 22.0, 3.0);
-        let mut y = a.y + 70.0;
+        // длины плеер не знает: полосы нет, кнопки встают посередине её места
+        let mut y = a.y + 88.0;
         let (dur, seek) = (self.tune.song.dur, self.tune.song.seek);
         if dur > 0.0 {
-            y += 34.0;
+            y = a.y + 104.0;
             let at = self.tune.seek.unwrap_or_else(|| self.tune.song.place(unix()));
             let row = r(a.x, a.y + 79.2, a.w, 15.6);
             line(p, &span(at as u64), NUM, row, 0.0, DIM);
@@ -500,6 +501,7 @@ impl Isle {
         for (n, name) in ["prev", "toggle", "next"].into_iter().enumerate() {
             self.ctl(p, name, 1, r(a.x + 110.0 + 54.0 * n as f32, y, 40.0, 40.0));
         }
+        self.vol_row(p, r(a.x, a.y + 156.0, a.w, 22.0));
     }
 
     /// Полоса ползёт сама, по чуть-чуть и без перехода: иначе ради него кадры шли бы всегда. Едет плавно, только когда прыгнула.

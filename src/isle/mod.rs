@@ -655,7 +655,7 @@ impl Isle {
             },
             Tab::Home if self.loud.bright.is_none() => 128.0,
             Tab::Home => 164.0,
-            Tab::Music => 154.0,
+            Tab::Music => 190.0,
             // на странице было 120: строка со звуком внизу не помещалась
             Tab::Timer => 146.0,
             Tab::Notes => match self.notes_count().min(3) {

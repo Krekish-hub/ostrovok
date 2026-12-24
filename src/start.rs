@@ -557,6 +557,10 @@ fn give_back() {
         if !ours() || h.is_invalid() {
             return;
         }
+        // игру свернули, открывая «Пуск»: свёрнутому окну клавиатура ни к чему
+        if IsIconic(h).as_bool() {
+            return front();
+        }
         let _ = SetForegroundWindow(h);
         // Win нажали второй раз: страница как раз получает клавиатуру обратно и тянет нас вперёд. Просим, пока не выйдет
         let to = h.0 as isize;

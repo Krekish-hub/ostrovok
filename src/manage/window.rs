@@ -417,7 +417,7 @@ fn run() -> Result<()> {
             let _ = SetWindowPos(h, None, -4000, 100, a.right - a.left, a.bottom - a.top, SWP_NOZORDER | SWP_NOACTIVATE);
         }
         // показываем уже со списком; Windows отвечает долго: дальше ждать нельзя
-        let (mut shown, limit) = (false, Instant::now() + Duration::from_millis(900));
+        let (mut shown, mut late, limit) = (false, false, Instant::now() + Duration::from_millis(900));
         let (mut m, mut moving) = (MSG::default(), true);
         loop {
             // сначала дождаться экрана, потом разобрать мышь: кадр получается по самому свежему её месту
@@ -443,11 +443,18 @@ fn run() -> Result<()> {
                 front(h);
                 log::seen();
                 startup::shown();
+                late = !whole;
+            }
+            // показали пустым, потому что списка не дождались: в отчёте видно, сколько его пришлось ждать
+            if late && whole {
+                late = false;
+                log::note("список диспетчера появился позже окна");
             }
             moving = live;
             if !live {
                 let wake = if shown { wake } else { Some(wake.map_or(limit, |t| t.min(limit))) };
                 let ms = wake.map_or(u32::MAX, |t| t.saturating_duration_since(Instant::now()).as_millis() as u32 + 1);
+                with(|v| v.p.as_mut().map(|p| p.doze()).is_some());
                 MsgWaitForMultipleObjectsEx(None, ms, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
             }
         }
