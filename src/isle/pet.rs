@@ -407,6 +407,12 @@ impl Pet {
         moves || eats || now < self.worn + 0.42 || self.jump.is_some() || self.blink.is_some() || self.fidget.is_some() || !self.puffs.is_empty()
     }
 
+    /// Движется только взгляд и веки: на быстром экране им хватает половины кадров.
+    pub fn slight(&self, now: f64) -> bool {
+        let moves = [&self.x, &self.y, &self.s, &self.seen, &self.flat.0, &self.flat.1, &self.tilt].iter().any(|t| t.busy(now));
+        !moves && now > self.bite + CHEW as f64 && now > self.worn + 0.42 && self.jump.is_none() && self.fidget.is_none() && self.puffs.is_empty()
+    }
+
     /// `mid`: середина островка, `top`: его верх.
     pub fn draw(&mut self, p: &mut Paint, now: f64, mid: f32, top: f32) {
         let seen = self.seen.x(now);

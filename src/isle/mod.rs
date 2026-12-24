@@ -1450,18 +1450,20 @@ impl Isle {
             busy |= s.go(dt, self.force);
         }
         self.ui.now = now;
-        busy |= self.views.iter().any(|v| v.busy(now)) || self.pet.busy(now) || self.ui.busy();
+        busy |= self.views.iter().any(|v| v.busy(now)) || self.ui.busy();
+        let pet = self.pet.busy(now);
+        busy |= pet && !self.pet.slight(now);
         busy |= self.press.busy(now) || self.lit.busy(now) || self.glow.1.busy(now);
         if self.scene == Open || self.views[Open as usize].busy(now) {
             busy |= self.pages.iter().any(|v| v.busy(now));
         }
         busy |= self.pops_step(dt) | self.tune_step(dt) | self.home_step(dt) | self.launch_step(dt) | self.shelf_step(dt) | self.options_step(dt) | self.yard_step(dt);
         self.judge(dt, busy);
-        // цифрам и стрелке таймера хватает половины частоты быстрого экрана
+        // цифрам, стрелке таймера и взгляду питомца хватает половины частоты быстрого экрана
         if let Some(p) = &mut self.p {
             p.pace = if busy { 1 } else { self.easy };
         }
-        busy | self.clock.busy(now) | (self.timer.is_some() && (self.hand.busy(now) || self.left.busy(now)))
+        busy | pet | self.clock.busy(now) | (self.timer.is_some() && (self.hand.busy(now) || self.left.busy(now)))
     }
 }
 

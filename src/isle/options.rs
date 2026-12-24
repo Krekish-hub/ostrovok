@@ -415,7 +415,7 @@ impl Isle {
             self.pill(p, Isle::own(key), r(x - w, a.y, w, 22.0), name, Skin { s: SMALL, ..PLAIN });
             x -= w + 6.0;
         }
-        let hint = if list.len() >= 4 { "Выбрано четыре, это максимум" } else { "До четырёх, первый виден всегда" };
+        let hint = if list.len() >= 4 { "Выбрано четыре, это максимум" } else { "До четырёх, первый главный" };
         say(p, hint, TEXT, r(a.x, a.y, x + 6.0 - a.x, 22.0), DIM);
         let one = (a.w - 14.0) / 3.0;
         let all: Vec<usize> = (0..GAUGES.len()).filter(|n| self.vals.iter().any(|g| g.0 == GAUGES[*n])).collect();
