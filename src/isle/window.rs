@@ -559,7 +559,14 @@ impl Isle {
                 self.pet.sleep(self.now, true);
                 self.live = true;
             }
-            "calm" => self.due.retain(|d| !matches!(d.0, Due::Blink | Due::Nap)),
+            // питомец мог отвести глаза: возвращаем сразу, иначе он сделал бы это посреди замера
+            "calm" => {
+                if self.due.iter().any(|d| d.0 == Due::Look) {
+                    self.pet.look(self.now, 0.0, 0.0);
+                    self.live = true;
+                }
+                self.due.retain(|d| !matches!(d.0, Due::Blink | Due::Nap | Due::Look));
+            }
             // плашка остаётся, пока не скажут
             "hold" => self.never(Due::Pop),
             "scale" => {
