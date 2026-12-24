@@ -438,8 +438,8 @@ fn main() {
                 }
                 "volume" => sys::set_volume(v["v"].as_f64().unwrap_or(0.0) as f32 / 100.0),
                 "bright" => {
-                    let k = v["v"].as_u64().unwrap_or(50).min(100);
-                    let _ = brightness.send(k as u32);
+                    let Some(k) = percent(&v["v"]) else { return };
+                    let _ = brightness.send(k);
                     // монитор о нашей же команде не сообщает: без этого ползунок возвращался на прежнее место
                     levels[1] = json!({"t": "bright", "v": k, "quiet": true});
                     if v["dock"] == true {
@@ -564,6 +564,7 @@ fn main() {
                         "min" => dock::Cmd::Min(h()),
                         "close" => dock::Cmd::Close(h()),
                         "lang" => dock::Cmd::Lang,
+                        "bare" => dock::Cmd::Bare,
                         "launch" => {
                             let _ = starter.send(start::Cmd::Launch(v["id"].as_str().unwrap_or("").to_string()));
                             return;
@@ -653,9 +654,25 @@ fn main() {
     });
 }
 
+/// Проценты из сообщения. Островок считает дробными, и `as_u64` на «50.0» отвечает «не число»:
+/// с 2.0 до 2.1.1 его ползунок яркости поэтому всегда ставил 50.
+fn percent(v: &serde_json::Value) -> Option<u32> {
+    v.as_f64().map(|v| v.round().clamp(0.0, 100.0) as u32)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn percents() {
+        // ровно то, что шлёт ползунок островка, и то, что шлёт док
+        assert_eq!(percent(&json!({"v": 73.0f32})["v"]), Some(73));
+        assert_eq!(percent(&json!(12i32)), Some(12));
+        assert_eq!((percent(&json!(140.0)), percent(&json!(-3))), (Some(100), Some(0)));
+        // непонятную просьбу не выполняем, а не угадываем
+        assert_eq!(percent(&serde_json::Value::Null), None);
+    }
 
     #[test]
     fn screens() {

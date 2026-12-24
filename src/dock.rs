@@ -33,6 +33,8 @@ pub enum Cmd {
     Close(isize),
     /// Следующая раскладка в активном окне.
     Lang,
+    /// Свернуть все окна; всё уже свёрнуто: вернуть.
+    Bare,
 }
 
 /// Где панель ловит мышь, в пикселях экрана.
@@ -164,6 +166,33 @@ fn with_win(k: VIRTUAL_KEY) {
     unsafe { SendInput(&[key(VK_LWIN, false), key(k, false), key(k, true), key(VK_LWIN, true)], size_of::<INPUT>() as i32) };
 }
 
+/// Окна, которые сейчас на виду, верхнее первым.
+fn plain() -> Vec<HWND> {
+    start::windows().into_iter().map(|w| w.0).filter(|h| !unsafe { IsIconic(*h) }.as_bool() && strayed(*h).is_none()).collect()
+}
+
+/// «Свернуть всё» и обратно. Просим Windows (Win + D): она помнит порядок окон и убирает даже чужие для нас, с правами
+/// администратора. Такое окно впереди искусственных нажатий не слышит: тогда сворачиваем и возвращаем сами, что можно.
+fn bare(laid: &mut Vec<isize>) {
+    let open = plain();
+    with_win(VK_D);
+    sleep(Duration::from_millis(350));
+    let left = plain();
+    if !open.is_empty() {
+        laid.retain(|h| !open.iter().any(|w| w.0 as isize == *h));
+        laid.splice(0..0, open.iter().map(|h| h.0 as isize));
+        // верхнее последним: иначе вперёд по очереди выходило бы каждое следующее
+        for h in left.iter().rev() {
+            let _ = unsafe { ShowWindowAsync(*h, SW_MINIMIZE) };
+        }
+    } else {
+        let back = std::mem::take(laid);
+        if left.is_empty() {
+            back.into_iter().rev().map(|h| HWND(h as _)).filter(|h| unsafe { IsWindow(Some(*h)) }.as_bool()).for_each(show);
+        }
+    }
+}
+
 /// Раскладка активного окна: «РУ», «EN».
 fn lang() -> String {
     unsafe {
@@ -284,6 +313,7 @@ pub fn watch(commands: Receiver<Cmd>) {
     let mut alive = Alive::default();
     let (mut looked, mut due) = (Instant::now(), None::<Instant>);
     let mut tongue = String::new();
+    let mut laid: Vec<isize> = Vec::new(); // что свернули сами, верхнее первым
     loop {
         // об окнах Windows сообщает сама; по часам сверяем то, о чём она молчит: раскладку, другой рабочий стол
         let pace = Duration::from_millis(if SHOWN.load(Ordering::Relaxed) { 300 } else { 2500 });
@@ -356,6 +386,7 @@ pub fn watch(commands: Receiver<Cmd>) {
                 with_win(VK_SPACE);
                 sleep(Duration::from_millis(120));
             }
+            Ok(Cmd::Bare) => bare(&mut laid),
             Ok(Cmd::Look | Cmd::Stir) | Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return,
         }

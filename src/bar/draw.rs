@@ -34,6 +34,7 @@ impl Tool {
             Tool::Tasks => "M3.5 12.5h4l2.5-7 4 13 2.5-6h4",
             Tool::Tray => DOWN,
             Tool::Quick => WIFI,
+            Tool::Bare => "M6 4.5l6 5 6-5M6 10.5l6 5 6-5M5.5 20h13",
             Tool::Lang | Tool::Clock => "",
         }
     }

@@ -614,6 +614,7 @@ pub fn run(path: &str, begin: impl FnOnce(isize)) -> Result<()> {
             if !live {
                 let wake = if shown { wake } else { Some(wake.map_or(limit, |t| t.min(limit))) };
                 let ms = wake.map_or(u32::MAX, |t| t.saturating_duration_since(Instant::now()).as_millis() as u32 + 1);
+                with(|v| v.p.as_mut().map(|p| p.doze()).is_some());
                 MsgWaitForMultipleObjectsEx(None, ms, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
             }
         }

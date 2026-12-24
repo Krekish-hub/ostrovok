@@ -159,6 +159,21 @@ pub struct Stamp {
     brush: ID2D1Brush,
 }
 
+/// Надпись: что, как, ширина и высота в четвертях точки, выделенное.
+type Said = (String, S, i32, i32, u32);
+
+/// Картинка надписи, её место от угла надписи и в каком кадре её видели.
+struct Sticker {
+    art: ID2D1Bitmap1,
+    at: R,
+    used: u32,
+}
+
+/// Есть ли в надписи цветные знаки. Сердечко, галочку и ноту рисуем сами, они обычные.
+fn vivid(t: &str) -> bool {
+    !t.is_ascii() && t.chars().any(|c| matches!(c as u32, 0x1F000..=0x1FAFF | 0xFE0F | 0x231A..=0x23F3 | 0x2600..=0x27BF | 0x2B1B..=0x2B55) && !matches!(c, '♥' | '✓' | '♪'))
+}
+
 struct Words {
     layout: IDWriteTextLayout,
     used: u32,
@@ -191,7 +206,7 @@ pub struct Paint {
     family: HSTRING,
     fluent: bool,
     formats: HashMap<S, IDWriteTextFormat>,
-    words: HashMap<(String, S, i32, i32, u32), Words>,
+    words: HashMap<Said, Words>,
     shapes: HashMap<&'static str, ID2D1PathGeometry1>,
     folders: HashMap<u32, ID2D1Bitmap1>,
     /// Готовые тени: скругление, размытие и стороны в пикселях (0: сторона любая, середина растягивается).
@@ -200,6 +215,8 @@ pub struct Paint {
     stills: [Option<(u64, ID2D1Bitmap1)>; 2],
     /// Рисунки, готовые навсегда, и в каком кадре их видели, см. `sketch`.
     sketches: HashMap<(&'static str, usize), (ID2D1Bitmap1, u32)>,
+    /// Надписи со смайликами, готовые к движению, см. `sticker`.
+    stickers: HashMap<(Said, C), Sticker>,
     /// Прозрачные листы размером с окно, см. `pane`.
     pane: Option<ID2D1Bitmap1>,
     /// Листы под размытие, см. `mist`.
@@ -297,7 +314,7 @@ impl Paint {
             let mut me = Paint {
                 scale, alpha: 1.0, frame: 0, pace: 1, free: Default::default(), name: log::name(h), due: log::period(), from: Instant::now(), last: None, size, d2, dc, swap, ready, _hold: (screen, target, visual), brush, round, write, fluent,
                 family: if fluent { "Segoe UI Variable Text" } else { "Segoe UI" }.into(),
-                formats: HashMap::new(), words: HashMap::new(), shapes: HashMap::new(), folders: HashMap::new(), casts: HashMap::new(), stills: Default::default(), sketches: HashMap::new(), pane: None, mists: Default::default(), haze: None, plain: false, firm: false, lamps: HashMap::new(), moved: Vec::new(), aside: None,
+                formats: HashMap::new(), words: HashMap::new(), shapes: HashMap::new(), folders: HashMap::new(), casts: HashMap::new(), stills: Default::default(), sketches: HashMap::new(), stickers: HashMap::new(), pane: None, mists: Default::default(), haze: None, plain: false, firm: false, lamps: HashMap::new(), moved: Vec::new(), aside: None,
             };
             me.attach()?;
             Ok(me)
@@ -324,6 +341,7 @@ impl Paint {
         if scale != self.scale {
             self.folders.clear();
             self.sketches.clear();
+            self.stickers.clear();
         }
         (self.size, self.scale) = (size, scale);
         unsafe {
@@ -339,6 +357,11 @@ impl Paint {
         if !self.free.replace(true) {
             unsafe { WaitForSingleObject(self.ready, 60) };
         }
+    }
+
+    /// Двигаться больше нечему, поток засыпает. Следующий кадр будет началом нового движения: перерыв до него не рывок.
+    pub fn doze(&mut self) {
+        self.last = None;
     }
 
     pub fn begin(&mut self) {
@@ -374,6 +397,7 @@ impl Paint {
             let (now, keep) = (self.frame, if self.words.len() > 3000 { 2 } else { 200 });
             self.words.retain(|_, w| now.wrapping_sub(w.used) < keep);
             self.sketches.retain(|_, s| now.wrapping_sub(s.1) < 200);
+            self.stickers.retain(|_, s| now.wrapping_sub(s.used) < 200);
         }
         Ok(())
     }
@@ -1136,13 +1160,66 @@ impl Paint {
             return;
         }
         let Some(l) = self.words(t, s, a.w, a.h, mark) else { return };
+        // едущая вбок попадает между точками экрана, и это для Windows тоже новый вид знака
+        let slides = self.moved.last().is_some_and(|m| (m.M31 * self.scale).fract().abs() > 0.001);
+        if (slides || self.alpha < 1.0 || self.zoomed()) && vivid(t) && self.sticker(&l, (t.to_string(), s, (a.w * 4.0) as i32, (a.h * 4.0) as i32, mark), a, c).is_some() {
+            return;
+        }
         self.layout(&l, a.x, a.y, c);
+    }
+
+    /// Рисуем не в натуральную величину или под углом.
+    fn zoomed(&self) -> bool {
+        self.moved.last().is_some_and(|m| m.M11 != 1.0 || m.M22 != 1.0)
+    }
+
+    /// Надпись со смайликами, пока она едет, тает, растёт или вертится: готовая картинка вдвое плотнее экрана.
+    /// Цветной знак Direct2D запоминает заново для каждого размера, поворота и сдвига и уже не отдаёт: одно летящее угощение занимало 5–10 МБ.
+    fn sticker(&mut self, l: &IDWriteTextLayout, said: Said, a: R, c: C) -> Option<()> {
+        let (now, key) = (self.frame, (said, c));
+        if !self.stickers.contains_key(&key) {
+            // цвет меняется плавно: каждый оттенок это своя картинка, отжившие не копим
+            if self.stickers.len() > 60 {
+                self.stickers.retain(|_, s| now.wrapping_sub(s.used) < 2);
+            }
+            let made = unsafe {
+                let o = l.GetOverhangMetrics().ok()?;
+                let k = self.scale * 2.0;
+                let (x, y) = (-o.left - 1.0, -o.top - 1.0);
+                let px = |v: f32| (v * k).ceil().clamp(1.0, 4096.0) as u32;
+                let px = D2D_SIZE_U { width: px(a.w + o.right + 1.0 - x), height: px(a.h + o.bottom + 1.0 - y) };
+                if self.aside.is_none() {
+                    self.aside = Some(self.dc.GetDevice().ok()?.CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE).ok()?);
+                }
+                // свой холст: основной занят кадром, и обрезка на нём может быть любой
+                let dev = self.aside.clone()?;
+                let art = self.sheet(None, px)?;
+                let ink = dev.CreateSolidColorBrush(&color(c, 1.0), None).ok()?;
+                dev.SetTarget(&art);
+                dev.BeginDraw();
+                dev.SetDpi(96.0, 96.0);
+                dev.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+                dev.Clear(Some(&color(0, 1.0)));
+                dev.SetTransform(&Matrix3x2 { M11: k, M12: 0.0, M21: 0.0, M22: k, M31: -x * k, M32: -y * k });
+                dev.DrawTextLayout(Vector2 { X: 0.0, Y: 0.0 }, l, &ink, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT | D2D1_DRAW_TEXT_OPTIONS_NO_SNAP);
+                let done = dev.EndDraw(None, None);
+                dev.SetTransform(&Matrix3x2::identity());
+                dev.SetTarget(None);
+                done.ok()?;
+                Sticker { art, at: r(x, y, px.width as f32 / k, px.height as f32 / k), used: now }
+            };
+            self.stickers.insert(key.clone(), made);
+        }
+        let s = self.stickers.get_mut(&key)?;
+        s.used = now;
+        let (art, at) = (s.art.clone(), s.at);
+        self.crop(&art, r(a.x + at.x, a.y + at.y, at.w, at.h), 0.0, 1.0);
+        Some(())
     }
 
     pub fn layout(&self, l: &IDWriteTextLayout, x: f32, y: f32, c: C) {
         // увеличенный текст растёт плавно, а не ступеньками по целым точкам
-        let zoomed = self.moved.last().is_some_and(|m| m.M11 != 1.0 || m.M22 != 1.0);
-        let how = if zoomed { D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT | D2D1_DRAW_TEXT_OPTIONS_NO_SNAP } else { D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT };
+        let how = if self.zoomed() { D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT | D2D1_DRAW_TEXT_OPTIONS_NO_SNAP } else { D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT };
         unsafe { self.dc.DrawTextLayout(Vector2 { X: x, Y: y }, l, self.ink(c), how) };
     }
 

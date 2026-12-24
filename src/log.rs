@@ -390,6 +390,8 @@ fn reg(root: HKEY, key: PCWSTR, name: PCWSTR) -> Option<String> {
 fn cards(out: &mut String) {
     unsafe {
         let Ok(f) = CreateDXGIFactory1::<IDXGIFactory1>() else { return };
+        // виртуальный экран (стриминг, удалённый доступ) Windows показывает ещё одной такой же видеокартой
+        let mut all: Vec<(String, u32)> = Vec::new();
         for n in 0.. {
             let Ok(a) = f.EnumAdapters1(n) else { break };
             let Ok(d) = a.GetDesc1() else { continue };
@@ -399,7 +401,14 @@ fn cards(out: &mut String) {
             }
             let end = d.Description.iter().position(|c| *c == 0).unwrap_or(0);
             let v = a.CheckInterfaceSupport(&IDXGIDevice::IID).unwrap_or(0);
-            let _ = writeln!(out, "Видеокарта: {}, память {} МБ, драйвер {}.{}.{}.{}", String::from_utf16_lossy(&d.Description[..end]), d.DedicatedVideoMemory >> 20, v >> 48, v >> 32 & 0xFFFF, v >> 16 & 0xFFFF, v & 0xFFFF);
+            let one = format!("{}, память {} МБ, драйвер {}.{}.{}.{}", String::from_utf16_lossy(&d.Description[..end]), d.DedicatedVideoMemory >> 20, v >> 48, v >> 32 & 0xFFFF, v >> 16 & 0xFFFF, v & 0xFFFF);
+            match all.iter_mut().find(|a| a.0 == one) {
+                Some(a) => a.1 += 1,
+                None => all.push((one, 1)),
+            }
+        }
+        for (one, n) in all {
+            let _ = writeln!(out, "Видеокарта: {one}{}", if n > 1 { format!(", в списке Windows {n} раза") } else { String::new() });
         }
     }
 }

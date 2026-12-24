@@ -64,6 +64,8 @@ enum Tool {
     Lang,
     Quick,
     Clock,
+    /// Свернуть все окна или вернуть их.
+    Bare,
 }
 
 impl Tool {
@@ -76,6 +78,7 @@ impl Tool {
             "#lang" => Tool::Lang,
             "#quick" => Tool::Quick,
             "#clock" => Tool::Clock,
+            "#bare" => Tool::Bare,
             _ => return None,
         })
     }
@@ -88,6 +91,7 @@ impl Tool {
             Tool::Lang => "Сменить раскладку",
             Tool::Quick => "Сеть, звук и Bluetooth",
             Tool::Clock => "Календарь",
+            Tool::Bare => "Свернуть всё, ещё раз: вернуть",
         }
     }
 }
@@ -366,6 +370,8 @@ struct View {
     /// Программы со значком у часов: номер значка, ключ, имя. Показываем их сами, если стрелку убрали (`strip`).
     aside: Vec<(u32, String, String)>,
     strip: bool,
+    /// Крайняя кнопка «Свернуть всё».
+    bare: bool,
     front: i64,
     /// Что прислали программы для своих кнопок; `lively`: показывать ли это.
     signs: HashMap<i64, crate::band::Sign>,
@@ -486,7 +492,7 @@ impl View {
         let mut v = View {
             h, shown: false, solid: false, room: None, panes: Vec::new(), pane_k: 1.0, rear: HWND::default(), stale: Vec::new(),
             act, p: None, w: 1500.0, tall: 520.0, z: 0.8, spot, calm, hide: true, grow: GROWS[2], tint: [0x17171bf2, 0x060608f2], blue: 0x6ea8ffff, fill: 0x3b82f6ff, card: 0x0f0f12fa, keep: Value::Null,
-            names: HashMap::new(), pins: Vec::new(), run: Vec::new(), alive: HashSet::new(), aside: Vec::new(), strip: false, front: 0, signs: HashMap::new(), lively: true, stacks: Vec::new(), files: HashMap::new(), fan: Default::default(), groups: HashMap::new(), group: String::new(), into: None, near: None, snow: Default::default(), slow: false, zero: now, lang: String::new(), ready: false, gone: false, icons: HashMap::new(), asked: HashMap::new(),
+            names: HashMap::new(), pins: Vec::new(), run: Vec::new(), alive: HashSet::new(), aside: Vec::new(), strip: false, bare: false, front: 0, signs: HashMap::new(), lively: true, stacks: Vec::new(), files: HashMap::new(), fan: Default::default(), groups: HashMap::new(), group: String::new(), into: None, near: None, snow: Default::default(), slow: false, zero: now, lang: String::new(), ready: false, gone: false, icons: HashMap::new(), asked: HashMap::new(),
             items: Vec::new(), order: Vec::new(), born: 0, left: 0.0, width: 0.0, left0: 0.0, width0: 0.0, tight: 1.0,
             over: false, mouse: None, at: (-1.0, -1.0), eye: None, wake: 0.0, drag: None, press: None, hot: None, warm: HashMap::new(), firm: HashMap::new(), hits: Vec::new(),
             up: false, slide: Glide::at(0.0), held: None, area: [0; 4],
@@ -554,6 +560,7 @@ impl View {
         // при проверках всё новое включают явно
         let plain = crate::view::window::quiet();
         self.snow.on = if plain { dock["snow"] == true } else { dock["snow"] != false };
+        self.bare = if plain { dock["bare"] == true } else { dock["bare"] != false };
         self.stacks = dock["stacks"].as_array().map_or_else(|| if plain { Vec::new() } else { vec!["*downloads".into()] }, |l| l.iter().map(text).filter(|k| k.starts_with('*')).collect());
         const TINTS: [u32; 6] = [0, 0x18191e, 0x0c1533, 0x20112f, 0x0a2019, 0x0b0b0f];
         // цвет от обоев идёт за готовыми
@@ -648,8 +655,8 @@ impl View {
             all.push("|4".into());
             all.extend(self.stacks.iter().cloned());
         }
-        all.extend(fixed(&["|3", "#tasks", "#tray", "#lang", "#quick", "#clock"]));
-        all.retain(|k| !self.strip || k != "#tray");
+        all.extend(fixed(&["|3", "#tasks", "#tray", "#lang", "#quick", "#clock", "#bare"]));
+        all.retain(|k| (!self.strip || k != "#tray") && (self.bare || k != "#bare"));
         all
     }
 
@@ -935,7 +942,7 @@ impl View {
             Some(Tool::Clock) => return self.pop(Pop::Cal, Some(key)),
             // своё открытое окно ведёт себя как любая программа
             Some(Tool::Files | Tool::Tasks) if open.is_empty() => return self.act(json!({"t": &key[1..]})),
-            Some(Tool::Start | Tool::Lang) => {
+            Some(Tool::Start | Tool::Lang | Tool::Bare) => {
                 self.dock(&key[1..]);
                 if tool == Some(Tool::Start) {
                     self.jump(key, now);
