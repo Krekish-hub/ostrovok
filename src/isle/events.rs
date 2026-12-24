@@ -891,7 +891,8 @@ mod tests {
 
     #[test]
     fn quiet() {
-        let mut i = isle(json!({}));
+        // питомец моргает, когда вздумается, и тоже просит кадр
+        let mut i = isle(json!({"pet": false}));
         i.heard(&load("a", json!({"part": 0.5})));
         wait(&mut i, 5.0);
         i.live = false;

@@ -9,7 +9,11 @@ use windows::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE, RECT
 use windows::Win32::System::Memory::*;
 use windows::Win32::System::SystemInformation::GetTickCount64;
 
+#[cfg(not(test))]
 const NAME: PCWSTR = w!("Local\\OstrovokSea");
+/// У проверок своё море: рядом может работать настоящий островок.
+#[cfg(test)]
+const NAME: PCWSTR = w!("Local\\OstrovokSeaTest");
 /// Сколько экранов и сколько последних щелчков на каждом помним.
 const VIEWS: usize = 4;
 const TAPS: usize = 2;
