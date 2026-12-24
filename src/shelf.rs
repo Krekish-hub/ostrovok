@@ -1,16 +1,13 @@
 //! Полка: файлы, которые положили на островок. Храним только пути, сами файлы никуда не переносим.
-use crate::{sys, Hit, Msg};
+use crate::{bar::Pic, start, Hit, Msg};
 use serde_json::{json, Value};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::mpsc::Receiver;
 use tao::event_loop::EventLoopProxy;
-use windows::core::{implement, w, Interface, Ref, Result, HSTRING};
-use windows::Storage::FileProperties::ThumbnailMode;
-use windows::Storage::Streams::IRandomAccessStreamWithContentType;
-use windows::Storage::{StorageFile, StorageFolder};
+use windows::core::{implement, w, Ref, Result, HSTRING};
 use windows::Win32::Foundation::{COLORREF, E_FAIL, HWND, LPARAM, LRESULT, POINTL, WPARAM};
-use windows::Win32::System::Com::{CoTaskMemFree, IDataObject, DVASPECT_CONTENT, FORMATETC, TYMED_HGLOBAL};
+use windows::Win32::System::Com::{CoInitializeEx, CoTaskMemFree, IDataObject, COINIT_APARTMENTTHREADED, DVASPECT_CONTENT, FORMATETC, TYMED_HGLOBAL};
 use windows::Win32::System::Ole::*;
 use windows::Win32::System::SystemServices::MODIFIERKEYS_FLAGS;
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
@@ -31,19 +28,63 @@ pub fn paths(v: &Value) -> Vec<String> {
     v["paths"].as_array().into_iter().flatten().filter_map(|p| p.as_str().map(String::from)).collect()
 }
 
-fn picture(path: &str, dir: bool) -> Result<String> {
-    let name = HSTRING::from(path);
-    let mode = ThumbnailMode::SingleItem;
-    let image = if dir {
-        StorageFolder::GetFolderFromPathAsync(&name)?.join()?.GetThumbnailAsyncOverloadDefaultOptions(mode, 96)?.join()?
-    } else {
-        StorageFile::GetFileFromPathAsync(&name)?.join()?.GetThumbnailAsyncOverloadDefaultOptions(mode, 96)?.join()?
-    };
-    sys::data_url(&image.cast::<IRandomAccessStreamWithContentType>()?)
+/// Место картинки на плитке островка и поле вокруг него, в точках. В поле лежит тень: она уже вписана в картинку, и считать её каждый кадр не надо.
+pub const BOX: (f32, f32) = (78.5, 46.0);
+pub const PAD: f32 = 10.0;
+
+/// Миниатюра файла или его значок, с тенью. Размера хватает на масштаб 200 %.
+pub fn picture(path: &str) -> Option<Pic> {
+    let item = start::by_path(path)?;
+    if let Some((px, w, h)) = start::thumb(&item, 160) {
+        return Some(shaded(&px, w, h));
+    }
+    let icon = start::pixels(&item, &[96]).pop()?;
+    Some(shaded(&icon.0, icon.1, icon.2))
+}
+
+/// Картинка с полем и мягкой тенью под ней: сдвиг 2 точки, размытие 2,5, чёрный на 53 %.
+fn shaded(px: &[u8], w: u32, h: u32) -> Pic {
+    // сколько точек картинки в одной точке экрана
+    let k = (w as f32 / BOX.0).max(h as f32 / BOX.1);
+    let (w, h, pad, drop) = (w as usize, h as usize, (PAD * k).round() as usize, (2.0 * k).round() as usize);
+    let (wide, tall) = (w + pad * 2, h + pad * 2);
+    let far = (6.5 * k).ceil() as i32;
+    let bell: Vec<f32> = (-far..=far).map(|d| (-0.5 * (d as f32 / (2.5 * k)).powi(2)).exp()).collect();
+    let all: f32 = bell.iter().sum();
+    // размытие прозрачности: сначала вдоль строк, потом вдоль столбцов
+    let mut soft = vec![0f32; wide * h];
+    for y in 0..h {
+        for x in 0..w {
+            let a = px[(y * w + x) * 4 + 3] as f32;
+            if a > 0.0 {
+                let from = (x + pad) as i32 - far;
+                bell.iter().enumerate().for_each(|(i, b)| {
+                    if let Some(s) = usize::try_from(from + i as i32).ok().filter(|x| *x < wide).and_then(|x| soft.get_mut(y * wide + x)) {
+                        *s += a * b / all;
+                    }
+                });
+            }
+        }
+    }
+    let mut out = vec![0u8; wide * tall * 4];
+    for y in 0..tall {
+        let from = y as i32 - pad as i32 - drop as i32 - far;
+        for x in 0..wide {
+            let shade: f32 = bell.iter().enumerate().filter_map(|(i, b)| Some(soft.get(usize::try_from(from + i as i32).ok().filter(|y| *y < h)? * wide + x)? * b)).sum();
+            let to = &mut out[(y * wide + x) * 4..][..4];
+            if (pad..pad + w).contains(&x) && (pad..pad + h).contains(&y) {
+                to.copy_from_slice(&px[((y - pad) * w + x - pad) * 4..][..4]);
+            }
+            let own = to[3] as f32;
+            to[3] = (own + shade / all * 0.533 * (1.0 - own / 255.0)).round().min(255.0) as u8;
+        }
+    }
+    std::sync::Arc::new((out, wide as u32, tall as u32))
 }
 
 /// Отдельный поток: сетевой диск может отвечать секундами.
 pub fn watch(p: EventLoopProxy<Msg>, commands: Receiver<Cmd>) {
+    let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
     while let Ok(cmd) = commands.recv() {
         match cmd {
             Cmd::Info(list) => {
@@ -54,8 +95,10 @@ pub fn watch(p: EventLoopProxy<Msg>, commands: Receiver<Cmd>) {
                     let _ = p.send_event(Msg::ToUi(json!({
                         "t": "file", "path": path, "name": name, "dir": dir, "gone": meta.is_none(),
                         "size": meta.as_ref().map(|m| m.len()),
-                        "url": meta.as_ref().and_then(|_| picture(&path, dir).ok()),
                     })));
+                    if let Some(pic) = meta.and_then(|_| picture(&path)) {
+                        crate::isle::pics(vec![(format!("file:{path}"), pic)]);
+                    }
                 }
             }
             Cmd::Check(list) => {
@@ -222,4 +265,24 @@ pub fn drag(paths: &[String]) -> bool {
     };
     DRAGGING.store(false, Ordering::Relaxed);
     done.is_ok_and(|effect| effect.0 != 0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shadow() {
+        // белый квадрат 92 на 92: в одной точке экрана две своих, поле 20
+        let p = shaded(&[255; 92 * 92 * 4], 92, 92);
+        assert_eq!((p.1, p.2), (132, 132));
+        let at = |x: usize, y: usize| &p.0[(y * 132 + x) * 4..][..4];
+        assert_eq!(at(66, 66), [255; 4]);
+        assert_eq!(at(0, 0), [0; 4], "до края поля тень не доходит");
+        let (up, down) = (at(66, 16)[3], at(66, 116)[3]);
+        assert!(down > up && up > 0 && at(66, 116)[..3] == [0; 3], "тень чёрная и сдвинута вниз: {up} {down}");
+        // широкая картинка упирается в ширину плитки
+        let p = shaded(&[255; 157 * 40 * 4], 157, 40);
+        assert_eq!((p.1, p.2), (197, 80));
+    }
 }
