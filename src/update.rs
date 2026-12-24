@@ -144,6 +144,7 @@ pub fn watch(p: EventLoopProxy<Msg>, commands: Receiver<Cmd>) {
     let start = Instant::now();
     let (mut found, mut next, mut retry, mut fresh): (Option<Found>, _, _, _) = (None, start + secs(5), start, start + FRESH);
     let (mut nap, mut at, mut moved) = (slept(), cursor(), start);
+    let mut told = String::new();
     loop {
         let wait = next.saturating_duration_since(Instant::now()).min(secs(if found.is_some() { 20 } else { 60 }));
         let cmd = match commands.recv_timeout(wait) {
@@ -207,6 +208,20 @@ pub fn watch(p: EventLoopProxy<Msg>, commands: Receiver<Cmd>) {
         // сам: сразу после включения или когда за компьютером никого нет
         let own = AUTO.load(Ordering::Relaxed) && now >= retry && found.as_ref().is_some_and(|f| !stuck(&f.version));
         if !own || asked || !may(now < fresh, idle(), now - moved) || busy() {
+            // в журнале видно, почему новая версия найдена, а не стоит
+            if let Some(f) = found.as_ref().filter(|f| told != f.version && !asked) {
+                let why = if !AUTO.load(Ordering::Relaxed) {
+                    "сама не ставится, так выбрано"
+                } else if stuck(&f.version) {
+                    "сегодня уже не встала"
+                } else if busy() {
+                    "мешает окно на весь экран, проводник или диспетчер"
+                } else {
+                    "за компьютером работают"
+                };
+                crate::log::note(format!("версия {} ждёт: {why}", f.version));
+                told = f.version.clone();
+            }
             continue;
         }
         // пока ждали, могла выйти ещё более новая

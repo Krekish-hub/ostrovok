@@ -568,6 +568,9 @@ fn main() {
                         }
                         "own" => dock::Cmd::Ready, // прислать список заново
                         "start" => return to_ui(json!({"t": "hotkey"})),
+                        // из меню дока: его настройки в островке и обычная панель вместо него
+                        "tune" => return to_ui(json!({"t": "tune"})),
+                        "plain" => return to_ui(json!({"t": "nodock"})),
                         "quick" => {
                             quick = v["on"] == true;
                             if quick {

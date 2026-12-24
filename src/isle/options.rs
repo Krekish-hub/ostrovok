@@ -308,8 +308,8 @@ impl Isle {
         self.seg(p, Isle::own("bar"), (a.right(), bar.mid().1), &["Windows", "Нет", "Док"], BARS.iter().position(|b| *b == mode).unwrap_or(0));
         if mode == "dock" {
             let s = TEXT.size(110);
-            let b = r(a.x + p.exact("Панель внизу", TEXT) + 7.0, bar.y + 3.0, p.exact("Вид", s) + 18.0, 20.0);
-            self.pill(p, Key(Part::Options, "to", Tab::Dock as usize), b, "Вид", Skin { s, ..PLAIN });
+            let b = r(a.x + p.exact("Панель внизу", TEXT) + 7.0, bar.y + 3.0, p.exact("Настроить", s) + 18.0, 20.0);
+            self.pill(p, Key(Part::Options, "to", Tab::Dock as usize), b, "Настроить", Skin { s, ..PLAIN });
         }
         let one = (a.w - 21.0) / 4.0;
         for (n, (to, name)) in [(Tab::Look, "Вид"), (Tab::Pet, "Питомец"), (Tab::Wall, "Обои"), (Tab::Rings, "Кружки")].into_iter().enumerate() {
@@ -319,7 +319,7 @@ impl Isle {
         let (name, new) = self.update_label();
         self.pill(p, Isle::own("update"), r(a.x, y, wide, 32.0), &name, if new { Skin { bg: self.look.shelf, ..NEW } } else { PLAIN });
         self.pill(p, Key(Part::Options, "to", Tab::Report as usize), r(a.x + wide + 7.0, y, one, 32.0), "Отчёт", PLAIN);
-        self.pill(p, Isle::own("quit"), r(a.right() - one, y, one, 32.0), "Закрыть", PLAIN);
+        self.pill(p, Isle::own("quit"), r(a.right() - one, y, one, 32.0), "Выход", PLAIN);
     }
 
     pub(super) fn report_tall(&self) -> f32 {
@@ -466,7 +466,7 @@ impl Isle {
             self.pill(p, Isle::own(key), r(x - w, a.y, w, 22.0), name, Skin { s: SMALL, ..PLAIN });
             x -= w + 6.0;
         }
-        let hint = if list.len() >= 4 { "Выбрано четыре, это максимум" } else { "До четырёх, первый главный" };
+        let hint = if list.len() >= 4 { "Выбрано четыре, больше не влезет" } else { "Выберите до четырёх" };
         say(p, hint, TEXT, r(a.x, a.y, x + 6.0 - a.x, 22.0), DIM);
         let one = (a.w - 14.0) / 3.0;
         let all: Vec<usize> = (0..GAUGES.len()).filter(|n| self.vals.iter().any(|g| g.0 == GAUGES[*n])).collect();

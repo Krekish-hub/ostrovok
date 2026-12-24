@@ -132,6 +132,24 @@ impl Tab {
     fn inner(self) -> bool {
         self as usize > Tab::Settings as usize
     }
+
+    fn name(self) -> &'static str {
+        match self {
+            Tab::Start => "Пуск",
+            Tab::Home => "Обзор",
+            Tab::Music => "Музыка",
+            Tab::Timer => "Таймер",
+            Tab::Shelf => "Полка",
+            Tab::Notes => "Уведомления",
+            Tab::Settings => "Настройки",
+            Tab::Look => "Вид островка",
+            Tab::Pet => "Питомец",
+            Tab::Wall => "Обои",
+            Tab::Dock => "Док",
+            Tab::Rings => "Кружки",
+            Tab::Report => "Отчёт",
+        }
+    }
 }
 
 /// Вкладка: приезжает сбоку из размытия, прошлая уезжает в другую сторону.
@@ -379,6 +397,8 @@ pub struct Isle {
     force: (f32, f32),
     scene: Scene,
     tab: Tab,
+    /// Откуда зашли на страницу из настроек: туда ведёт «назад».
+    from: Tab,
     /// Раскрыт на вкладке `tab`.
     open: bool,
     /// Плашка поверх всего остального.
@@ -454,7 +474,7 @@ impl Isle {
         let mut me = Isle {
             h, spot, act, still, born: Instant::now(), now: 0.0, last: 0.0, p: None, live: true, easy: 1, shown: false, solid: false, due: Vec::new(),
             look: Look::read(&Value::Null), w: Spring::at(140.0), tall: Spring::at(34.0), round: Spring::at(17.0), sat: Spring::at(0.0), force: (260.0, 23.0),
-            scene: Idle, tab: Tab::Home, open: false, pop: None, near: false, over: false, views: SCENES.map(|s| View::new(s == Idle)), pages: TABS.map(|t| Page::new(t == Tab::Home)),
+            scene: Idle, tab: Tab::Home, from: Tab::Settings, open: false, pop: None, near: false, over: false, views: SCENES.map(|s| View::new(s == Idle)), pages: TABS.map(|t| Page::new(t == Tab::Home)),
             ui: Ui::default(), pics: Default::default(), grab: None, glow: (0, Tw::at(0.0)), sensing: false, keep: keep.clone(), lite: false, slow: (0, 0, 0.0), hover: false, press: Tw::at(1.0), down: None, lit: Tw::at(0.0), mouse: (0.0, 0.0),
             clock: Roll::default(), left: Roll::default(), date: String::new(), vals: Vec::new(), rings: None, sys: Value::Null, ring: (Tw::at(0.0), GOOD), timer: None, hand: Tw::at(100.0),
             media: false, playing: false, alive: false, cover: None, bars: [0.2; 4], peak: 1.0, hearing: false,
@@ -759,6 +779,9 @@ impl Isle {
 
     /// Раскрыть на вкладке.
     fn show(&mut self, tab: Tab) {
+        if tab.inner() && !self.tab.inner() {
+            self.from = if self.open && self.tab == Tab::Home { Tab::Home } else { Tab::Settings };
+        }
         (self.tab, self.open, self.pop) = (tab, true, None);
         self.never(Due::Pop);
         match tab {
@@ -1243,12 +1266,15 @@ impl Isle {
         if let Some((_, k, _)) = self.ui.at(self.point(), false).filter(|h| h.1 .0 == Part::Launch) {
             self.launch_second(k);
             self.live = true;
+        } else if !self.launch_held() {
+            // правая кнопка по островку: его настройки, как у любого значка Windows
+            self.show(Tab::Settings);
         }
     }
 
     fn clicked(&mut self, k: Key) {
         match k.0 {
-            Part::Nav => self.show(TABS[k.2]),
+            Part::Nav => self.show(if k.1 == "back" { self.from } else { TABS[k.2] }),
             Part::Pops => self.pops_click(k),
             Part::Tune => self.tune_click(k),
             Part::Home => self.home_click(k),
@@ -1385,6 +1411,11 @@ impl Isle {
             "lvl" if self.playing => self.level(n("v").unwrap_or(0.0)),
             "hotkey" | "apps" | "icons" | "wins" | "nodock" | "pins" => self.launch_heard(v),
             "autostart" | "stacks" => self.options_heard(v),
+            // «Настроить док» в меню дока. Курсор внизу экрана: ждём, пока до островка доведут мышь
+            "tune" => {
+                self.show(Tab::Dock);
+                self.later(Due::Forget, 12.0);
+            }
             // программа просит раскрыться на вкладке (только проверки)
             #[cfg(debug_assertions)]
             "tab" => {

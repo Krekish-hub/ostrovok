@@ -250,7 +250,12 @@ enum Deed {
     /// Открыть папку целиком и убрать её из дока.
     Whole,
     Drop,
+    /// Из меню самого дока: просьба с этим именем.
+    Ask(&'static str),
 }
+
+/// Имя, под которым открыто меню самого дока: правая кнопка по пустому месту или по кнопке без окон.
+const SELF: &str = "#dock";
 
 struct Row {
     text: String,
@@ -1020,6 +1025,9 @@ impl View {
 
     /// Над чем встаёт карточка. С открытой карточкой увеличения нет, поэтому берём место значка без него.
     fn above(&self, key: &str, what: Pop) -> Option<f32> {
+        if key == SELF {
+            return Some(self.at.0);
+        }
         self.near.filter(|_| what == Pop::Menu).or_else(|| self.item(key).map(|i| if what == Pop::Peek { i.x } else { self.left0 + i.r0 + i.w0 / 2.0 }))
     }
 
@@ -1061,6 +1069,16 @@ impl View {
 
     fn menu(&mut self, key: &str) -> Vec<Row> {
         self.menu_key = key.into();
+        if key == SELF {
+            let row = |text: &str, deed| Row { text: text.into(), deed };
+            return vec![
+                row("Свернуть все окна", Deed::Ask("bare")),
+                row("Диспетчер задач", Deed::Ask("tasks")),
+                row("", Deed::Line),
+                row("Настроить док", Deed::Ask("tune")),
+                row("Вернуть панель Windows", Deed::Ask("plain")),
+            ];
+        }
         let mut all: Vec<Row> = self.wins(key).take(5).map(|w| Row { text: w.title.clone(), deed: Deed::Show(w.h) }).collect();
         let n = self.wins(key).count();
         let mut put = |t: &str, deed| all.push(Row { text: t.into(), deed });
@@ -1111,6 +1129,8 @@ impl View {
         let key = self.menu_key.clone();
         match self.rows.get(n).map(|r| &r.deed) {
             Some(&Deed::Own(id)) => self.poke(id, 2),
+            Some(Deed::Ask("tasks")) => self.act(json!({"t": "tasks"})),
+            Some(Deed::Ask(what)) => self.dock(what),
             Some(Deed::Show(h)) => self.act(json!({"t": "dock", "do": "show", "h": h})),
             Some(Deed::Launch) => self.act(json!({"t": "dock", "do": "launch", "id": key})),
             Some(Deed::Close) => self.wins(&key).for_each(|w| self.act(json!({"t": "dock", "do": "close", "h": w.h}))),
@@ -1463,7 +1483,7 @@ impl View {
             // а правая кнопка на другом значке сразу открывает его меню
             if button == 2 {
                 self.mouse = Some(x);
-                self.press = self.under().map(|i| (button, None, Some(i.key.clone())));
+                self.press = Some((button, None, self.under().map(|i| i.key.clone())));
             }
             return;
         }
@@ -1533,10 +1553,17 @@ impl View {
                 // работает в фоне: сразу её собственное меню, как и было за стрелкой; с Shift наше, где «Открепить»
                 if let Some(id) = self.beside(&key).filter(|_| !open && !window::shift()) {
                     self.poke(id, 2);
-                } else if Tool::of(&key).is_none() || open {
+                } else {
+                    // у кнопки без окон своих строк нет: там меню самого дока
+                    let own = Tool::of(&key).is_some() && !open;
                     self.near = None;
-                    self.pop(Pop::Menu, Some(&key));
+                    self.pop(Pop::Menu, Some(if own { SELF } else { &key }));
                 }
+            }
+            // пустое место: край дока, черта или просвет между значками
+            2 if under.is_none() && key.is_none() && self.over => {
+                self.near = None;
+                self.pop(Pop::Menu, Some(SELF));
             }
             _ => {}
         }
