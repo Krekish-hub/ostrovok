@@ -723,7 +723,7 @@ impl Isle {
         // прокрутка стоит на целых точках экрана: значки и буквы не мылятся
         let shift = p.snap(l.roll.x());
         let first = (shift / STEP.1).max(0.0) as usize * COLS;
-        let last = l.list.len().min(first + 4 * COLS);
+        let last = l.list.len().min(((shift + a.h) / STEP.1).ceil().max(0.0) as usize * COLS);
         let above = l.drag.as_ref().map(|d| d.app).or(l.top);
         for n in first..last {
             let i = self.launch.list[n];

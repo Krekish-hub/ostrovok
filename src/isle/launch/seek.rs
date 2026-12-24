@@ -153,7 +153,7 @@ pub fn turned(q: &str) -> String {
 
 /// Ответ первой строкой. Не вышло: пробуем, будто забыли переключить раскладку.
 pub fn answer(q: &str) -> Option<Answer> {
-    if !q.chars().any(char::is_alphanumeric) {
+    if !q.chars().any(char::is_alphanumeric) || q.chars().count() > 80 {
         return None;
     }
     [q.to_string(), turned(q)].iter().find_map(|q| {
@@ -173,7 +173,7 @@ pub fn answer(q: &str) -> Option<Answer> {
 
 /// Слова для поиска файлов. Меньше трёх букв: не ищем.
 fn words(q: &str) -> Vec<Vec<String>> {
-    if q.chars().filter(|c| c.is_alphanumeric()).count() < 3 {
+    if q.chars().filter(|c| c.is_alphanumeric()).count() < 3 || q.chars().count() > 100 {
         return Vec::new();
     }
     q.split_whitespace()
@@ -562,6 +562,19 @@ mod tests {
         for q in ["", "chrome", "хром", "7-zip", "3d", "3d viewer", "word 2016", "1/0", "2048", "/", "блокнот", "office 365", "а", "c++", "что такое 5", "2024-05"] {
             assert_eq!(big(q), "-", "{q}");
         }
+    }
+
+    /// Любая чушь: без паник и сразу.
+    #[test]
+    fn nonsense() {
+        let since = std::time::Instant::now();
+        for q in ["9".repeat(400), "(".repeat(300), "1+".repeat(200) + "1", "😀".repeat(20), "км в ".repeat(50), "1 км в ".repeat(12), "таймер ".repeat(12), "-".repeat(80) + "5", "5%".repeat(40), "корень ".repeat(12) + "4", "2^".repeat(39) + "2", "час ".repeat(20)] {
+            for q in [q.clone(), swap(&q), q.chars().rev().collect(), q.chars().take(80).collect(), q.chars().take(39).collect()] {
+                answer(&q);
+                pages::find(&q.to_lowercase(), true);
+            }
+        }
+        assert!(since.elapsed().as_secs() < 2);
     }
 
     /// Кому достанется Enter, если нашлась и программа.

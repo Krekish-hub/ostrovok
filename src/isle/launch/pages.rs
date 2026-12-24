@@ -192,7 +192,8 @@ fn rate(p: &Page, q: &str) -> u32 {
 /// Номера страниц в `PAGES`, лучшие первыми. `q` маленькими буквами. `music`: есть ли сейчас вкладка музыки.
 pub fn find(q: &str, music: bool) -> Vec<usize> {
     let q = q.trim().replace('ё', "е");
-    if q.chars().count() < 2 {
+    // длинное это уже не название страницы
+    if !(2..=40).contains(&q.chars().count()) {
         return Vec::new();
     }
     let other = swap(&q).replace('ё', "е");

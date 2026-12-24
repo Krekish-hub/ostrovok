@@ -278,7 +278,7 @@ impl Isle {
 
     #[cfg(debug_assertions)]
     pub(super) fn house_report(&self) -> Value {
-        json!({"mins": self.mins(), "big": self.house.big.text, "back": self.house.big.back, "rung": self.house.rung, "bells": self.house.bells,
+        json!({"name": self.house.name, "mins": self.mins(), "big": self.house.big.text, "back": self.house.big.back, "rung": self.house.rung, "bells": self.house.bells,
             "timer": self.timer.map(|t| json!({"total": t.total, "left": t.left(unix()), "paused": t.paused.is_some()})), "rings": self.house.rings.iter().map(|h| (h.id, h.v.x(self.now), h.v.b)).collect::<Vec<_>>()})
     }
 }
