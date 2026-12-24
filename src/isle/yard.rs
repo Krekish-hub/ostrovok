@@ -12,6 +12,7 @@ pub(super) fn about(name: &str, n: usize) -> Option<&'static str> {
         "kind" => pet::who(KINDS.get(n)?).0,
         "wear" => ["Без наряда", "Колпак", "Бантик", "Корона", "Цилиндр", "Очки"].get(n)?,
         "trick" => "Покажет, что умеет",
+        "walk" => "Выходит погулять на док",
         _ => return None,
     })
 }
@@ -251,6 +252,12 @@ impl Isle {
             "ball" => self.ball(),
             "trick" => self.trick(),
             "pet" => self.show_pet(!self.pet_on),
+            "walk" => {
+                let on = !self.flag("pet.walk", false);
+                self.store("pet.walk", json!(on));
+                self.hop(9.0, 1.2);
+                self.share();
+            }
             "kind" => {
                 let id = KINDS[k.2.min(KINDS.len() - 1)];
                 if !self.pet_on {
@@ -261,6 +268,7 @@ impl Isle {
                 }
                 self.store("pet.id", json!(id));
                 self.pet.dress(id, &self.pet.wear.clone());
+                self.share();
                 self.wake();
                 self.smile(1.2);
                 if !self.still {
@@ -272,6 +280,7 @@ impl Isle {
                 let id = WEARS[k.2.min(WEARS.len() - 1)];
                 self.store("pet.wear", json!(id));
                 self.pet.dress(&self.pet.id.clone(), id);
+                self.share();
                 self.hop(7.0, 1.1);
                 if !self.still {
                     self.pet.wear_on(now);
@@ -285,6 +294,7 @@ impl Isle {
     fn show_pet(&mut self, on: bool) {
         self.pet_on = on;
         self.store("pet", json!(on));
+        self.share();
         self.go();
         self.wake();
     }
@@ -387,6 +397,15 @@ impl Isle {
             let on = self.ui.tw(Key(Part::Yard, "love", n), 0, (n < love) as u8 as f32, 0.4, EASE);
             p.text("♥", TEXT, r(hx, a.y + 10.6, 30.0, 20.0), mix(0xffffff2e, 0xff6fa8ff, on));
             hx += heart;
+        }
+        // гулять есть где, только если внизу стоит док
+        if self.bar_mode() == "dock" {
+            let (right, y) = (a.right() - 12.0, a.y + 20.0);
+            let deaf = self.ui.deaf;
+            self.ui.deaf |= !self.pet_on;
+            self.switch(p, Key(Part::Yard, "walk", 0), (right, y), self.pet_on && self.flag("pet.walk", false));
+            self.ui.deaf = deaf;
+            say(p, "Гуляет", S { align: Align::Right, ..TEXT.size(120) }, r(right - 148.0, y - 10.0, 100.0, 20.0), DIM);
         }
         let tip = if self.pet_on { "Гладьте курсором или возьмите мышью" } else { "Питомец спрятан" };
         p.text(tip, TEXT.size(120), r(x, a.y + 32.05, 232.0, 16.0), DIM);

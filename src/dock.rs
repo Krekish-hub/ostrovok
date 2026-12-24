@@ -39,6 +39,8 @@ pub enum Cmd {
 
 /// Где панель ловит мышь, в пикселях экрана.
 pub static AREA: Mutex<Hit> = Mutex::new(Hit { left: 0, top: 0, right: 0, bottom: 0 });
+/// Питомец на верхнем краю панели: у него своё место, чтобы щелчки рядом с ним уходили окнам.
+pub static PET: Mutex<Hit> = Mutex::new(Hit { left: 0, top: 0, right: 0, bottom: 0 });
 pub static ON: AtomicBool = AtomicBool::new(false);
 /// Панель под игрой, и свободного экрана для неё нет.
 pub static HIDDEN: AtomicBool = AtomicBool::new(false);
@@ -82,10 +84,10 @@ pub fn watch_cursor() {
             let edge = HIDE.load(Ordering::Relaxed) && within(*EDGE.lock().unwrap());
             down = if edge && !pressed { down.or(Some(Instant::now())) } else { None };
             // мимолётное касание края панель не выдвигает
-            let now = within(*AREA.lock().unwrap()) || edge && (inside || down.is_some_and(|d| d.elapsed() > Duration::from_millis(120)));
+            let now = within(*AREA.lock().unwrap()) || within(*PET.lock().unwrap()) || edge && (inside || down.is_some_and(|d| d.elapsed() > Duration::from_millis(120)));
             if now != inside && !pressed {
                 inside = now;
-                bar::tell(json!({"t": "hover", "on": now, "x": c.x}));
+                bar::tell(json!({"t": "hover", "on": now, "x": c.x, "y": c.y}));
             }
         }
         if down.is_some() {

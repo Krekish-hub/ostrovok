@@ -355,6 +355,7 @@ fn main() {
             Msg::ToUi(v) if fullscreen && v["t"] == "mouse" => {}
             Msg::ToUi(mut v) => {
                 log::heard(&v);
+                bar::feel(&v);
                 if let Some(n) = ["vol", "bright"].iter().position(|t| v["t"] == *t) {
                     levels[n] = v.clone();
                     if quick {
@@ -549,6 +550,15 @@ fn main() {
                         "stacks" => {
                             keep["dock"]["stacks"] = v["list"].clone();
                             to_ui(json!({"t": "stacks", "list": v["list"]}));
+                            return;
+                        }
+                        // питомца отправили домой прямо из дока
+                        "home" => {
+                            let off = json!({"t": "keeps", "k": "pet.walk", "v": false});
+                            prefs::heard(&off);
+                            keep["pet"]["walk"] = json!(false);
+                            bar::tell(keep.clone());
+                            to_ui(off);
                             return;
                         }
                         // программы без ярлыка: запомнить или забыть
