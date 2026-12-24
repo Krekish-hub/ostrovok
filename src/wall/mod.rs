@@ -11,6 +11,7 @@ use serde_json::{json, Value};
 use std::io::Write;
 use std::os::windows::process::CommandExt;
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::sync::mpsc::{channel, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 use windows::core::{w, Result, BOOL, PCWSTR};
@@ -20,6 +21,7 @@ use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+use windows::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
 use windows::Win32::UI::HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -31,6 +33,10 @@ use windows_numerics::Matrix3x2;
 pub struct Wall {
     child: Child,
     to: ChildStdin,
+    /// Последняя просьба: с ней и поднимаем заново, если процесс пропал.
+    v: Value,
+    since: Instant,
+    falls: u32,
 }
 
 impl Wall {
@@ -39,6 +45,7 @@ impl Wall {
         let v = json!({"id": v["id"], "tone": v["tone"], "calm": v["calm"]});
         if let Some(w) = wall {
             if w.child.try_wait().is_ok_and(|e| e.is_none()) && writeln!(w.to, "{v}").is_ok() {
+                w.v = v;
                 return;
             }
         }
@@ -48,13 +55,40 @@ impl Wall {
         }
     }
 
+    /// Раз в секунду: обои упали или замерли и вышли сами. Поднимаем, но не без конца.
+    pub fn look(wall: &mut Option<Wall>) {
+        let Some(w) = wall else { return };
+        let Ok(Some(code)) = w.child.try_wait() else { return };
+        if w.v["id"] == "none" {
+            *wall = None;
+            return;
+        }
+        let Some(falls) = again(w.falls, w.since.elapsed()) else {
+            log::note(format!("обои падают раз за разом, код {:08X}, больше не поднимаем", code.code().unwrap_or(0)));
+            *wall = None;
+            return;
+        };
+        log::note(format!("обои пропали, код {:08X}, поднимаем заново", code.code().unwrap_or(0)));
+        let v = w.v.clone();
+        *wall = Wall::start(&v);
+        if let Some(w) = wall {
+            w.falls = falls;
+        }
+    }
+
     fn start(v: &Value) -> Option<Wall> {
         const NO_WINDOW: u32 = 0x0800_0000;
         let mut child = Command::new(std::env::current_exe().ok()?).arg("--wall").stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).creation_flags(NO_WINDOW).spawn().ok()?;
         let mut to = child.stdin.take()?;
         writeln!(to, "{v}").ok()?;
-        Some(Wall { child, to })
+        Some(Wall { child, to, v: v.clone(), since: Instant::now(), falls: 0 })
     }
+}
+
+/// Сколько падений подряд уже было, считая это. Прожили полчаса: счёт с начала. После пятого подряд хватит.
+fn again(falls: u32, lived: Duration) -> Option<u32> {
+    let n = if lived > Duration::from_secs(1800) { 1 } else { falls + 1 };
+    (n <= 5).then_some(n)
 }
 
 impl Drop for Wall {
@@ -69,6 +103,42 @@ impl Drop for Wall {
 const CLASS: PCWSTR = w!("OstrovokWall");
 /// Разбудить цикл: пришла новая просьба.
 const RING: u32 = WM_APP + 1;
+
+/// Где сейчас цикл обоев (младшая цифра, номер в `STEPS`) и сколько раз он отметился.
+static BEAT: AtomicU32 = AtomicU32::new(0);
+const STEPS: [&str; 7] = ["ждём", "ставим окно", "будим видеокарту", "ждём экран", "рисуем", "показываем кадр", "убираем прежнее"];
+
+fn step(n: u32) {
+    BEAT.store((BEAT.load(Relaxed) / 10 % 100_000_000 + 1) * 10 + n, Relaxed);
+}
+
+/// Отмечает, что рисунок и окно убирают: уходит раньше них.
+struct Leave;
+
+impl Drop for Leave {
+    fn drop(&mut self) {
+        step(6);
+    }
+}
+
+/// Цикл стоит так долго, что сам уже не пойдёт (видели после игры, сменившей разрешение): выходим, островок
+/// запустит обои заново. Считаем свои шаги, а не время: сон компьютера не застой.
+fn guard() {
+    let (mut was, mut same) = (0, 0);
+    loop {
+        std::thread::sleep(Duration::from_secs(1));
+        let now = BEAT.load(Relaxed);
+        same = if now == was { same + 1 } else { 0 };
+        was = now;
+        if same >= 12 {
+            log::note(format!("замерли, шаг «{}», выходим", STEPS[(now % 10) as usize]));
+            // обычный выход ждал бы видеодрайвер, а замереть мог он
+            unsafe {
+                let _ = TerminateProcess(GetCurrentProcess(), 7);
+            }
+        }
+    }
+}
 
 /// Проверка без рабочего стола: окно за краем экрана, курсор задаёт просьба `mouse`.
 fn quiet() -> bool {
@@ -233,6 +303,7 @@ impl Show {
 
     /// Новая сцена проявляется поверх прежней за `slow` секунд.
     fn change(&mut self, want: &Want, slow: f32) -> Result<()> {
+        step(2);
         self.tone = want.paints();
         for v in &mut self.views {
             let new = Scene::new(&self.kit, &self.p, &want.id, self.tone, v.wide, v.k)?;
@@ -246,7 +317,9 @@ impl Show {
     fn draw(&mut self, t: f32, dt: f32, fade: f32) -> Result<bool> {
         let turn = self.since.elapsed().as_secs_f32() / self.slow;
         let mut busy = turn < 1.0;
+        step(3);
         self.p.begin();
+        step(4);
         let dc = self.p.dc.clone();
         let whole = |k: f32| D2D1_LAYER_PARAMETERS1 { contentBounds: D2D_RECT_F { left: 0.0, top: 0.0, right: 1e5, bottom: 1e5 }, maskTransform: Matrix3x2::identity(), opacity: k, ..Default::default() };
         unsafe {
@@ -273,6 +346,7 @@ impl Show {
                 dc.PopLayer();
             }
         }
+        step(5);
         self.p.end()?;
         Ok(busy)
     }
@@ -304,6 +378,8 @@ pub fn serve() {
     let mut want = Want { id: "none".into(), tone: 0, calm: false };
     read(&first, &mut want);
     log::open("обои", false);
+    step(0);
+    std::thread::spawn(guard);
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let module = GetModuleHandleW(None).unwrap_or_default();
@@ -325,6 +401,7 @@ pub fn serve() {
 }
 
 unsafe fn live(asks: &Receiver<Value>, want: &mut Want) -> Result<()> {
+    step(1);
     let (whole, all) = screens();
     let (desk, icons) = if quiet() { (HWND::default(), None) } else { place().ok_or(E_FAIL)? };
     let (w, tall) = (whole.right - whole.left, whole.bottom - whole.top);
@@ -345,7 +422,10 @@ fn pace(refresh: u32, fps: u32) -> u32 {
 }
 
 unsafe fn run(h: HWND, desk: HWND, icons: Option<HWND>, whole: RECT, all: &[RECT], asks: &Receiver<Value>, want: &mut Want) -> Result<()> {
+    step(2);
     let mut show = Show::new(h, whole, all, want)?;
+    let _leave = Leave;
+    step(1);
     if !quiet() {
         SetWindowPos(h, Some(icons.unwrap_or(HWND_BOTTOM)), 0, 0, whole.right - whole.left, whole.bottom - whole.top, SWP_NOACTIVATE)?;
     }
@@ -361,6 +441,7 @@ unsafe fn run(h: HWND, desk: HWND, icons: Option<HWND>, whole: RECT, all: &[RECT
     let mut cover = false;
     let mut m = MSG::default();
     loop {
+        step(0);
         while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
             let _ = TranslateMessage(&m);
             DispatchMessageW(&m);
@@ -381,6 +462,11 @@ unsafe fn run(h: HWND, desk: HWND, icons: Option<HWND>, whole: RECT, all: &[RECT
                     #[cfg(debug_assertions)]
                     if v["again"] == true {
                         return Err(E_FAIL.into());
+                    }
+                    // проверка: будто цикл встал
+                    #[cfg(debug_assertions)]
+                    if v["stuck"] == true {
+                        std::thread::sleep(Duration::from_secs(3600));
                     }
                     #[cfg(debug_assertions)]
                     if let Some(a) = v["hour"].as_array() {
@@ -434,6 +520,7 @@ unsafe fn run(h: HWND, desk: HWND, icons: Option<HWND>, whole: RECT, all: &[RECT
 
         shut = None;
         if show.bare {
+            step(2);
             show.wake(want)?;
         }
 
@@ -511,6 +598,15 @@ unsafe fn run(h: HWND, desk: HWND, icons: Option<HWND>, whole: RECT, all: &[RECT
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn falls() {
+        let s = std::time::Duration::from_secs;
+        assert_eq!([(0, 5), (4, 5), (5, 5), (5, 1900), (9, 60)].map(|(n, t)| super::again(n, s(t))), [Some(1), Some(5), None, Some(1), None]);
+        super::step(4);
+        super::step(5);
+        assert_eq!(super::STEPS[(super::BEAT.load(super::Relaxed) % 10) as usize], "показываем кадр");
+    }
+
     #[test]
     fn paces() {
         assert_eq!([(240, 120), (240, 48), (144, 120), (60, 120), (60, 48), (165, 48)].map(|(r, f)| super::pace(r, f)), [2, 4, 1, 1, 1, 3]);

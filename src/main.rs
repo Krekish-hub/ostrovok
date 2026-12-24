@@ -372,6 +372,7 @@ fn main() {
             }
             Msg::Reposition => {
                 log::alive();
+                wall::Wall::look(&mut wall);
                 move_to(&mut at);
                 let on = HIDDEN.load(Ordering::Relaxed);
                 if on != fullscreen {
