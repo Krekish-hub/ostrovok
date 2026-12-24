@@ -16,6 +16,7 @@ mod mouse;
 mod paint;
 mod piles;
 mod pose;
+mod prefs;
 mod quick;
 mod sensors;
 mod shelf;
@@ -318,6 +319,7 @@ fn main() {
     }
 
     sys::free_engine();
+    prefs::open();
 
     let event_loop = EventLoopBuilder::<Msg>::with_user_event().build();
     let proxy = event_loop.create_proxy();
@@ -355,11 +357,9 @@ fn main() {
             // Ctrl+R, F5 и печать страницы островку не нужны
             .with_browser_accelerator_keys(false)
             .with_custom_protocol("island".into(), |_, ask| {
-                let (kind, text) = if ask.uri().path() == "/pets.js" { ("text/javascript", PETS) } else { ("text/html", HTML) };
-                wry::http::Response::builder()
-                    .header("Content-Type", format!("{kind}; charset=utf-8"))
-                    .body(Cow::Borrowed(text.as_bytes()))
-                    .unwrap()
+                const FIRST: &str = "<script src=\"pets.js\">";
+                let (kind, text) = if ask.uri().path() == "/pets.js" { ("text/javascript", Cow::Borrowed(PETS.as_bytes())) } else { ("text/html", Cow::Owned(HTML.replacen(FIRST, &(prefs::script() + FIRST), 1).into_bytes())) };
+                wry::http::Response::builder().header("Content-Type", format!("{kind}; charset=utf-8")).body(text).unwrap()
             })
             .with_ipc_handler(move |req| {
                 if let Ok(v) = serde_json::from_str(req.body()) {
@@ -429,6 +429,7 @@ fn main() {
         };
         // без островка панель задач должна быть на месте
         if let Event::LoopDestroyed = event {
+            prefs::save();
             close(&mut dock);
             wall = None;
             taskbar::restore();
@@ -484,7 +485,8 @@ fn main() {
                 "ready" => {
                     to_ui(json!({"t": "autostart", "on": sys::autostart()}));
                     to_ui(json!({"t": "version", "v": update::VERSION}));
-                    if !fullscreen {
+                    // «2»: проверка рядом с настоящим островком, видеть её никому не нужно
+                    if !fullscreen && !(cfg!(debug_assertions) && std::env::var("OSTROVOK_SIDE").is_ok_and(|v| v == "2")) {
                         window.set_visible(true);
                     }
                     if !started {
@@ -754,6 +756,7 @@ fn main() {
                     let _ = webview.zoom(k);
                     *hit.lock().unwrap() = hit_area(&window, size);
                 }
+                "keeps" => prefs::heard(&v),
                 "privacy" => sys::open("ms-settings:privacy-notifications"),
                 "quit" => {
                     window.set_visible(false);

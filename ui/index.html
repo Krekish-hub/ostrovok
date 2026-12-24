@@ -517,7 +517,13 @@ nav .nest{display:block;width:24px;height:24px;margin:0 auto}
 <script>
 const $ = s => document.querySelector(s), $$ = s => [...document.querySelectorAll(s)];
 const native = m => window.ipc && window.ipc.postMessage(JSON.stringify(m));
-const store = { get(k, d){ try{ return JSON.parse(localStorage[k]) ?? d }catch{ return d } }, set(k, v){ try{ localStorage[k] = JSON.stringify(v) }catch{} } };
+/* Настройки лежат в файле программы, она вписывает их в страницу (window.KEPT). null: файла ещё нет, берём то, что хранили здесь раньше.
+   Копию в localStorage оставляем: она выручит, если файл испортится, и пригодится прежним версиям. */
+const kept = window.KEPT ?? Object.fromEntries(Object.keys(localStorage).flatMap(k => { try{ return [[k, JSON.parse(localStorage[k])]] }catch{ return [] } }));
+const store = {
+  get(k, d){ return kept[k] == null ? d : structuredClone(kept[k]) },
+  set(k, v){ kept[k] = structuredClone(v ?? null); native({ t:'keeps', k, v: kept[k] }); try{ localStorage[k] = JSON.stringify(kept[k]) }catch{} }
+};
 const calm = matchMedia('(prefers-reduced-motion:reduce)');
 const island = $('#island');
 
@@ -1717,9 +1723,10 @@ if (wall.id !== 'none') hang();
 // проводник был страницей и хранил своё здесь: отдаём один раз
 if (localStorage['files.pins'] || localStorage['files.grid']){
   const old = {};
-  for (const k of ['grid','side','by','up','hidden','pins']){ const v = store.get('files.' + k); if (v != null) old[k] = v; localStorage.removeItem('files.' + k) }
+  for (const k of ['grid','side','by','up','hidden','pins']){ const v = store.get('files.' + k); if (v != null) old[k] = v; localStorage.removeItem('files.' + k); delete kept['files.' + k] }
   native({ t:'files', old });
 }
+if (window.KEPT === null) native({ t:'keeps', all: kept });
 if (S.shift || S.screen) native({ t:'move', x: S.shift, screen: S.screen });
 // первое наведение не должно ждать, пока браузер впервые нарисует раскрытые виды
 setTimeout(() => { if (scene.startsWith('idle')){ const v = [$('#v-peek'), $('#v-open')]; v.forEach(e => e.classList.add('warm')); setTimeout(() => v.forEach(e => e.classList.remove('warm')), 300) } }, 1500);
