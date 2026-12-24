@@ -4,7 +4,6 @@
 use crate::bar::when::Moment;
 use crate::paint::{mix, Glide, Paint, C};
 use anim::*;
-use cover::Cover;
 use pet::Pet;
 use serde_json::{json, Map, Value};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
@@ -25,11 +24,11 @@ mod tune;
 mod ui;
 mod window;
 mod yard;
-pub use cover::square;
+pub use cover::{square, Cover};
 use ui::{Carry, Key, Kind, Part, Ui};
 #[cfg(debug_assertions)]
 pub use window::serve;
-pub use window::{pics, tell, Host};
+pub use window::{art, pics, tell, Host};
 
 /// Отступ от верха экрана.
 pub const TOP: f32 = 8.0;

@@ -413,18 +413,6 @@ pub fn watch_meter(p: Proxy) {
 
 // ---------- уведомления ----------
 
-fn base64(bytes: &[u8]) -> String {
-    const A: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(bytes.len() * 4 / 3 + 4);
-    for c in bytes.chunks(3) {
-        let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
-        for i in 0..4 {
-            out.push(if i <= c.len() { A[(n >> (18 - 6 * i)) as usize & 63] as char } else { '=' });
-        }
-    }
-    out
-}
-
 /// Значок программы уходит островку картинкой, а в сообщении остаётся только его имя.
 fn logo(n: &UserNotification) -> Result<String> {
     let file = load(&n.AppInfo()?.DisplayInfo()?.GetLogo(Size { Width: 64.0, Height: 64.0 })?.OpenReadAsync()?.join()?)?;
@@ -445,13 +433,6 @@ pub fn load(stream: &IRandomAccessStreamWithContentType) -> Result<Vec<u8>> {
     let mut buf = vec![0u8; got as usize];
     reader.ReadBytes(&mut buf)?;
     Ok(buf)
-}
-
-/// То же в виде, который понимает CSS.
-pub fn data_url(stream: &IRandomAccessStreamWithContentType) -> Result<String> {
-    let kind = stream.ContentType().map(|s| s.to_string()).unwrap_or_default();
-    let kind = if kind.starts_with("image/") { kind } else { "image/png".into() };
-    Ok(format!("data:{kind};base64,{}", base64(&load(stream)?)))
 }
 
 fn describe(n: &UserNotification) -> Result<Value> {
@@ -570,9 +551,9 @@ pub fn selftest() {
     }
     let listener = UserNotificationListener::Current().and_then(|l| l.GetAccessStatus()).map(|s| s.0);
     let report = format!(
-        "cpu busy/total: {}/{}\nram: {}\nbattery: {:?}\nfullscreen: {}\nscreen: {:?}\nvolume: {:?}\nautostart on/off: {on}/{off}\nnotifications: {listener:?}\nbase64: {}\n",
+        "cpu busy/total: {}/{}\nram: {}\nbattery: {:?}\nfullscreen: {}\nscreen: {:?}\nvolume: {:?}\nautostart on/off: {on}/{off}\nnotifications: {listener:?}\n",
         (b.1 - a.1).saturating_sub(b.0 - a.0), b.1 - a.1, ram(), battery(), fullscreen(), screen(),
-        endpoint().and_then(|e: IAudioEndpointVolume| read_volume(&e)), base64(b"island!"),
+        endpoint().and_then(|e: IAudioEndpointVolume| read_volume(&e)),
     );
     let report = format!("{report}brightness: {}\n", crate::bright::probe());
     let report = format!("{report}sound:{}\n", crate::audio::probe());

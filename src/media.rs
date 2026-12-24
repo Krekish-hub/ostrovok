@@ -1,5 +1,5 @@
 //! Музыка: то, что играет в любом плеере или браузере, через системное управление мультимедиа Windows.
-use crate::{sys, Msg};
+use crate::{isle::Cover, sys, Msg};
 use serde_json::{json, Value};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::Duration;
@@ -54,9 +54,9 @@ fn snapshot(s: &Session) -> Result<Value> {
     }))
 }
 
-fn art(s: &Session) -> Result<String> {
-    let stream = s.TryGetMediaPropertiesAsync()?.join()?.Thumbnail()?.OpenReadAsync()?.join()?;
-    sys::data_url(&stream)
+/// Файл картинки, как его отдал плеер.
+fn art(s: &Session) -> Result<Vec<u8>> {
+    sys::load(&s.TryGetMediaPropertiesAsync()?.join()?.Thumbnail()?.OpenReadAsync()?.join()?)
 }
 
 fn run(s: &Session, cmd: Cmd) -> Result<bool> {
@@ -78,7 +78,7 @@ pub fn watch(p: EventLoopProxy<Msg>, commands: Receiver<Cmd>) {
     let send = |v: Value| p.send_event(Msg::ToUi(v)).is_ok();
     let mut manager = None;
     let mut sent = Value::Null;
-    let mut shown_art: Option<String> = None;
+    let mut shown_art: Option<Vec<u8>> = None;
     let mut tries = 0;
     let mut missing = 0;
     loop {
@@ -117,7 +117,7 @@ pub fn watch(p: EventLoopProxy<Msg>, commands: Receiver<Cmd>) {
             tries -= 1;
             let found = art(s).ok();
             if found != shown_art && (found.is_some() || tries == 0) {
-                send(json!({"t": "art", "url": found}));
+                let _ = p.send_event(Msg::Art(found.as_deref().and_then(Cover::of)));
                 shown_art = found;
             }
         }

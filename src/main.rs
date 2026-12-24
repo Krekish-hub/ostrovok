@@ -46,6 +46,8 @@ use windows::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
 
 pub enum Msg {
     ToUi(Value),
+    /// Обложка идёт той же дорогой, что и сообщение о треке: иначе она могла бы его обогнать.
+    Art(Option<isle::Cover>),
     Hover(bool),
     /// К островку что-то несут с нажатой кнопкой. `hint`: точно перетаскивание, пора раскрыться.
     Near { catch: bool, hint: bool },
@@ -351,6 +353,7 @@ fn main() {
                 }
                 to_ui(v)
             }
+            Msg::Art(c) => isle::art(c),
             Msg::Hover(on) => to_ui(json!({"t": "hover", "on": on})),
             Msg::Near { catch, hint } => to_ui(json!({"t": "near", "on": hint, "catch": catch})),
             Msg::Game(at) => {

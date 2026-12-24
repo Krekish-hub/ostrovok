@@ -19,10 +19,15 @@ pub struct Cover {
 }
 
 impl Cover {
-    /// `data:image/…;base64,…`, как присылает плеер. Зовётся не из потока окна: разбор занимает несколько миллисекунд.
+    /// То же из строки `data:image/…;base64,…`: так обложку присылают проверки.
+    #[cfg(debug_assertions)]
     pub fn open(url: &str) -> Option<Cover> {
-        let bytes = plain(url.split_once("base64,")?.1);
-        let (px, side, all) = unsafe { decode(&bytes) }.ok()?;
+        Cover::of(&plain(url.split_once("base64,")?.1))
+    }
+
+    /// Из файла картинки, который отдал плеер. Зовётся не из потока окна: разбор занимает несколько миллисекунд.
+    pub fn of(file: &[u8]) -> Option<Cover> {
+        let (px, side, all) = unsafe { decode(file) }.ok()?;
         let tone = all.map_or_else(|| tone(&shrink(&px, side, 24).0), |all| tone(&all));
         Some(Cover { tone, pic: std::sync::Arc::new((px, side, side)), bmp: HashMap::new() })
     }
@@ -97,6 +102,7 @@ fn tone(px: &[u8]) -> C {
     s.iter().fold(0, |all, v| all << 8 | (v * up).round().min(255.0) as u32) << 8 | 255
 }
 
+#[cfg(debug_assertions)]
 fn plain(text: &str) -> Vec<u8> {
     let (mut out, mut hold, mut bits) = (Vec::with_capacity(text.len() * 3 / 4), 0u32, 0);
     for c in text.bytes() {
