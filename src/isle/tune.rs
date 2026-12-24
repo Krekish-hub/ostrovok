@@ -609,6 +609,12 @@ mod tests {
         i.heard(&song("д", true));
         assert_eq!(i.pop, None);
         i.keep.remove("track");
+        for s in [Note, Device, Done] {
+            i.popup(s, 0.0);
+            i.heard(&song(&format!("{s:?}"), true));
+            assert_eq!(i.pop, Some(s), "важное не перебиваем");
+            i.pop = None;
+        }
         i.show(Tab::Music);
         i.heard(&song("е", true));
         assert!(i.pop.is_none() && i.tune.names == (1.0, 1.0), "на странице названия просто въезжают");
