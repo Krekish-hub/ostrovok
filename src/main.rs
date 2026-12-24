@@ -275,9 +275,9 @@ fn main() {
 
     let event_loop = EventLoopBuilder::<Msg>::with_user_event().build();
     let proxy = event_loop.create_proxy();
-    // это окно никогда не видно: по нему узнаём об экранах, и его же просит закрыться установщик (по заголовку).
+    // это окно никогда не видно: по нему узнаём об экранах, и его же просит закрыться установщик (по классу и заголовку).
     // Сам островок рисует своё окно в своём потоке
-    let window = WindowBuilder::new().with_title("Островок").with_decorations(false).with_skip_taskbar(true).with_focused(false).with_visible(false).build(&event_loop).expect("window");
+    let window = WindowBuilder::new().with_title("Островок").with_window_classname("Window Class").with_decorations(false).with_skip_taskbar(true).with_focused(false).with_visible(false).build(&event_loop).expect("window");
 
     let mut size = (140.0, 34.0, 0.0);
     // место, экран и размер нужны раньше самого островка: иначе он появился бы посередине и перепрыгнул

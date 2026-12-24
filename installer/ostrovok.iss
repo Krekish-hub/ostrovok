@@ -66,7 +66,11 @@ begin
     if CompareText(ParamStr(I), '/UPDATE') = 0 then Result := True;
 end;
 
-// Просит открытый островок закрыться и ждёт до 10 секунд.
+function FindWindowEx(Parent, After: HWND; ClassName, Title: String): HWND;
+  external 'FindWindowExW@user32.dll stdcall';
+
+// Просит открытый островок закрыться и ждёт до 10 секунд. Ищем и по классу: заголовок «Островок»
+// бывает и у вкладки браузера, и просьба уходила бы ей.
 function IslandClosed: Boolean;
 var I: Integer; H: HWND;
 begin
@@ -77,7 +81,7 @@ begin
       Result := True;
       Exit;
     end;
-    H := FindWindowByWindowName('Островок');
+    H := FindWindowEx(0, 0, 'Window Class', 'Островок');
     if (H <> 0) and (I mod 10 = 1) then PostMessage(H, WM_CLOSE, 0, 0);
     Sleep(200);
   end;

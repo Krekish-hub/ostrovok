@@ -408,7 +408,7 @@ fn instead() {
             // мог остаться от окна, которое открыли из дока: тогда его никто не ждал
             let _ = ResetEvent(answer);
             let mut pid = 0;
-            GetWindowThreadProcessId(FindWindowW(None, w!("Островок")).ok()?, Some(&mut pid));
+            GetWindowThreadProcessId(FindWindowW(w!("Window Class"), w!("Островок")).ok()?, Some(&mut pid));
             let _ = AllowSetForegroundWindow(pid);
             SetEvent(call).ok()?;
             (WaitForSingleObject(answer, 3000) == WAIT_OBJECT_0).then_some(())
