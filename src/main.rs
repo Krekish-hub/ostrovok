@@ -30,6 +30,7 @@ mod startup;
 mod sys;
 mod taskbar;
 mod tasks;
+mod tint;
 mod tray;
 mod update;
 mod view;
@@ -395,6 +396,7 @@ fn main() {
                     spawn(&proxy, "mouse watch", mouse::watch);
                     spawn(&proxy, "sensors watch", sensors::watch);
                     spawn(&proxy, "game heat", |_| game::heat());
+                    spawn(&proxy, "tint", tint::watch);
                     spawn(&proxy, "sys watch_meter", sys::watch_meter);
                     spawn(&proxy, "start watch_hotkey", start::watch_hotkey);
                     spawn(&proxy, "dock watch_cursor", |_| dock::watch_cursor());
@@ -479,6 +481,7 @@ fn main() {
                     sys::METER.set(meter && !fullscreen);
                 }
                 "sense" => sensors::WANTED.set(v["on"] == true),
+                "tint" => tint::WANTED.set(true),
                 "mute" => sys::set_mute(v["on"].as_bool().unwrap_or(false)),
                 "autostart" => {
                     sys::set_autostart(v["on"].as_bool().unwrap_or(false));

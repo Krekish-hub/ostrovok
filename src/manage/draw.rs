@@ -1,5 +1,6 @@
 //! Как диспетчер выглядит. Каждый кадр рисуется целиком, но только пока что-то движется; графики лежат готовыми картинками.
 use super::*;
+use crate::tint;
 use crate::paint::{ease, mix, r, Align, S, TEXT};
 
 const INK: C = 0xf5f5f7ff;
@@ -375,7 +376,7 @@ impl View {
         let (row, dim) = (Id::Row(l.n), self.dim());
         let warm = self.warmth(row);
         let picked = self.sel[0].as_deref() == Some(&l.id);
-        p.fill(b, 12.0, if picked { mix(0x6ea8ff24, 0x6ea8ff33, warm) } else { mix(NONE, FILL, warm) });
+        p.fill(b, 12.0, if picked { mix(tint::acc() & !255 | 0x24, tint::acc() & !255 | 0x33, warm) } else { mix(NONE, FILL, warm) });
         let sub = l.what == What::Sub;
         let mid = b.y + b.h / 2.0;
         let ink = if sub { dim } else { INK };
@@ -539,7 +540,7 @@ impl View {
             }
             let (row, id) = (Id::Auto(i.n), Id::Switch(i.n));
             let warm = self.warmth(row);
-            p.fill(b, 14.0, if self.sel[1].as_ref() == Some(&i.id) { mix(0x6ea8ff24, 0x6ea8ff33, warm) } else { mix(NONE, FILL, warm) });
+            p.fill(b, 14.0, if self.sel[1].as_ref() == Some(&i.id) { mix(tint::acc() & !255 | 0x24, tint::acc() & !255 | 0x33, warm) } else { mix(NONE, FILL, warm) });
             let s = r(b.right() - 44.0, b.y + 16.0, 34.0, 20.0);
             let was = p.alpha;
             p.alpha = was * (0.5 + 0.5 * k);

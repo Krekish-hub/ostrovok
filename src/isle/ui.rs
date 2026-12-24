@@ -255,6 +255,7 @@ impl Isle {
             (Part::Options, "tray", n) => ["За стрелкой у часов", "Рядом с остальными, с колечком"].get(n)?,
             (Part::Options, "calm", n) => ["Двигаются, только пока ведёте курсор", "Двигаются всегда"].get(n)?,
             (Part::Options, "quit", _) => "Выключить островок",
+            (Part::Options, "bg" | "acc", AUTO) => "Цвет от ваших обоев",
             (Part::Yard, name, n) => yard::about(name, n)?,
             _ => return None,
         })
@@ -367,6 +368,11 @@ impl Isle {
             }
             p.fill(a, 10.0, *c);
             p.border(a, 10.0, 1.0, 0xffffff40);
+            if n == AUTO {
+                // картинка: цвет берём от обоев
+                let light = (c >> 24 & 255) + (c >> 16 & 255) + (c >> 8 & 255) > 330;
+                p.icon("M4.500 17.500 9.500 10l3.700 5 2.300-2.800 4 5.300zM16 7.500h.01", r(a.x + 3.0, a.y + 2.6, 14.0, 14.0), if light { 0x000000b8 } else { 0xffffffd0 }, 2.2);
+            }
             p.pop();
         }
     }

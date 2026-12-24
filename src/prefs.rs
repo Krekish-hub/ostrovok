@@ -67,6 +67,11 @@ fn ring() {
     }
 }
 
+/// Настройки островка глазами другого процесса: только прочитать.
+pub fn peek() -> Value {
+    std::fs::read(file()).ok().and_then(|t| serde_json::from_slice(&t).ok()).unwrap_or(Value::Null)
+}
+
 /// Все настройки разом: с ними открывается островок.
 pub fn all() -> Map<String, Value> {
     ALL.lock().unwrap().clone()

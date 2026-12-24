@@ -7,8 +7,6 @@ const INK: C = 0xf5f5f7ff;
 const DIM: C = 0x98989fff;
 const FILL: C = 0xffffff1c;
 const WARN: C = 0xff5d55ff;
-const CARD: C = 0x0f0f12fa;
-const ON: C = 0x3b82f6ff;
 /// Шаг значков у часов и самый высокий список в быстрых настройках.
 const CELL: f32 = 3.4;
 const LIST: f32 = 11.5;
@@ -329,7 +327,7 @@ impl View {
         p.push((a.x + w / 2.0, a.bottom()), (s, s), (0.0, 12.0 * (1.0 - k)));
         p.alpha = (k * 1.5).min(1.0);
         p.cast(r(a.x + 0.8 * e, a.y + 1.8 * e, a.w - 1.6 * e, a.h - 1.6 * e), round - 0.8 * e, 1.4 * e, 0.8);
-        p.fill(a, round, CARD);
+        p.fill(a, round, self.card);
         p.border(a, round, 1.0, 0xffffff1c);
         if on {
             self.hits.push(Hit { a, id: Id::Leaf(what) });
@@ -397,7 +395,7 @@ impl View {
                 let more = if n == 0 && self.q.radio[0] == Some(true) { 2.3 * e } else { 0.0 };
                 let s = 1.0 - 0.03 * self.push(id);
                 p.push(b.mid(), (s, s), (0.0, 0.0));
-                p.fill(b, 1.15 * e, mix(FILL, ON, self.q.tile_k[n].x));
+                p.fill(b, 1.15 * e, mix(FILL, self.fill, self.q.tile_k[n].x));
                 p.icon(icon, r(b.x + 0.85 * e, b.y + 1.1 * e, 1.5 * e, 1.5 * e), INK, 1.8);
                 let t = r(b.x + 3.05 * e, b.y + 0.65 * e, each - 3.35 * e - more, 1.3 * e);
                 p.text(name, self.font(1.0).bold(), t, INK);
@@ -570,7 +568,7 @@ impl View {
             let b = r(x + (n % 7) as f32 * one, y + (n / 7) as f32 * 2.3 * e, one, 2.3 * e);
             if c.today {
                 let (cx, cy) = b.mid();
-                p.fill(r(cx - 1.075 * e, cy - 1.075 * e, 2.15 * e, 2.15 * e), 1.075 * e, ON);
+                p.fill(r(cx - 1.075 * e, cy - 1.075 * e, 2.15 * e, 2.15 * e), 1.075 * e, self.fill);
             }
             let ink = if c.today { 0xffffffff } else if c.off { 0xffffff45 } else if c.free { 0xff9d97ff } else { INK };
             p.text(&c.day.to_string(), self.font(1.0).mid().num(), b, ink);

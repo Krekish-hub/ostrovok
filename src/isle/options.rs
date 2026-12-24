@@ -49,6 +49,19 @@ const WALLS: [(&str, &str, Art); 6] = [
 ];
 const TONES: [C; 5] = [0x3f64c8ff, 0x8455c9ff, 0x2f9478ff, 0xc2584fff, 0x7a8194ff];
 
+/// Главный цвет живых обоев. None: стоят обычные обои Windows.
+pub(super) fn wall_color(wall: &Value) -> Option<C> {
+    let c = match wall["id"].as_str()? {
+        "peaks" => 0x35539fff,
+        "forest" => 0x2f4f9eff,
+        "city" => 0x33509fff,
+        "stars" => 0x7f9cf0ff,
+        "waves" => 0x5849dfff,
+        _ => return None,
+    };
+    Some(tinted(c, Isle::chosen(wall, "tone", TONES.len(), 0)))
+}
+
 /// Тот же цвет в другом оттенке обоев, как hue-rotate и saturate в CSS.
 fn tinted(c: C, tone: usize) -> C {
     // доли яркости красного, зелёного и синего
@@ -222,9 +235,10 @@ impl Isle {
             return;
         }
         look[k] = json!(n);
-        self.look = Look::read(&look);
         self.store("look", look);
+        self.dress_up(true);
         self.share();
+        self.repaint();
         if k == "size" {
             self.ask(json!({"t": "zoom", "k": ZOOMS.get(n).unwrap_or(&1.0)}));
         }
@@ -241,6 +255,7 @@ impl Isle {
         wall[k] = v;
         self.store("wall", wall.clone());
         self.ask(json!({"t": "wall", "id": wall["id"], "tone": wall["tone"], "calm": wall["calm"]}));
+        self.repaint();
     }
 
     /// Поменять настройку дока: `f` получает прежнее значение.
@@ -366,8 +381,13 @@ impl Isle {
     pub(super) fn look_page(&mut self, p: &mut Paint, a: R) {
         let look = self.whole("look");
         let row = |n: f32| r(a.x, a.y + 30.0 * n, a.w, 30.0);
-        self.colors(p, row(0.0), "bg", "Цвет островка", &BG, Isle::chosen(&look, "bg", 6, 0));
-        self.colors(p, row(1.0), "acc", "Цвет кнопок", &ACC, Isle::chosen(&look, "acc", 6, 0));
+        // последняя точка: цвет от обоев
+        let own = self.paints();
+        let (mut bg, mut acc) = (BG.to_vec(), ACC.to_vec());
+        bg.push(own.deep);
+        acc.push(own.acc);
+        self.colors(p, row(0.0), "bg", "Цвет островка", &bg, Isle::chosen(&look, "bg", AUTO + 1, 0));
+        self.colors(p, row(1.0), "acc", "Цвет кнопок", &acc, Isle::chosen(&look, "acc", AUTO + 1, 0));
         self.choice(p, row(2.0), "size", "Размер", &["Обычный", "Больше", "Большой"], Isle::chosen(&look, "size", 3, 0));
         self.choice(p, row(3.0), "round", "Углы", &["Круглые", "Мягкие"], Isle::chosen(&look, "round", 2, 0));
         self.choice(p, row(4.0), "light", "Свет под мышкой", &["Нет", "Слабый", "Яркий"], Isle::chosen(&look, "light", 3, 1));
@@ -551,7 +571,25 @@ mod tests {
         assert_eq!((said[0]["k"].as_str(), said[0]["v"]["size"].as_u64(), said[1]["t"].as_str(), said[2]["k"].as_f64()), (Some("look"), Some(2), Some("keep"), Some(1.25)));
         assert!(tap(&mut i, &log, "size", 2).is_empty(), "то же самое не повторяем");
         tap(&mut i, &log, "acc", 1);
+        i.now += 5.0;
+        i.step(0.01);
         assert_eq!(i.look.main, ACC[1]);
+        // цвет от обоев: просим его у программы, а живые обои важнее картинки Windows
+        let said = tap(&mut i, &log, "acc", AUTO);
+        assert!(said.iter().any(|m| m["t"] == "tint"), "{said:?}");
+        let sky = Tint::of(0x2f7fe0ff);
+        let mut told = sky.json();
+        told["t"] = json!("tint");
+        i.heard(&told);
+        i.now += 5.0;
+        i.step(0.01);
+        assert_eq!((i.look.main, i.look.shelf, i.look.bg), (sky.acc, sky.acc, BG[0]));
+        i.keep.insert("wall".into(), json!({"id": "waves", "tone": 2}));
+        i.repaint();
+        i.now += 5.0;
+        i.step(0.01);
+        assert!(i.look.main != sky.acc && i.look.main == i.paints().acc);
+        i.keep.remove("wall");
         tap(&mut i, &log, "move", 2);
         assert!(i.w.v > 0.0 && i.force == (300.0, 17.0));
     }

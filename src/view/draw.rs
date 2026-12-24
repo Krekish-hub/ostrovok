@@ -1,13 +1,17 @@
 //! Как проводник выглядит. Каждый кадр рисуется целиком: видеокарте это доли миллисекунды, зато двигаться может что угодно.
 use super::*;
 use crate::paint::{ease, mix, Align, C, S, TEXT};
+use crate::tint;
 
 const INK: C = 0xf5f5f7ff;
 const FILL: C = 0xffffff14;
 const FAINT: C = 0xffffff0a;
-const BLUE: C = 0x6ea8ffff;
-const PICK: C = 0x6ea8ff33;
 const DARK: C = 0x0b1524ff;
+
+/// Выделенное: цвет кнопок еле заметным слоем.
+fn pick() -> C {
+    tint::acc() & !255 | 0x33
+}
 
 const LEFT: &str = "M14.5 6l-6 6 6 6";
 const RIGHT: &str = "M9.5 6l6 6-6 6";
@@ -44,7 +48,7 @@ fn paint_of(k: &str) -> C {
         "videos" => 0xb79cffff,
         "music" => 0xff6b81ff,
         "bin" => 0x98989fff,
-        _ => BLUE,
+        _ => tint::acc(),
     }
 }
 
@@ -308,7 +312,7 @@ impl View {
             let b = r(x, a.y + 4.0, wide, 26.0);
             let id = Id::Crumb(i as u8);
             let over = self.over.as_ref().is_some_and(|o| o.el == Some(id));
-            p.fill(b, 13.0, if over { PICK } else { mix(0xffffff00, FILL, self.warmth(id)) });
+            p.fill(b, 13.0, if over { pick() } else { mix(0xffffff00, FILL, self.warmth(id)) });
             p.text(if more { "…" } else { name }, if last { TEXT.bold() } else { TEXT }, r(b.x + 10.0, b.y, b.w - 19.0, b.h), INK);
             // нажатие на открытую папку правит путь
             if !(last && i > 0) {
@@ -343,9 +347,9 @@ impl View {
             let (on, over) = (i == self.on, self.over.as_ref().is_some_and(|o| o.el == Some(Id::Tab(id))));
             let warm = self.warmth(Id::Tab(id)).max(self.warmth(Id::TabX(id)));
             p.alpha = come;
-            p.fill(a, 12.0, if over { PICK } else if on { FILL } else { mix(0xffffff00, FAINT, warm) });
+            p.fill(a, 12.0, if over { pick() } else if on { FILL } else { mix(0xffffff00, FAINT, warm) });
             if over {
-                p.border(a, 12.0, 1.5, BLUE);
+                p.border(a, 12.0, 1.5, tint::acc());
             }
             let kind = self.kind(&path);
             p.icon(shape(kind), r(a.x + 12.0, a.y + 8.0, 16.0, 16.0), paint_of(kind), 1.8);
@@ -421,9 +425,9 @@ impl View {
             let over = self.over.as_ref().is_some_and(|o| o.el == Some(id));
             let k = self.pressed(id, 0.97);
             p.push(a.mid(), (k, k), (0.0, 0.0));
-            p.fill(a, 11.0, if over { PICK } else if on { FILL } else { mix(0xffffff00, FAINT, self.warmth(id)) });
+            p.fill(a, 11.0, if over { pick() } else if on { FILL } else { mix(0xffffff00, FAINT, self.warmth(id)) });
             if over {
-                p.border(a, 11.0, 1.5, BLUE);
+                p.border(a, 11.0, 1.5, tint::acc());
             }
             p.icon(shape(kind), r(a.x + 10.0, a.y + 7.0, 18.0, 18.0), paint_of(kind), 1.8);
             p.text(&name, TEXT, r(a.x + 38.0, a.y, a.w - 46.0, a.h), INK);
@@ -634,13 +638,13 @@ impl View {
         let id = Id::Row(n.unwrap_or(usize::MAX) as u32);
         let over = n.is_some() && self.over.as_ref().is_some_and(|o| o.el == Some(id));
         if over {
-            p.fill(at, 11.0, PICK);
-            p.border(at, 11.0, 1.5, BLUE);
+            p.fill(at, 11.0, pick());
+            p.border(at, 11.0, 1.5, tint::acc());
         } else {
             if n.is_some() {
                 p.fill(at, 11.0, mix(0xffffff00, FAINT, self.warmth(id)));
             }
-            p.fill(at, 11.0, mix(0x6ea8ff00, PICK, s.lit.x));
+            p.fill(at, 11.0, mix(tint::acc() & !255, pick(), s.lit.x));
         }
         if n.is_some() && self.at.as_ref() == Some(&i.p) && self.sel.len() != 1 {
             p.border(at, 11.0, 1.0, 0x6ea8ff80);
@@ -658,7 +662,7 @@ impl View {
             if edit {
                 let b = if page.grid { r(at.x + 2.0, at.y + g.side + 11.0, at.w - 4.0, 24.0) } else { r(at.x + 38.0, at.y + 5.0, (at.w - 46.0 - 252.0 + 8.0).max(80.0), at.h - 10.0) };
                 p.fill(b, 8.0, 0x000000ff);
-                p.border(b.grow(2.0), 10.0, 2.0, BLUE);
+                p.border(b.grow(2.0), 10.0, 2.0, tint::acc());
                 self.put(b, Id::Name);
                 let on = self.focus == Focus::Name;
                 let wait = self.name.draw(p, r(b.x + 8.0, b.y, b.w - 16.0, b.h), S { align: Align::Left, lines: 1, ..style }, on, INK);
@@ -838,11 +842,11 @@ impl View {
             let d = &self.drives[i];
             let used = 1.0 - d.free as f32 / d.all as f32;
             let (name, path, more) = (d.title(), d.path.clone(), format!("свободно {} из {}", size(d.free), size(d.all)));
-            p.icon(shape(self.kind(&path)), r(b.x + 14.0, b.y + 23.5, 24.0, 24.0), BLUE, 1.8);
+            p.icon(shape(self.kind(&path)), r(b.x + 14.0, b.y + 23.5, 24.0, 24.0), tint::acc(), 1.8);
             p.text(&name, TEXT, r(b.x + 50.0, b.y + 11.0, b.w - 64.0, 18.0), INK);
             let bar = r(b.x + 50.0, b.y + 37.0, b.w - 64.0, 4.0);
             p.fill(bar, 2.0, 0xffffff1c);
-            p.fill(r(bar.x, bar.y, (bar.w * used * grow).max(4.0), 4.0), 2.0, if used > 0.9 { 0xff5d55ff } else { BLUE });
+            p.fill(r(bar.x, bar.y, (bar.w * used * grow).max(4.0), 4.0), 2.0, if used > 0.9 { 0xff5d55ff } else { tint::acc() });
             p.text(&more, SMALL.num(), r(b.x + 50.0, b.y + 44.0, b.w - 64.0, 16.0), self.dim());
             p.pop();
             if live {
@@ -886,9 +890,9 @@ impl View {
         let (warm, k) = if live { (self.warmth(id), self.pressed(id, 0.97)) } else { (0.0, 1.0) };
         let over = self.over.as_ref().is_some_and(|o| o.el == Some(id));
         p.push(b.mid(), (k, k), (0.0, -2.0 * warm));
-        p.fill(b, 16.0, if over { PICK } else { mix(FAINT, FILL, warm) });
+        p.fill(b, 16.0, if over { pick() } else { mix(FAINT, FILL, warm) });
         if over {
-            p.border(b, 16.0, 1.5, BLUE);
+            p.border(b, 16.0, 1.5, tint::acc());
         }
     }
 
@@ -910,7 +914,7 @@ impl View {
             let b = r(a.right() - w, a.y + 2.0, w, 26.0);
             let k = self.pressed(Id::Unzip, 0.95);
             p.push(b.mid(), (k, k), (0.0, 0.0));
-            p.fill(b, 13.0, mix(BLUE, 0x8dbbffff, self.warmth(Id::Unzip)));
+            p.fill(b, 13.0, mix(tint::acc(), mix(tint::acc(), 0xffffffff, 0.22), self.warmth(Id::Unzip)));
             p.text("Извлечь всё", SMALL.bold().mid(), b, DARK);
             p.pop();
             self.put(b, Id::Unzip);
@@ -923,7 +927,7 @@ impl View {
             self.live |= self.switch.go(on as u8 as f32, dt, 18.0);
             let k = self.switch.x;
             let s = r(a.right() - 30.0, a.y + 6.0, 30.0, 18.0);
-            p.fill(s, 9.0, mix(0xffffff26, BLUE, k));
+            p.fill(s, 9.0, mix(0xffffff26, tint::acc(), k));
             p.fill(r(s.x + 2.0 + 12.0 * k, s.y + 2.0, 14.0, 14.0), 7.0, 0xffffffff);
             let w = p.wide(text, SMALL);
             p.text(text, SMALL, r(s.x - 10.0 - w, a.y, w + 2.0, a.h), mix(dim, INK, self.warmth(Id::Ours)));
@@ -936,7 +940,7 @@ impl View {
     fn drop_mark(&mut self, p: &mut Paint, dt: f32) {
         let on = self.over.as_ref().is_some_and(|o| o.to.is_some());
         if self.over.as_ref().is_some_and(|o| o.el.is_none() && o.to.is_some()) {
-            p.border(self.area().grow(-2.0), 16.0, 1.5, BLUE);
+            p.border(self.area().grow(-2.0), 16.0, 1.5, tint::acc());
         }
         self.live |= self.drop_k.go(on as u8 as f32, dt, 24.0);
         let k = self.drop_k.x;
@@ -945,7 +949,7 @@ impl View {
             let w = p.wide(&text, TEXT.bold()) + 33.0;
             let b = r(SIDE + (self.w - SIDE - w) / 2.0, self.tall - 82.0 + 16.0 * (1.0 - k), w, 36.0);
             p.alpha = k;
-            p.fill(b, 18.0, BLUE);
+            p.fill(b, 18.0, tint::acc());
             p.text(&text, TEXT.bold().mid(), b, DARK);
             p.alpha = 1.0;
         }
@@ -1101,7 +1105,7 @@ impl View {
         let go = r(x.x - 12.0 - go_w, b.y + 13.0, go_w, 30.0);
         p.text(&i.n, TEXT.size(150).bold(), r(b.x + 20.0, b.y + 10.0, go.x - b.x - 36.0, 20.0), INK);
         p.text(&[if i.dir { "Папка".into() } else { size(i.s) }, clock.say(i.t)].join(", "), SMALL, r(b.x + 20.0, b.y + 30.0, go.x - b.x - 36.0, 16.0), self.dim());
-        p.fill(go, 15.0, mix(BLUE, 0x8dbbffff, self.warmth(Id::LookOpen)));
+        p.fill(go, 15.0, mix(tint::acc(), mix(tint::acc(), 0xffffffff, 0.22), self.warmth(Id::LookOpen)));
         p.text("Открыть", TEXT.bold().mid(), go, DARK);
         p.fill(x, 16.0, mix(0xffffff00, FILL, self.warmth(Id::LookShut)));
         p.icon(CROSS, x.grow(-7.0), INK, 1.8);

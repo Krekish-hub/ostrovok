@@ -362,6 +362,7 @@ pub fn serve() -> bool {
 
 fn run() -> Result<()> {
     let boot = std::env::args().any(|a| a == "--boot");
+    crate::tint::adopt();
     unsafe {
         // два запуска подряд: второй ждёт, пока появится окно первого, и просит его выйти вперёд
         let one = CreateMutexW(None, true, w!("Local\\OstrovokManager"))?;
