@@ -79,10 +79,7 @@ unsafe extern "system" fn heard(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESUL
     match m {
         WM_ERASEBKGND => LRESULT(1),
         WM_NCHITTEST => LRESULT(HTTRANSPARENT as isize),
-        WM_PAINT => {
-            let _ = ValidateRect(Some(h), None);
-            LRESULT(0)
-        }
+        // WM_PAINT тоже отдаём Windows: со своим ответом сообщения у дока шли без конца
         _ => DefWindowProcW(h, m, w, l),
     }
 }

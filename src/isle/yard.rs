@@ -3,7 +3,7 @@ use super::ui::{fade, say, Key, Kind, Part, PLAIN};
 use super::*;
 use crate::paint::{r, Align, R, S, TEXT};
 
-const KINDS: [&str; 8] = ["cloud", "cat", "fox", "penguin", "slime", "ghost", "robot", "owl"];
+const KINDS: [&str; 10] = ["cloud", "cat", "fox", "goat", "billy", "penguin", "slime", "ghost", "robot", "owl"];
 const WEARS: [&str; 6] = ["none", "hat", "bow", "crown", "cap", "glasses"];
 
 /// Подпись плитки на странице питомца.
@@ -410,11 +410,12 @@ impl Isle {
             bx += b.w + 6.8; // цветные значки у браузера чуть уже
         }
         self.yard.spent = 0.0;
-        let wide = (a.w - 35.0) / 8.0;
+        let (all, gap) = (KINDS.len() as f32, 4.0);
+        let wide = (a.w - gap * (all - 1.0)) / all;
         for (n, id) in KINDS.into_iter().enumerate() {
-            let b = r(a.x + (wide + 5.0) * n as f32, a.y + 107.0, wide, 42.0);
-            self.tile(p, Key(Part::Yard, "kind", n), b, 13.0, id == self.pet.id, 30.0, |p| {
-                p.push((0.0, 0.0), (30.0 / 32.0, 30.0 / 32.0), (0.0, 0.0));
+            let b = r(a.x + (wide + gap) * n as f32, a.y + 107.0, wide, 42.0);
+            self.tile(p, Key(Part::Yard, "kind", n), b, 12.0, id == self.pet.id, 28.0, |p| {
+                p.push((0.0, 0.0), (28.0 / 32.0, 28.0 / 32.0), (0.0, 0.0));
                 pet::portrait(p, id, "none");
                 p.pop();
             });
