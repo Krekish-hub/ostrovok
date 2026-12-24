@@ -516,7 +516,9 @@ impl Pal {
             // Win+D выносит стол над обычными окнами, и питомец оказался бы за ним
             let mut desk = None;
             let mut up = GetWindow(self.h, GW_HWNDPREV);
-            while let Ok(h) = up {
+            // порядок окон может смениться посреди обхода: дальше тысячи не ходим
+            for _ in 0..1000 {
+                let Ok(h) = up else { break };
                 if IsWindowVisible(h).as_bool() && on_desk(h) && FindWindowExW(Some(h), None, w!("SHELLDLL_DefView"), None).is_ok() {
                     desk = Some(h);
                 }

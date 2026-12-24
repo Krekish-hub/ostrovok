@@ -83,10 +83,13 @@ impl Isle {
 
     /// Строка в «Виде островка» и слова о выбранном под ней.
     pub(super) fn rest_row(&mut self, p: &mut Paint, a: R) {
-        let at = ALL.iter().position(|m| m.0 == self.resting()).unwrap_or(0);
+        // выбран питомец, а он гуляет по столу: выбор остаётся за ним
+        let away = self.out && self.pet_on && self.pref("rest") == "pet";
+        let at = if away { 2 } else { ALL.iter().position(|m| m.0 == self.resting()).unwrap_or(0) };
         self.label(p, R { h: 30.0, ..a }, "В покое");
         self.seg(p, Key(Part::Options, "rest", 0), (a.right(), a.y + 15.0), &ALL.map(|m| m.2), at);
-        say(p, ALL[at].3, TEXT.size(120).right(), r(a.x, a.y + 31.0, a.w - 2.0, 16.0), DIM);
+        let about = if away { "Питомец гуляет по столу, пока за него капелька" } else { ALL[at].3 };
+        say(p, about, TEXT.size(120).right(), r(a.x, a.y + 31.0, a.w - 2.0, 16.0), DIM);
     }
 
     pub(super) fn rest_pick(&mut self, n: usize) {
