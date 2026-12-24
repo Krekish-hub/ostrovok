@@ -458,7 +458,7 @@ fn pass() {
         if let Some(m) = mark {
             let _ = SetEvent(m);
         }
-        ShellExecuteW(None, w!("open"), w!("taskmgr.exe"), None, None, SW_SHOWNORMAL);
+        ShellExecuteW(None, w!("open"), &HSTRING::from(crate::sys::windows() + "\\System32\\taskmgr.exe"), None, None, SW_SHOWNORMAL);
         std::thread::sleep(std::time::Duration::from_secs(5));
         if let Some(m) = mark {
             let _ = ResetEvent(m);

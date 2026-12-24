@@ -332,14 +332,14 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESU
         match msg {
             WM_COPYDATA if l.0 != 0 => {
                 let c = *(l.0 as *const COPYDATASTRUCT);
-                if c.dwData == 1 && c.cbData as usize >= size_of::<Notify>() {
+                if c.dwData == 1 && crate::sys::mail(&c).len() >= size_of::<Notify>() {
                     let n = (c.lpData as *const Notify).read_unaligned();
                     let theirs = forward(msg, w, l);
                     let ours = with(|s| s.take(&n)).unwrap_or(false);
                     // изменение неизвестного значка: «нет», и программа добавит его заново, уже целиком
                     return if n.what == 1 { LRESULT(ours as isize) } else { LRESULT((ours || theirs.0 != 0) as isize) };
                 }
-                if c.dwData == 3 && c.cbData as usize >= size_of::<Where>() {
+                if c.dwData == 3 && crate::sys::mail(&c).len() >= size_of::<Where>() {
                     let q = (c.lpData as *const Where).read_unaligned();
                     let at = with(|s| s.find(q.hwnd as isize, q.uid, q.guid).map(|_| s.at)).flatten();
                     if let Some(at) = at.filter(|a| a.x != 0 || a.y != 0) {

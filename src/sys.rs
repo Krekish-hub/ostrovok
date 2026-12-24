@@ -17,6 +17,7 @@ use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORI
 use windows::Win32::Media::Audio::Endpoints::*;
 use windows::Win32::Media::Audio::*;
 use windows::Win32::System::Com::*;
+use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows::Win32::System::Power::*;
 use windows::Win32::System::Registry::*;
 use windows::Win32::System::SystemInformation::*;
@@ -76,6 +77,28 @@ pub fn alert(text: &str) {
 
 pub fn open(uri: &str) {
     unsafe { ShellExecuteW(None, w!("open"), &HSTRING::from(uri), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL) };
+}
+
+/// Папка Windows по ответу самой Windows: переменную `SystemRoot` может подменить тот, кто нас запустил.
+pub fn windows() -> String {
+    let mut b = [0u16; 260];
+    let n = unsafe { GetSystemWindowsDirectoryW(Some(&mut b)) } as usize;
+    if n == 0 || n > b.len() { "C:\\Windows".into() } else { String::from_utf16_lossy(&b[..n]).trim_end_matches('\\').into() }
+}
+
+/// Проводник Windows полным путём. По одному имени Windows сначала ищет в текущей папке, а там может лежать чужой explorer.exe.
+pub fn explorer() -> HSTRING {
+    HSTRING::from(windows() + "\\explorer.exe")
+}
+
+/// Что прислали нашему окну через WM_COPYDATA. Прислать может любая программа, и длина без самих данных бывает тоже.
+pub fn mail<'a>(d: &'a COPYDATASTRUCT) -> &'a [u8] {
+    if d.lpData.is_null() || d.cbData == 0 { &[] } else { unsafe { std::slice::from_raw_parts(d.lpData as *const u8, d.cbData as usize) } }
+}
+
+/// То же, если прислали текст.
+pub fn letter(d: &COPYDATASTRUCT) -> String {
+    String::from_utf16_lossy(&mail(d).chunks_exact(2).map(|b| u16::from_ne_bytes([b[0], b[1]])).collect::<Vec<_>>())
 }
 
 // ---------- курсор ----------
@@ -576,4 +599,29 @@ pub fn selftest() {
     let report = format!("{report}shelf (2 expected): {:?}\n", crate::shelf::probe(&[exe, folder]));
     let _ = std::fs::create_dir_all(data_dir());
     let _ = std::fs::write(data_dir().join("selftest.txt"), report);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn letters() {
+        let t: Vec<u16> = "Привет".encode_utf16().collect();
+        let mut d = COPYDATASTRUCT { dwData: 1, cbData: 12, lpData: t.as_ptr() as _ };
+        assert_eq!(letter(&d), "Привет");
+        d.cbData = 5; // последний байт без пары
+        assert_eq!(letter(&d), "Пр");
+        d.cbData = 0;
+        assert_eq!(letter(&d), "");
+        // длина есть, а данных нет
+        d = COPYDATASTRUCT { dwData: 1, cbData: 400, lpData: std::ptr::null_mut() };
+        assert!(mail(&d).is_empty() && letter(&d).is_empty());
+    }
+
+    #[test]
+    fn places() {
+        assert!(windows().contains(":\\") && !windows().ends_with('\\'));
+        assert!(std::path::Path::new(&explorer().to_string()).is_file());
+    }
 }

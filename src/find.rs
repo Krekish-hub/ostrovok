@@ -52,7 +52,7 @@ pub fn heard(v: &Value) {
             std::thread::spawn(move || {
                 let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
                 front();
-                let system = format!("{}\\System32", std::env::var("SystemRoot").unwrap_or("C:\\Windows".into()));
+                let system = sys::windows() + "\\System32";
                 match page.as_str() {
                     p if p.contains(':') => sys::open(p),
                     // просто «открыть» такой файл Windows не умеет

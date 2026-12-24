@@ -377,8 +377,7 @@ fn power(what: &str) {
     // без ключа /f: если где-то не сохранён файл, Windows сначала спросит
     let shutdown = |key: &str| {
         use std::os::windows::process::CommandExt;
-        let root = std::env::var("SystemRoot").unwrap_or("C:\\Windows".into());
-        let _ = std::process::Command::new(format!("{root}\\System32\\shutdown.exe")).args([key, "/t", "0"]).creation_flags(0x0800_0000).spawn();
+        let _ = std::process::Command::new(sys::windows() + "\\System32\\shutdown.exe").args([key, "/t", "0"]).creation_flags(0x0800_0000).spawn();
     };
     match what {
         "lock" => unsafe {

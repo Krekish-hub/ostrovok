@@ -1,6 +1,6 @@
 //! Диспетчер задач: что запущено, сколько берёт, и завершение по просьбе человека.
 //! Поток живёт, только пока открыто окно диспетчера, и отдыхает, пока оно свёрнуто.
-use crate::{sensors, start, startup};
+use crate::{sensors, start, startup, sys};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
@@ -52,7 +52,7 @@ fn aside(tell: &Tell, f: impl FnOnce(&Tell) + Send + 'static) {
 /// Показывает файл в его папке.
 fn reveal(path: &str) {
     let args = HSTRING::from(format!("/select,\"{path}\""));
-    unsafe { ShellExecuteW(None, w!("open"), w!("explorer.exe"), &args, None, SW_SHOWNORMAL) };
+    unsafe { ShellExecuteW(None, w!("open"), &sys::explorer(), &args, None, SW_SHOWNORMAL) };
 }
 
 /// Начало SYSTEM_PROCESS_INFORMATION: в открытых заголовках часть полей названа Reserved.
@@ -161,8 +161,8 @@ pub fn processes() -> Vec<Proc> {
     let mut out = Vec::new();
     let mut at = buf.as_ptr() as *const u8;
     loop {
-        // записи выровнены по 8 байтам, а имя лежит в том же буфере
-        let r = unsafe { &*(at as *const Raw) };
+        // имя лежит в том же буфере
+        let r = unsafe { (at as *const Raw).read_unaligned() };
         if r.pid != 0 {
             let name = if r.name.Buffer.is_null() { String::new() } else { String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(r.name.Buffer.0, r.name.Length as usize / 2) }) };
             let name = if r.pid == 4 { "System".into() } else { name };

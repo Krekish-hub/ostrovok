@@ -1,7 +1,7 @@
 //! Наш проводник вместо Проводника Windows. Записи только для этого пользователя (HKCU\Software\Classes),
 //! права администратора не нужны. Папки, которых мы не умеем (Корзина, телефон, Панель управления), остаются за Windows.
 //! Здесь же меню Windows с пунктами чужих программ: оно живёт в отдельном процессе, чтобы их сбой не закрыл островок.
-use crate::{pose, shelf, tasks, view};
+use crate::{pose, shelf, sys, tasks, view};
 use serde_json::{json, Value};
 use std::io::{Read, Write};
 use std::os::windows::process::CommandExt;
@@ -14,7 +14,7 @@ use windows::core::{s, w, Interface, Result, HSTRING, PCWSTR, PSTR};
 use windows::Win32::Foundation::*;
 use windows::Win32::System::Com::*;
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
-use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
+use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32};
 use windows::Win32::System::Ole::OleInitialize;
 use windows::Win32::System::Registry::*;
 use windows::Win32::System::Threading::GetCurrentThreadId;
@@ -520,7 +520,7 @@ fn tell(kind: usize) {
 /// Настоящий Проводник. Своей программой он открывает папку сам, на наши записи не глядя.
 pub fn original(path: &str) {
     spare();
-    let mut c = Command::new("explorer.exe");
+    let mut c = Command::new(sys::windows() + "\\explorer.exe");
     if !path.is_empty() {
         c.raw_arg(format!("\"{path}\""));
     }
@@ -528,7 +528,7 @@ pub fn original(path: &str) {
 }
 
 unsafe extern "system" fn heard(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
-    if m != WM_COPYDATA {
+    if m != WM_COPYDATA || l.0 == 0 {
         return DefWindowProcW(h, m, w, l);
     }
     let d = &*(l.0 as *const COPYDATASTRUCT);
@@ -536,10 +536,9 @@ unsafe extern "system" fn heard(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESUL
         3 => *REAL.lock().unwrap() = Some(Instant::now()),
         4 => ON.store(replaced() && !view::window::quiet(), Ordering::Relaxed),
         5 => {
-            let t = String::from_utf16_lossy(std::slice::from_raw_parts(d.lpData as *const u16, d.cbData as usize / 2));
-            crate::bar::tell(serde_json::json!({"t": "stack", "path": t}));
+            crate::bar::tell(serde_json::json!({"t": "stack", "path": sys::letter(d)}));
         }
-        6 => crate::events::told(&String::from_utf16_lossy(std::slice::from_raw_parts(d.lpData as *const u16, d.cbData as usize / 2))),
+        6 => crate::events::told(&sys::letter(d)),
         _ => return LRESULT(0),
     }
     LRESULT(1)
@@ -716,10 +715,11 @@ fn visible() -> bool {
 
 /// Тёмное меню под цвет нашего окна. Открытого способа у Windows нет; не вышло, останется светлым.
 unsafe fn dark() {
-    let Ok(lib) = LoadLibraryW(w!("uxtheme.dll")) else { return };
+    let own = |name| LoadLibraryExW(name, None, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    let Ok(lib) = own(w!("uxtheme.dll")) else { return };
     let by = |n: usize| GetProcAddress(lib, windows::core::PCSTR(n as *const u8));
     // SetPreferredAppMode(ForceDark), FlushMenuThemes; есть с Windows 10 1903
-    if GetProcAddress(LoadLibraryW(w!("ntdll.dll")).unwrap_or_default(), s!("RtlGetVersion")).is_some() && build() >= 18362 {
+    if GetProcAddress(own(w!("ntdll.dll")).unwrap_or_default(), s!("RtlGetVersion")).is_some() && build() >= 18362 {
         if let (Some(mode), Some(flush)) = (by(135), by(136)) {
             let mode: extern "system" fn(i32) -> i32 = std::mem::transmute(mode);
             let flush: extern "system" fn() = std::mem::transmute(flush);
@@ -742,7 +742,7 @@ fn build() -> u32 {
 pub fn terminal(dir: &str) {
     const NEW_CONSOLE: u32 = 0x10;
     if Command::new("wt.exe").args(["-d", dir]).spawn().is_err() {
-        let _ = Command::new("powershell.exe").arg("-NoLogo").current_dir(dir).creation_flags(NEW_CONSOLE).spawn();
+        let _ = Command::new(sys::windows() + "\\System32\\WindowsPowerShell\\v1.0\\powershell.exe").arg("-NoLogo").current_dir(dir).creation_flags(NEW_CONSOLE).spawn();
     }
 }
 

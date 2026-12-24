@@ -168,9 +168,9 @@ unsafe extern "system" fn heard(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESUL
             return LRESULT(1);
         }
         WM_ACTIVATE if w.0 & 0xFFFF == 0 => put(Ev::Away),
-        WM_COPYDATA => {
+        WM_COPYDATA if l.0 != 0 => {
             let d = &*(l.0 as *const COPYDATASTRUCT);
-            let text = if d.cbData == 0 { String::new() } else { String::from_utf16_lossy(std::slice::from_raw_parts(d.lpData as *const u16, d.cbData as usize / 2)) };
+            let text = crate::sys::letter(d);
             match d.dwData {
                 1 => {
                     put(Ev::Go(text));

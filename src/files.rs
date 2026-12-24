@@ -145,7 +145,30 @@ fn unpack(owner: isize, path: &str) -> Result<String> {
     std::fs::create_dir_all(&dir).map_err(|_| windows::core::Error::from(E_ACCESSDENIED))?;
     let to = item(&dir.to_string_lossy())?;
     operate(owner, FOF_NOCONFIRMMKDIR | FOF_SILENT, |op| unsafe { op.CopyItem(&item(path)?, &to, None, None) })?;
+    archive(path).iter().for_each(|a| mark(a, &dir));
     Ok(dir.join(file_name(path)).to_string_lossy().into())
+}
+
+/// Архив скачали из интернета: Windows помнит это в его потоке `Zone.Identifier` и предупреждает, когда такой файл запускают.
+/// Всё, что из архива вынули, получает ту же отметку. Время файла от этого не меняется.
+fn mark(from: &str, to: &Path) {
+    const ZONE: &str = ":Zone.Identifier";
+    let Ok(note) = std::fs::read(format!("{from}{ZONE}")) else { return };
+    let mut left = vec![to.to_path_buf()];
+    while let Some(p) = left.pop() {
+        let Ok(m) = std::fs::symlink_metadata(&p) else { continue };
+        if m.is_dir() {
+            left.extend(std::fs::read_dir(&p).into_iter().flatten().flatten().map(|f| f.path()));
+            continue;
+        }
+        let zone = format!("{}{ZONE}", p.display());
+        if !m.is_file() || std::fs::metadata(&zone).is_ok() || std::fs::write(&zone, &note).is_err() {
+            continue;
+        }
+        if let (Ok(f), Ok(t)) = (std::fs::File::options().write(true).open(&p), m.modified()) {
+            let _ = f.set_modified(t);
+        }
+    }
 }
 
 /// Извлекает архив целиком в папку с его именем рядом с ним.
@@ -164,6 +187,7 @@ fn extract(owner: isize, path: &str) -> Result<Vec<Step>> {
     if r.is_err() {
         let _ = std::fs::remove_dir(&to); // удалится, только если пустая
     }
+    mark(from, Path::new(&to));
     r.map(|_| vec![Step { was: String::new(), now: to, new: true }])
 }
 
@@ -562,9 +586,14 @@ fn carry(owner: isize, paths: &[String], to: &str, keep: bool) -> Result<Vec<Ste
     }
     let (dir, all) = (item(to)?, there(paths)?);
     let work = Work::new(if keep { "copy" } else { "move" }, paths);
-    perform(owner, if same { FOF_RENAMEONCOLLISION } else { FILEOPERATION_FLAGS(0) }, Some(work), |op| {
+    let log = perform(owner, if same { FOF_RENAMEONCOLLISION } else { FILEOPERATION_FLAGS(0) }, Some(work), |op| {
         all.iter().try_for_each(|i| unsafe { if keep { op.CopyItem(i, &dir, None, None) } else { op.MoveItem(i, &dir, None, None) } })
-    })
+    })?;
+    // вынесли из архива: берём только новое, в папке могли лежать и свои файлы человека
+    if let Some(a) = paths.iter().find(|p| inside(p)).and_then(|p| archive(p)) {
+        log.iter().filter(|s| s.new).for_each(|s| mark(a, Path::new(&s.now)));
+    }
+    Ok(log)
 }
 
 /// Рядом с файлом в корзине лежит запись о нём: $RABC.txt и $IABC.txt. Вернули файл, и она больше не нужна.
@@ -757,7 +786,7 @@ pub fn handle(p: &Out, owner: isize, v: &Value) {
         "windows" if v["select"] == true => {
             folders::spare();
             let args = HSTRING::from(format!("/select,\"{path}\""));
-            unsafe { ShellExecuteW(None, w!("open"), w!("explorer.exe"), &args, None, SW_SHOWNORMAL) };
+            unsafe { ShellExecuteW(None, w!("open"), &sys::explorer(), &args, None, SW_SHOWNORMAL) };
         }
         "windows" => folders::original(&path),
         "bin" => sys::open("shell:RecycleBinFolder"),
@@ -857,6 +886,29 @@ mod tests {
         assert_eq!(text(&"привет".as_bytes()[..11]).as_deref(), Some("приве"));
         assert_eq!(text(&[0xFF, 0xFE, 0x3F, 0x04]).as_deref(), Some("п"));
         assert_eq!(text(&[1, 0, 2]), None);
+    }
+
+    /// Отметка «из интернета» переходит с архива на файлы и не трогает их время.
+    #[test]
+    fn marks() {
+        let root = std::env::temp_dir().join(format!("ostrovok-mark-{}", std::process::id()));
+        let deep = root.join("из архива").join("глубже");
+        std::fs::create_dir_all(&deep).unwrap();
+        let (pack, file) = (root.join("а.zip"), deep.join("игра.exe"));
+        std::fs::write(&pack, "1").unwrap();
+        std::fs::write(&file, "2").unwrap();
+        let old = UNIX_EPOCH + Duration::from_secs(1_600_000_000);
+        std::fs::File::options().write(true).open(&file).unwrap().set_modified(old).unwrap();
+        let zone = |p: &Path| std::fs::read_to_string(format!("{}:Zone.Identifier", p.display())).ok();
+        mark(&pack.to_string_lossy(), &root.join("из архива"));
+        assert_eq!(zone(&file), None);
+        // не на всяком диске есть потоки: тогда проверять нечего
+        if std::fs::write(format!("{}:Zone.Identifier", pack.display()), "[ZoneTransfer]\r\nZoneId=3\r\n").is_ok() && zone(&pack).is_some() {
+            mark(&pack.to_string_lossy(), &root.join("из архива"));
+            assert_eq!(zone(&file).as_deref(), Some("[ZoneTransfer]\r\nZoneId=3\r\n"));
+            assert_eq!(std::fs::metadata(&file).unwrap().modified().unwrap(), old);
+        }
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[link(name = "user32")]
