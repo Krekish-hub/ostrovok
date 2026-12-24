@@ -8,9 +8,14 @@ pub const LARGE: S = TEXT.size(150).bold().num().show();
 /// Маленькие числа в шапке.
 const SUP: S = TEXT.size(110);
 
+/// Крупные цифры стоят чуть теснее обычного.
+fn tight(s: S) -> f32 {
+    if s.size > 400 { s.size as f32 * -0.002 } else { 0.0 }
+}
+
 /// Ширина надписи из цифр. Складываем по буквам: так же они и стоят.
 pub fn wide(p: &mut Paint, t: &str, s: S) -> f32 {
-    t.chars().map(|c| p.exact(c.encode_utf8(&mut [0; 4]), s)).sum()
+    t.chars().map(|c| p.exact(c.encode_utf8(&mut [0; 4]), s) + tight(s)).sum()
 }
 
 /// Капсула с тенью и тонкой тёмной каймой.
@@ -23,8 +28,9 @@ fn shell(p: &mut Paint, a: R, round: f32, bg: C) {
 }
 
 /// На сколько поднять надпись, чтобы посередине оказались сами цифры, а не строка вместе с местом под «у» и «р».
+/// Крупные часы на странице стоят по середине строки.
 pub fn lift(s: S) -> f32 {
-    s.size as f32 * 0.0066
+    if s.size > 400 { 0.0 } else { s.size as f32 * 0.0066 }
 }
 
 /// Цифры, которые сменились, уезжают вверх, новые приходят снизу.
@@ -34,9 +40,10 @@ pub fn roll(p: &mut Paint, l: &Roll, s: S, now: f64, (x, y): (f32, f32), rise: f
     let (tall, mut at, mut one) = (s.size as f32 / 10.0 * 1.3, x, [0; 4]);
     let y = y - lift(s);
     let was = p.alpha;
+    let far = tall * if l.back { -0.55 } else { 0.55 };
     for (new, old, since) in &l.cells {
         let t = new.encode_utf8(&mut one);
-        let w = p.exact(t, s);
+        let w = p.exact(t, s) + tight(s);
         let k = bend(OUT, ((now - since) / TURN) as f32);
         let put = |p: &mut Paint, t: &str, by: f32, seen: f32| {
             let a = r(at, y - tall / 2.0, w + 20.0, tall);
@@ -50,9 +57,9 @@ pub fn roll(p: &mut Paint, l: &Roll, s: S, now: f64, (x, y): (f32, f32), rise: f
             Some(o) if k < 1.0 => {
                 let mut two = [0; 4];
                 if k < 0.95 {
-                    put(p, o.encode_utf8(&mut two), -0.55 * tall * k, 1.0 - k);
+                    put(p, o.encode_utf8(&mut two), -far * k, 1.0 - k);
                 }
-                put(p, t, 0.55 * tall * (1.0 - k), k);
+                put(p, t, far * (1.0 - k), k);
             }
             _ => put(p, t, 0.0, 1.0),
         }
@@ -123,6 +130,8 @@ impl Isle {
         }
         p.border(a, round, 1.0, 0xffffff17);
         p.pop();
+        // обложка летит и снаружи капсулы: она быстрее, чем растёт островок, а из кружка начинает сбоку
+        self.tune_over(p);
         // кнопки могли переехать из-под курсора или, наоборот, под него
         let over = if self.hover || self.grab.is_some() { self.ui.at(self.point(), false).map(|h| h.1) } else { None };
         if over != self.ui.over {
@@ -147,14 +156,6 @@ impl Isle {
         self.art(p, a.grow(-5.0), 12.0);
         p.pop();
         p.alpha = 1.0;
-    }
-
-    pub(super) fn art(&mut self, p: &mut Paint, a: R, round: f32) {
-        p.fill(a, round, 0x2c2c30ff);
-        match self.cover.as_mut().and_then(|c| c.at(p, a.w)) {
-            Some(b) => p.image(&b, a, round, 1.0),
-            None => p.text("♪", TEXT.size(132).mid(), a, DIM),
-        }
     }
 
     fn inner(&mut self, p: &mut Paint, a: R) {
@@ -188,7 +189,6 @@ impl Isle {
         }
         self.ui.deaf = false;
         p.alpha = 1.0;
-        self.tune_over(p);
         self.pet.draw(p, now, mid, TOP);
         self.yard_over(p);
     }
@@ -209,9 +209,14 @@ impl Isle {
             all.push((t, r(x, y, w, 30.0)));
             x += w + 2.0;
         }
-        let gap = r(x, y, (end - 64.0 - x).max(0.0), 30.0);
-        all.push((Tab::Notes, r(end - 62.0, y, 30.0, 30.0)));
-        all.push((Tab::Settings, r(end - 30.0, y, 30.0, 30.0)));
+        // питомцу тесно: место ему уступают три кнопки со значками
+        let less = if self.pet_on { ((24.0 - (end - 64.0 - x)) / 3.0).clamp(0.0, 13.0) } else { 0.0 };
+        let own = 30.0 - less;
+        all[0].1.w = own;
+        all[1..].iter_mut().for_each(|b| b.1.x -= less);
+        let gap = r(x - less, y, (end - 64.0 - x + less * 3.0).max(0.0), 30.0);
+        all.push((Tab::Notes, r(end - own * 2.0 - 2.0, y, own, 30.0)));
+        all.push((Tab::Settings, r(end - own, y, own, 30.0)));
         (all, gap)
     }
 
@@ -313,10 +318,7 @@ impl Isle {
         if self.timer.is_some() {
             self.timing(p, CLOCK, (right, y), 0.0, 1.0);
         } else if music {
-            let c = self.cover.as_ref().map_or(INK, |c| c.tone);
-            for (n, k) in self.bars.into_iter().enumerate() {
-                p.fill(r(right - 19.5 + n as f32 * 5.5, y - 8.0 * k, 3.0, 16.0 * k), 1.5, c);
-            }
+            self.waves(p, (right - 19.5, y), 16.0, 2.5);
         } else {
             ring(p, (right - 8.0, y), self.ring.0.x(now) / 100.0, self.ring.1);
         }

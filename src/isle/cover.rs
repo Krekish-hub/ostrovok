@@ -22,8 +22,14 @@ impl Cover {
     /// `data:image/…;base64,…`, как присылает плеер. Зовётся не из потока окна: разбор занимает несколько миллисекунд.
     pub fn open(url: &str) -> Option<Cover> {
         let bytes = plain(url.split_once("base64,")?.1);
-        let (px, side) = unsafe { decode(&bytes) }.ok()?;
-        Some(Cover { tone: tone(&shrink(&px, side, 24).0), pic: std::sync::Arc::new((px, side, side)), bmp: HashMap::new() })
+        let (px, side, all) = unsafe { decode(&bytes) }.ok()?;
+        let tone = all.map_or_else(|| tone(&shrink(&px, side, 24).0), |all| tone(&all));
+        Some(Cover { tone, pic: std::sync::Arc::new((px, side, side)), bmp: HashMap::new() })
+    }
+
+    /// Та же самая картинка.
+    pub fn same(&self, o: &Cover) -> bool {
+        self.pic == o.pic
     }
 
     pub fn fresh(&mut self) {
@@ -41,7 +47,8 @@ impl Cover {
     }
 }
 
-unsafe fn decode(bytes: &[u8]) -> Result<(Vec<u8>, u32)> {
+/// Точки, сторона и, если картинка не квадратная, она вся целиком 24 на 24: цвет ищем по всей.
+unsafe fn decode(bytes: &[u8]) -> Result<(Vec<u8>, u32, Option<Vec<u8>>)> {
     let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
     let make: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
     let stream = make.CreateStream()?;
@@ -56,14 +63,18 @@ unsafe fn decode(bytes: &[u8]) -> Result<(Vec<u8>, u32)> {
     // лишнее по краям обрезаем, как background-size: cover
     let cut = make.CreateBitmapClipper()?;
     cut.Initialize(&frame, &WICRect { X: ((w - side) / 2) as i32, Y: ((h - side) / 2) as i32, Width: side as i32, Height: side as i32 })?;
+    let take = |from: &IWICBitmapSource, to: u32| -> Result<Vec<u8>> {
+        let small = make.CreateBitmapScaler()?;
+        small.Initialize(from, to, to, WICBitmapInterpolationModeFant)?;
+        let same = make.CreateFormatConverter()?;
+        same.Initialize(&small, &GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom)?;
+        let mut px = vec![0u8; (to * to * 4) as usize];
+        same.CopyPixels(std::ptr::null(), to * 4, &mut px)?;
+        Ok(px)
+    };
     let to = side.min(SIDE);
-    let small = make.CreateBitmapScaler()?;
-    small.Initialize(&cut, to, to, WICBitmapInterpolationModeFant)?;
-    let same = make.CreateFormatConverter()?;
-    same.Initialize(&small, &GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom)?;
-    let mut px = vec![0u8; (to * to * 4) as usize];
-    same.CopyPixels(std::ptr::null(), to * 4, &mut px)?;
-    Ok((px, to))
+    let all = if w == h { None } else { Some(take(&frame, 24)?) };
+    Ok((take(&cut, to)?, to, all))
 }
 
 /// Средний цвет, в котором насыщенные точки весят больше серых, и не темнее 210 из 255.

@@ -1,29 +1,360 @@
 //! «Обзор» и таймер.
+use super::tune::line;
+use super::ui::{Key, Kind, Part, Skin, MAIN, PLAIN};
 use super::*;
-use crate::paint::R;
+use crate::paint::{r, R, S, TEXT};
+use crate::view::window::quiet;
+use std::sync::OnceLock;
+use windows::core::PCWSTR;
+use windows::Win32::Media::Audio::{PlaySoundW, SND_ASYNC, SND_MEMORY, SND_NODEFAULT};
+
+/// Крупные часы и таймер.
+const BIG: S = TEXT.size(460).bold().num().show();
+/// Готовые времена, минуты.
+const READY: [(u32, &str); 5] = [(1, "1 мин"), (5, "5 мин"), (15, "15 мин"), (25, "25 мин"), (60, "1 час")];
+/// Часы вместе с датой.
+const LEFT: f32 = 68.9;
 
 #[derive(Default)]
-pub struct House {}
+pub struct House {
+    rings: Vec<Hoop>,
+    big: Roll,
+    /// Сколько раз ещё прозвенеть и сколько раз уже звенели.
+    bells: u8,
+    rung: u32,
+}
+
+/// Кружок в «Обзоре»: сколько заполнено и цвет, оба меняются плавно.
+struct Hoop {
+    id: &'static str,
+    v: Tw,
+    tone: (C, C, Tw),
+}
+
+impl Hoop {
+    fn at(id: &'static str, g: &Gauge) -> Hoop {
+        Hoop { id, v: Tw::at(g.v), tone: (g.tone, g.tone, Tw::at(1.0)) }
+    }
+
+    fn go(&mut self, now: f64, g: &Gauge) {
+        self.v.go(now, g.v, 0.7, 0.0, OUT);
+        if self.tone.1 != g.tone {
+            let mut k = Tw::at(0.0);
+            k.go(now, 1.0, 0.3, 0.0, EASE);
+            self.tone = (self.tone(now), g.tone, k);
+        }
+    }
+
+    fn tone(&self, now: f64) -> C {
+        mix(self.tone.0, self.tone.1, self.tone.2.x(now))
+    }
+
+    fn busy(&self, now: f64) -> bool {
+        self.v.busy(now) || self.tone.2.busy(now)
+    }
+}
+
+/// Сторона кружка, просвет, размер подписи и высота вместе с ней, когда кружков `n`.
+fn hoops(n: usize) -> (f32, f32, u16, f32) {
+    let (side, gap, size) = if n > 3 { (48.0, 6.0, 110) } else { (52.0, 12.0, 120) };
+    (side, gap, size, if n > 0 { side + 5.0 + size as f32 * 0.13 } else { 0.0 })
+}
+
+/// Три ноты по очереди, каждая гаснет за 0,9 с. Обычный WAV: 16 бит, два канала.
+fn wav() -> Vec<u8> {
+    const RATE: u32 = 24000;
+    let data: Vec<u8> = (0..RATE * 13 / 10)
+        .flat_map(|n| {
+            let t = n as f32 / RATE as f32;
+            let sum: f32 = [659.0f32, 880.0, 1318.0].iter().enumerate().map(|(n, f)| {
+                let t = t - n as f32 * 0.13;
+                let loud = if !(0.0..0.9).contains(&t) { 0.0 } else if t < 0.015 { 0.16 * t / 0.015 } else { 0.16 * (0.0001f32 / 0.16).powf((t - 0.015) / 0.885) };
+                loud * (t * f * std::f32::consts::TAU).sin()
+            }).sum();
+            let v = ((sum.clamp(-1.0, 1.0) * 32767.0) as i16).to_le_bytes();
+            [v[0], v[1], v[0], v[1]]
+        })
+        .collect();
+    let long = data.len() as u32;
+    let mut all = Vec::with_capacity(data.len() + 44);
+    all.extend(b"RIFF");
+    all.extend((36 + long).to_le_bytes());
+    all.extend(b"WAVEfmt ");
+    all.extend(16u32.to_le_bytes());
+    // без сжатия, два канала
+    all.extend([1, 0, 2, 0]);
+    all.extend(RATE.to_le_bytes());
+    all.extend((RATE * 4).to_le_bytes());
+    all.extend([4, 0, 16, 0]);
+    all.extend(b"data");
+    all.extend(long.to_le_bytes());
+    all.extend(data);
+    all
+}
 
 impl Isle {
-    pub(super) fn home_due(&mut self, _n: u8) {}
+    /// Прозвенеть ещё раз, если плашка всё ещё на экране.
+    pub(super) fn home_due(&mut self, _n: u8) {
+        if self.house.bells == 0 || self.pop != Some(Done) || !self.flag("sound", true) {
+            return;
+        }
+        self.house.bells -= 1;
+        self.house.rung += 1;
+        self.later(Due::Own(Part::Home, 0), 2.2);
+        if quiet() || cfg!(test) {
+            return;
+        }
+        // Windows играет прямо из этой памяти, поэтому она живёт всегда
+        static WAV: OnceLock<Vec<u8>> = OnceLock::new();
+        let _ = unsafe { PlaySoundW(PCWSTR(WAV.get_or_init(wav).as_ptr() as _), None, SND_MEMORY | SND_ASYNC | SND_NODEFAULT) };
+    }
 
+    /// Кадры для крутящихся цифр и кружков просят сами страницы: им хватает половины частоты экрана.
     pub(super) fn home_step(&mut self, _dt: f32) -> bool {
         false
     }
 
-    pub(super) fn home_click(&mut self, _k: Key) {}
+    pub(super) fn home_click(&mut self, k: Key) {
+        match k.1 {
+            "rings" => self.show(Tab::Rings),
+            "step" => {
+                let n = (self.mins() + k.2 as u32 * 2).saturating_sub(1).clamp(1, 600);
+                self.store("mins", json!(n));
+                self.house.big.back = k.2 == 0;
+                self.house.big.set(self.now, &span(n as u64 * 60), !self.still);
+            }
+            "start" => self.start(self.mins()),
+            "ready" => self.start(READY.get(k.2).map_or(5, |m| m.0)),
+            "more" => self.start(1),
+            "ok" => self.unpop(),
+            "reset" => {
+                self.store("timer", Value::Null);
+                self.set_timer(None);
+                self.go();
+            }
+            "pause" => {
+                let Some(mut t) = self.timer else { return };
+                (t.end, t.paused) = match t.paused {
+                    Some(left) => (unix() + left, None),
+                    None => (t.end, Some(t.end - unix())),
+                };
+                self.count_from(t);
+            }
+            "sound" => self.store("sound", json!(!self.flag("sound", true))),
+            _ => {}
+        }
+    }
+
+    /// Сколько минут выбрано.
+    fn mins(&self) -> u32 {
+        self.pref("mins").as_f64().map_or(5, |m| m.clamp(1.0, 600.0) as u32)
+    }
+
+    fn start(&mut self, mins: u32) {
+        if self.pop == Some(Done) {
+            self.unpop();
+        }
+        let total = mins as f64 * 6e4;
+        self.count_from(Timer { total, end: unix() + total, paused: None });
+        self.go();
+    }
+
+    /// Считать от `t` и запомнить: таймер переживёт перезапуск.
+    fn count_from(&mut self, t: Timer) {
+        let mut v = json!({"total": t.total, "end": t.end});
+        if let Some(left) = t.paused {
+            v["paused"] = json!(left);
+        }
+        self.store("timer", v);
+        self.set_timer(Some(t));
+    }
 
     /// Место питомца в «Обзоре»: от середины островка, от его верха, размер.
     pub(super) fn home_nest(&mut self) -> Option<(f32, f32, f32)> {
-        self.nav_nest()
+        let wide = self.p.as_mut().map_or(125.0, |p| draw::wide(p, "00:00", BIG));
+        let down = (hoops(self.shown_rings().len()).3.max(LEFT) - LEFT) / 2.0;
+        Some(((wide + 12.0).round() + 39.0 - 202.0, 71.0 + (down + 5.0).round(), 42.0))
     }
 
     /// Таймер дошёл до конца.
     pub(super) fn rang(&mut self) {
-        self.popup(Done, 0.0);
+        self.open = false;
+        self.hop(9.0, 1.2);
+        self.popup(Done, 60.0);
+        self.house.bells = 4;
+        self.home_due(0);
     }
 
-    pub(super) fn home_page(&mut self, _p: &mut Paint, _a: R) {}
-    pub(super) fn timer_page(&mut self, _p: &mut Paint, _a: R) {}
+    /// «Обзор»: `a` шириной 368.
+    pub(super) fn home_page(&mut self, p: &mut Paint, a: R) {
+        let (now, list, was) = (self.now, self.shown_rings(), p.alpha);
+        let (side, gap, size, tall) = hoops(list.len());
+        let row = tall.max(LEFT);
+        let y = (a.y + (row - LEFT) / 2.0).round();
+        draw::roll(p, &self.clock, BIG, now, (a.x, y + 26.0), 0.0, INK);
+        line(p, &self.time().long(), TEXT, r(a.x, y + 52.0, 240.0, 16.9), 0.0, DIM);
+        let went = self.went(Tab::Home);
+        // пока страницы не было видно, показания менялись: начинаем с нынешних
+        if went < 0.01 || self.still {
+            self.house.rings.clear();
+        }
+        self.house.rings.retain(|h| list.contains(&h.id));
+        let wide = list.len() as f32 * (side + gap) - gap;
+        let (x, y) = (a.right() - wide, (a.y + (row - tall) / 2.0).round());
+        if !list.is_empty() {
+            self.ui.hit(r(x, y, wide, tall), Key(Part::Home, "rings", 0), Kind::Push);
+        }
+        let sweep = if self.still { 1.0 } else { bend(OUT, (went - 0.12) / 0.9) };
+        for (n, id) in list.into_iter().enumerate() {
+            let Some(g) = self.vals.iter().find(|g| g.0 == id).map(|g| &g.1) else { continue };
+            let at = self.house.rings.iter().position(|h| h.id == id).unwrap_or_else(|| {
+                self.house.rings.push(Hoop::at(id, g));
+                self.house.rings.len() - 1
+            });
+            let hoop = &mut self.house.rings[at];
+            hoop.go(now, g);
+            self.live |= hoop.busy(now);
+            let (part, c) = (hoop.v.x(now) / 100.0 * sweep, hoop.tone(now));
+            // кружки всплывают по очереди
+            let (k, by) = self.rise(went, 0.06 + n as f32 * 0.05, 0.55);
+            p.alpha = was * k;
+            let ((name, unit), k, x) = (ui::gauge_name(id), side / 36.0, x + side / 2.0 + n as f32 * (side + gap));
+            let half = p.snap(y) + side / 2.0;
+            let mid = (x, half + by);
+            p.arc(mid, 15.5 * k, 1.0, FILL, 3.0 * k);
+            // при нуле остаётся точка: видно, откуда кружок растёт
+            p.arc(mid, 15.5 * k, part.clamp(0.0005, 1.0), c, 3.0 * k);
+            let s = TEXT.size(140).bold().num().show().mid();
+            line(p, &format!("{}{unit}", g.v), s, r(x - 30.0, half - 9.1, 60.0, 18.2), by, INK);
+            line(p, name, TEXT.size(size).mid(), r(x - 40.0, y + side + 5.0, 80.0, tall - side - 5.0), by, DIM);
+        }
+        p.alpha = was;
+        self.vol_row(p, r(a.x, a.y + row + 16.0, a.w, 22.0));
+        if self.loud.bright.is_some() {
+            self.sun_row(p, r(a.x, a.y + row + 52.0, a.w, 22.0));
+        }
+    }
+
+    /// Страница таймера: `a` шириной 368.
+    pub(super) fn timer_page(&mut self, p: &mut Paint, a: R) {
+        let key = |name, n| Key(Part::Home, name, n);
+        let text = if self.timer.is_some() { self.left.text.clone() } else { span(self.mins() as u64 * 60) };
+        if self.house.big.text != text {
+            // страницу только открыли: число сразу на месте
+            let slow = !self.still && self.went(Tab::Timer) > 0.05;
+            self.house.big.back = false;
+            self.house.big.set(self.now, &text, slow);
+        }
+        draw::roll(p, &self.house.big, BIG, self.now, (a.x, a.y + 26.0), 0.0, INK);
+        self.live |= self.house.big.busy(self.now);
+        // справа налево: главная кнопка, левее её остальные
+        let (y, end) = (a.y + 8.0, a.right());
+        let (main, name) = match self.timer {
+            None => ("start", "Старт"),
+            Some(t) => ("pause", if t.paused.is_some() { "Дальше" } else { "Пауза" }),
+        };
+        let wide = p.exact(name, MAIN.s) + 30.0;
+        self.pill(p, key(main, 0), r(end - wide, y, wide, 36.0), name, MAIN);
+        let end = end - wide - 8.0;
+        if self.timer.is_some() {
+            let wide = p.exact("Сброс", TEXT) + 30.0;
+            self.pill(p, key("reset", 0), r(end - wide, y, wide, 36.0), "Сброс", PLAIN);
+        } else {
+            for (n, sign) in ["−", "+"].into_iter().enumerate() {
+                self.pill(p, key("step", n), r(end - 80.0 + 44.0 * n as f32, y, 36.0, 36.0), sign, Skin { s: TEXT.size(180), ..PLAIN });
+            }
+        }
+        let wide = (a.w - 32.0) / 5.0;
+        for (n, (_, name)) in READY.into_iter().enumerate() {
+            self.pill(p, key("ready", n), r(a.x + (wide + 8.0) * n as f32, a.y + 66.0, wide, 36.0), name, PLAIN);
+        }
+        self.label(p, r(a.x, a.y + 111.0, 300.0, 26.0), "Звук, когда время выйдет");
+        self.switch(p, key("sound", 0), (a.right(), a.y + 124.0), self.flag("sound", true));
+    }
+
+    #[cfg(debug_assertions)]
+    pub(super) fn house_report(&self) -> Value {
+        json!({"mins": self.mins(), "big": self.house.big.text, "back": self.house.big.back, "rung": self.house.rung, "bells": self.house.bells,
+            "timer": self.timer.map(|t| json!({"total": t.total, "left": t.left(unix()), "paused": t.paused.is_some()})), "rings": self.house.rings.iter().map(|h| (h.id, h.v.x(self.now), h.v.b)).collect::<Vec<_>>()})
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn isle(keep: Value) -> Isle {
+        Isle::new(HWND::default(), Spot { x: 0, y: 0, scale: 1.0, covered: false }, keep.as_object().unwrap(), Box::new(|_| {}), false)
+    }
+
+    #[test]
+    fn sound() {
+        let all = wav();
+        let n = |at: usize| u32::from_le_bytes(all[at..at + 4].try_into().unwrap()) as usize;
+        assert_eq!((&all[..4], &all[8..16], n(4), n(40)), (&b"RIFF"[..], &b"WAVEfmt "[..], all.len() - 8, all.len() - 44));
+        let loud: Vec<i16> = all[44..].chunks(4).map(|c| i16::from_le_bytes([c[0], c[1]])).collect();
+        let peak = |a: f32, b: f32| loud[(a * 24000.0) as usize..(b * 24000.0) as usize].iter().map(|v| v.unsigned_abs()).max().unwrap();
+        // первая нота вступает мягко, три вместе не хрипят, к концу тишина
+        assert!(peak(0.0, 0.001) < 1000 && (4500..5300).contains(&peak(0.0, 0.1)) && peak(0.0, 1.3) < 12000 && peak(1.25, 1.3) < 5);
+    }
+
+    #[test]
+    fn minutes() {
+        let mut i = isle(json!({}));
+        let step = |i: &mut Isle, n: usize| {
+            i.home_click(Key(Part::Home, "step", n));
+            i.mins()
+        };
+        assert_eq!((i.mins(), step(&mut i, 0), step(&mut i, 1), step(&mut i, 1)), (5, 4, 5, 6));
+        i.keep.insert("mins".into(), json!(1));
+        assert_eq!(step(&mut i, 0), 1);
+        i.keep.insert("mins".into(), json!(600));
+        assert_eq!(step(&mut i, 1), 600);
+        i.keep.insert("mins".into(), json!("много"));
+        assert_eq!(i.mins(), 5);
+    }
+
+    #[test]
+    fn running() {
+        let mut i = isle(json!({}));
+        let press = |i: &mut Isle, name, n| i.home_click(Key(Part::Home, name, n));
+        press(&mut i, "ready", 3);
+        assert!(i.timer.is_some_and(|t| t.total == 15e5) && i.left.text == "25:00" && i.pref("timer")["paused"].is_null());
+        press(&mut i, "pause", 0);
+        let left = i.pref("timer")["paused"].as_f64().unwrap();
+        assert!((14.9e5..=15e5).contains(&left));
+        // после перезапуска таймер стоит там же
+        assert!(isle(Value::Object(i.keep.clone())).timer.is_some_and(|t| t.paused == Some(left)));
+        press(&mut i, "pause", 0);
+        assert!(i.timer.is_some_and(|t| t.paused.is_none() && (t.left(unix()) - left).abs() < 100.0));
+        press(&mut i, "reset", 0);
+        assert!(i.timer.is_none() && i.pref("timer").is_null());
+    }
+
+    #[test]
+    fn bells() {
+        let mut i = isle(json!({}));
+        i.show(Tab::Timer);
+        i.set_timer(Some(Timer { total: 6e4, end: unix() - 1.0, paused: None }));
+        assert!(i.timer.is_none() && !i.open && i.pop == Some(Done) && i.house.rung == 1);
+        for _ in 0..9 {
+            i.home_due(0);
+        }
+        assert_eq!(i.house.rung, 4);
+        i.home_click(Key(Part::Home, "more", 0));
+        assert!(i.pop.is_none() && i.timer.is_some_and(|t| t.total == 6e4));
+        // закрыли плашку или выключили звук: больше не звенит
+        i.rang();
+        i.home_click(Key(Part::Home, "ok", 0));
+        i.home_due(0);
+        assert!(i.pop.is_none() && i.house.rung == 5);
+        i.home_click(Key(Part::Home, "sound", 0));
+        i.rang();
+        assert_eq!(i.house.rung, 5);
+    }
+
+    #[test]
+    fn circles() {
+        assert_eq!([0, 2, 4].map(|n| (hoops(n).3 * 10.0).round()), [0.0, 726.0, 673.0]);
+    }
 }

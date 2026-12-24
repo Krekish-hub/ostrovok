@@ -334,6 +334,7 @@ impl Isle {
         if let Some(c) = &mut self.cover {
             c.fresh();
         }
+        self.tune.turn = None;
         self.pics.fresh();
         let card = card.or_else(|| Card::wake().ok())?;
         self.p = Some(Paint::new(self.h, self.size(), self.spot.scale, card).ok()?);
@@ -559,6 +560,9 @@ impl Isle {
         });
         all["launch"] = self.launch_report();
         all["shelf"] = self.shelf_report();
+        // отдельно: в одном `json!` столько полей уже не помещается
+        all["tune"] = self.tune_report();
+        all["house"] = self.house_report();
         let _ = std::fs::write(to, all.to_string());
     }
 }
