@@ -1163,7 +1163,7 @@ impl Isle {
 
     /// Точка на кружке рядом с островком.
     fn on_sat(&self, x: f32, y: f32) -> bool {
-        self.sat.to > 0.0 && (x - self.w.to / 2.0 - 25.0).hypot(y - 17.0) <= 17.0
+        self.sat.to > 0.0 && (x - self.w.to / 2.0 - 25.0).hypot(y - 17.0 - events::sat_low(self.tall.to)) <= 17.0
     }
 
     fn released(&mut self, x: f32, y: f32) {

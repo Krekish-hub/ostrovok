@@ -534,7 +534,7 @@ unsafe extern "system" fn heard(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESUL
     let d = &*(l.0 as *const COPYDATASTRUCT);
     match d.dwData {
         3 => *REAL.lock().unwrap() = Some(Instant::now()),
-        4 => ON.store(replaced(), Ordering::Relaxed),
+        4 => ON.store(replaced() && !view::window::quiet(), Ordering::Relaxed),
         5 => {
             let t = String::from_utf16_lossy(std::slice::from_raw_parts(d.lpData as *const u16, d.cbData as usize / 2));
             crate::bar::tell(serde_json::json!({"t": "stack", "path": t}));
@@ -578,8 +578,11 @@ pub fn report(text: &str) {
 
 /// Ждёт вестей из окна проводника.
 pub fn watch() {
-    refresh();
-    ON.store(replaced(), Ordering::Relaxed);
+    // проверочная копия записей не трогает: иначе папки человека открывались бы ею, а не его островком
+    if !view::window::quiet() {
+        refresh();
+        ON.store(replaced(), Ordering::Relaxed);
+    }
     unsafe {
         let Ok(module) = GetModuleHandleW(None) else { return };
         RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(heard), hInstance: module.into(), lpszClassName: CLASS, ..Default::default() });

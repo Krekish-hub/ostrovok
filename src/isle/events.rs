@@ -12,6 +12,7 @@ const SHEETS: &str = "M9 9h10.5v10.5H9zM15 9V4.5H4.5V15H9";
 const WINDOW: &str = "M4 5.5h16v13H4zM4 10h16";
 const MIC: &str = "M12 3a3 3 0 0 0-3 3v5.5a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3zM5.8 11.5a6.2 6.2 0 0 0 12.4 0M12 17.7v3.3";
 const SLASH: &str = "M4.2 3.8L19.8 20.2";
+const MIC_OFF: &str = "M12 3a3 3 0 0 0-3 3v5.5a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3zM5.8 11.5a6.2 6.2 0 0 0 12.4 0M12 17.7v3.3M4.2 3.8L19.8 20.2";
 const TICK: &str = "M5.5 12.6l4.4 4.4L18.7 7.6";
 const PAUSE: &str = "M9 6.5v11M15 6.5v11";
 const OPEN: &str = "M10 5H5v14h14v-5M14 4.5h5.5V10M19.5 4.5L11 13";
@@ -472,7 +473,7 @@ impl Isle {
         if out && self.sat.x <= 0.0 && self.tall.x > 58.0 {
             return true;
         }
-        let busy = self.sat.go(dt, if self.sat.to > 0.0 { (150.0, 16.0) } else { (300.0, 32.0) });
+        let busy = self.sat.go(dt, if self.sat.to > 0.0 { (115.0, 14.6) } else { (300.0, 32.0) });
         let gap = sat_gap(self.sat.x / 100.0);
         if gap > BREAK && !self.events.free && !self.still {
             // оторвалась: островок чуть отдаёт назад
@@ -505,7 +506,7 @@ impl Isle {
     /// Место кружка: отступ от правого края островка растёт вместе с `sat`.
     fn sat_place(&self, right: f32) -> (R, f32) {
         let out = self.sat.x / 100.0;
-        (r(right - 38.0 + 46.0 * out, TOP, 34.0, 34.0), 0.45 + 0.55 * out.min(1.0))
+        (r(right - 38.0 + 46.0 * out, TOP + sat_low(self.tall.x), 34.0, 34.0), 0.45 + 0.55 * out.min(1.0))
     }
 
     /// Сам кружок, под островком.
@@ -710,7 +711,8 @@ impl Isle {
             right -= 34.0;
         };
         match o.what {
-            What::Call => button(self, p, "mute", MIC, if o.muted { WARN } else { INK }),
+            What::Call if o.muted => button(self, p, "mute", MIC_OFF, WARN),
+            What::Call => button(self, p, "mute", MIC, INK),
             What::Load if o.buttons() => {
                 button(self, p, "shelf", SHELF, INK);
                 button(self, p, "open", OPEN, INK);
@@ -725,7 +727,7 @@ impl Isle {
             right -= w + 12.0;
         }
         let c = if o.muted || o.state == State::Stuck { WARN } else { DIM };
-        lines(p, (a.x + 58.0, y), right - a.x - 62.0, &[(o.title(), TEXT.bold(), INK), (&o.sub(), TEXT.size(120), c)]);
+        lines(p, (a.x + 60.0, y), right - a.x - 64.0, &[(o.title(), TEXT.bold(), INK), (&o.sub(), TEXT.size(120), c)]);
     }
 
     pub(super) fn events_click(&mut self, k: Key) {
@@ -771,6 +773,11 @@ impl One {
     fn buttons(&self) -> bool {
         self.what == What::Call || self.done() && !self.path.is_empty()
     }
+}
+
+/// На сколько кружок опущен, чтобы стоять против середины островка высотой `tall`.
+pub(super) fn sat_low(tall: f32) -> f32 {
+    ((tall - 34.0) / 2.0).clamp(-3.0, 12.0)
 }
 
 /// Просвет между островком и кружком, когда тот вышел на долю `out`. Меньше нуля: они ещё слиты.
