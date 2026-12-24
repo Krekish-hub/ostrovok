@@ -5,6 +5,8 @@ use crate::paint::{r, R, S, TEXT};
 /// Часы в покое и при наведении.
 pub const CLOCK: S = TEXT.size(140).bold().num().show();
 pub const LARGE: S = TEXT.size(150).bold().num().show();
+/// Маленькие числа в шапке.
+const SUP: S = TEXT.size(110);
 
 /// Ширина надписи из цифр. Складываем по буквам: так же они и стоят.
 pub fn wide(p: &mut Paint, t: &str, s: S) -> f32 {
@@ -13,19 +15,22 @@ pub fn wide(p: &mut Paint, t: &str, s: S) -> f32 {
 
 /// Капсула с тенью и тонкой тёмной каймой.
 fn shell(p: &mut Paint, a: R, round: f32, bg: C) {
-    p.cast(r(a.x + 6.0, a.y + 12.0, a.w - 12.0, a.h - 12.0), (round - 6.0).max(1.0), 10.0, 0.6);
+    if !p.plain {
+        p.cast(r(a.x + 6.0, a.y + 12.0, a.w - 12.0, a.h - 12.0), (round - 6.0).max(1.0), 10.0, 0.6);
+    }
     p.fill(a.grow(0.5), round + 0.5, 0x00000088);
     p.replace(a, round, bg, p.alpha);
 }
 
 /// На сколько поднять надпись, чтобы посередине оказались сами цифры, а не строка вместе с местом под «у» и «р».
-fn lift(s: S) -> f32 {
+pub fn lift(s: S) -> f32 {
     s.size as f32 * 0.0066
 }
 
 /// Цифры, которые сменились, уезжают вверх, новые приходят снизу.
 /// `rise`: на сколько ниже своего места сейчас вся надпись.
-fn roll(p: &mut Paint, l: &Roll, s: S, now: f64, (x, y): (f32, f32), rise: f32, c: C) -> f32 {
+/// Крупнее `LARGE` размывается на своём листе, поэтому зовут не внутри `clip`.
+pub fn roll(p: &mut Paint, l: &Roll, s: S, now: f64, (x, y): (f32, f32), rise: f32, c: C) -> f32 {
     let (tall, mut at, mut one) = (s.size as f32 / 10.0 * 1.3, x, [0; 4]);
     let y = y - lift(s);
     let was = p.alpha;
@@ -38,7 +43,8 @@ fn roll(p: &mut Paint, l: &Roll, s: S, now: f64, (x, y): (f32, f32), rise: f32, 
             p.alpha = was * seen;
             // размытие меньше половины точки на глаз не видно, а стоит дороже всего остального кадра
             let soft = Some(3.0 * (1.0 - seen)).filter(|s| *s > 0.5).unwrap_or(0.0);
-            p.mist(1 + (s == LARGE) as usize, r(at - 4.0, a.y - 4.0, w + 8.0, tall + 8.0), soft, |p| p.drift(t, s, a, by + rise, c));
+            let slot = if s == CLOCK { 1 } else if s == LARGE { 2 } else { 5 };
+            p.mist(slot, r(at - 4.0, a.y - 4.0, w + 8.0, tall + 8.0), soft, |p| p.drift(t, s, a, by + rise, c));
         };
         match old {
             Some(o) if k < 1.0 => {
@@ -56,8 +62,16 @@ fn roll(p: &mut Paint, l: &Roll, s: S, now: f64, (x, y): (f32, f32), rise: f32, 
     at - x
 }
 
+/// Значки в шапке, в клетке 24 на 24.
+const START: &str = "Q4 4 6.5 6.5 2Q13.5 4 6.5 6.5 2Q4 13.5 6.5 6.5 2Q13.5 13.5 6.5 6.5 2";
+pub const BELL: &str = "M6 10a6 6 0 0 1 12 0c0 5 2 6 2 7H4c0-1 2-2 2-7M10 20.5h4";
+const KNOBS: &str = "M4 7h9M19 7h1M4 17h1M11 17h9O16 7 2.6O8 17 2.6";
+
+/// Место для размытия раскрытого островка и его страниц: на всю сцену.
+const ALL: R = R { x: 0.0, y: 0.0, w: STAGE.0, h: STAGE.1 };
+
 /// Кольцо 16 на 16 с серединой в точке.
-fn ring(p: &Paint, at: (f32, f32), part: f32, c: C) {
+pub fn ring(p: &Paint, at: (f32, f32), part: f32, c: C) {
     const K: f32 = 16.0 / 36.0;
     p.arc(at, 15.5 * K, 1.0, FILL, 5.0 * K);
     p.arc(at, 15.5 * K, part.clamp(0.0, 1.0), c, 5.0 * K);
@@ -80,6 +94,9 @@ impl Isle {
 
     fn paint(&mut self, p: &mut Paint, busy: bool) {
         let (now, mid) = (self.now, STAGE.0 / 2.0);
+        self.ui.hits.clear();
+        self.ui.now = now;
+        self.ui.still = self.still;
         let (w, h) = (self.w.x.max(8.0), self.tall.x.max(8.0));
         self.beside(p, mid + w / 2.0);
         let k = self.press.x(now);
@@ -87,9 +104,15 @@ impl Isle {
         let (a, round) = (r(mid - w / 2.0, TOP, w, h), self.round.x.min(h / 2.0) * self.look.round);
         shell(p, a, round, self.look.bg);
         let lit = self.lit.x(now);
-        if lit > 0.0 && self.look.light & 255 > 0 {
+        if lit > 0.0 && self.look.light & 255 > 0 && !p.plain {
             p.alpha = lit;
-            p.light(a, round, (mid + self.mouse.0, TOP + self.mouse.1), 80.0, self.look.light);
+            p.light(a, round, (mid + self.mouse.0, TOP + self.mouse.1), (80.0, 80.0), self.look.light);
+            p.alpha = 1.0;
+        }
+        let glow = self.glow.1.x(now);
+        if glow > 0.0 {
+            p.alpha = glow;
+            p.light(a, round, (a.x + a.w * 0.12, a.y + a.h / 2.0), (a.w * 0.49, a.h * 0.84), self.glow.0);
             p.alpha = 1.0;
         }
         if busy {
@@ -100,6 +123,13 @@ impl Isle {
         }
         p.border(a, round, 1.0, 0xffffff17);
         p.pop();
+        // кнопки могли переехать из-под курсора или, наоборот, под него
+        let over = if self.hover || self.grab.is_some() { self.ui.at(self.point(), false).map(|h| h.1) } else { None };
+        if over != self.ui.over {
+            self.ui.over = over;
+            self.live = true;
+        }
+        self.live |= self.ui.busy();
     }
 
     /// Кружок рядом с островком: музыка, пока место занял таймер.
@@ -119,7 +149,7 @@ impl Isle {
         p.alpha = 1.0;
     }
 
-    fn art(&mut self, p: &mut Paint, a: R, round: f32) {
+    pub(super) fn art(&mut self, p: &mut Paint, a: R, round: f32) {
         p.fill(a, round, 0x2c2c30ff);
         match self.cover.as_mut().and_then(|c| c.at(p, a.w)) {
             Some(b) => p.image(&b, a, round, 1.0),
@@ -129,19 +159,145 @@ impl Isle {
 
     fn inner(&mut self, p: &mut Paint, a: R) {
         let (now, mid) = (self.now, STAGE.0 / 2.0);
-        for peek in [false, true] {
-            let v = if peek { &self.peek } else { &self.idle };
+        for s in SCENES {
+            let v = &self.views[s as usize];
             let (seen, soft, size) = (v.seen.x(now), v.soft.x(now), v.size.x(now));
             if seen <= 0.004 {
                 continue;
             }
+            self.ui.deaf = s != self.scene;
             p.alpha = seen;
             p.push((mid, TOP), (size, size), (0.0, 0.0));
-            p.mist(0, r(0.0, 0.0, STAGE.0, 72.0), soft, |p| if peek { self.peeking(p, a) } else { self.idling(p, a) });
+            let (slot, area) = if s == Open { (3, ALL) } else { (0, r(0.0, 0.0, STAGE.0, 110.0)) };
+            let own = |w: f32, h: f32| r(mid - w / 2.0, TOP, w, h);
+            p.mist(slot, area, soft, |p| match s {
+                Idle => self.idling(p, a),
+                Peek => self.peeking(p, a),
+                Track => self.track_view(p, own(364.0, 56.0)),
+                Open => self.opened(p),
+                Drop => self.drop_view(p, own(340.0, 84.0)),
+                Note => self.note_view(p, own(380.0, 74.0)),
+                Vol => self.loud_pop(p, own(260.0, 40.0), false),
+                Bright => self.loud_pop(p, own(260.0, 40.0), true),
+                Power => self.power_view(p, own(270.0, 40.0)),
+                Device => self.device_view(p, own(320.0, 64.0)),
+                Update => self.update_view(p, own(392.0, 72.0)),
+                Done => self.done_view(p, own(350.0, 72.0)),
+            });
             p.pop();
         }
+        self.ui.deaf = false;
         p.alpha = 1.0;
+        self.tune_over(p);
         self.pet.draw(p, now, mid, TOP);
+        self.yard_over(p);
+    }
+
+    /// Где в шапке кнопки и сколько места осталось питомцу.
+    fn header(&self, p: &mut Paint) -> (Vec<(Tab, R)>, R) {
+        let y = TOP + 12.0;
+        let (mut x, end) = (STAGE.0 / 2.0 - 192.0, STAGE.0 / 2.0 + 192.0);
+        let mut all = vec![(Tab::Start, r(x, y, 30.0, 30.0))];
+        x += 32.0;
+        for (t, name) in [(Tab::Home, "Обзор"), (Tab::Music, "Музыка"), (Tab::Timer, "Таймер"), (Tab::Shelf, "Полка")] {
+            if t == Tab::Music && !self.media {
+                continue;
+            }
+            let count = if t == Tab::Shelf { self.shelf_count() } else { 0 };
+            let more = if count > 0 { 4.0 + p.wide(&count.to_string(), SUP) } else { 0.0 };
+            let w = p.exact(name, TEXT) + 22.0 + more;
+            all.push((t, r(x, y, w, 30.0)));
+            x += w + 2.0;
+        }
+        let gap = r(x, y, (end - 64.0 - x).max(0.0), 30.0);
+        all.push((Tab::Notes, r(end - 62.0, y, 30.0, 30.0)));
+        all.push((Tab::Settings, r(end - 30.0, y, 30.0, 30.0)));
+        (all, gap)
+    }
+
+    /// Запасное место питомца, в шапке.
+    pub(super) fn nav_nest(&mut self) -> Option<(f32, f32, f32)> {
+        let mut p = self.p.take()?;
+        let gap = self.header(&mut p).1;
+        self.p = Some(p);
+        (gap.w >= 22.0).then_some((gap.mid().0 - STAGE.0 / 2.0, 27.0, 24.0))
+    }
+
+    /// Раскрытый островок: шапка и страница под ней.
+    fn opened(&mut self, p: &mut Paint) {
+        let lit = if self.tab.inner() { Tab::Settings } else { self.tab };
+        for (t, a) in self.header(p).0 {
+            let key = Key(Part::Nav, "tab", t as usize);
+            self.ui.hit(a, key, Kind::Push);
+            let on = self.ui.tw(key, 0, (t == lit) as u8 as f32, 0.2, EASE);
+            let ink = self.ui.tw(key, 1, (t == lit || self.ui.over == Some(key)) as u8 as f32, 0.2, EASE);
+            let k = self.ui.sink(key, 0.94);
+            let c = crate::paint::mix(DIM, INK, ink);
+            p.push(a.mid(), (k, k), (0.0, 0.0));
+            p.fill(a, 15.0, ui::fade(FILL, on));
+            let icon = match t {
+                Tab::Start => Some((START, 16.0)),
+                Tab::Notes => Some((BELL, 17.0)),
+                Tab::Settings => Some((KNOBS, 17.0)),
+                _ => None,
+            };
+            let (x, y) = a.mid();
+            if let Some((shape, side)) = icon {
+                p.icon(shape, r(x - side / 2.0, y - side / 2.0, side, side), c, 1.8);
+                let new = self.notes_new();
+                if t == Tab::Notes && new > 0 {
+                    p.text(&new.to_string(), SUP.right(), r(a.x, a.y - 1.0, 29.0, 11.0), AMBER);
+                }
+            } else {
+                let name = match t {
+                    Tab::Home => "Обзор",
+                    Tab::Music => "Музыка",
+                    Tab::Timer => "Таймер",
+                    _ => "Полка",
+                };
+                p.text(name, TEXT, r(a.x + 11.0, a.y, a.w, a.h), c);
+                if t == Tab::Shelf && self.shelf_count() > 0 {
+                    let x = a.x + 15.0 + p.exact(name, TEXT);
+                    p.text(&self.shelf_count().to_string(), SUP, r(x, a.y + 1.0, 30.0, a.h), self.look.shelf);
+                }
+            }
+            p.pop();
+        }
+        let (now, was, deaf) = (self.now, p.alpha, self.ui.deaf);
+        for t in TABS {
+            let v = &self.pages[t as usize];
+            let (seen, soft, by) = (v.seen.x(now), v.soft.x(now), v.by.x(now));
+            if seen <= 0.004 {
+                continue;
+            }
+            self.ui.deaf = deaf || t != self.tab;
+            p.alpha = was * seen;
+            p.push((0.0, 0.0), (1.0, 1.0), (by, 0.0));
+            let a = r(STAGE.0 / 2.0 - 184.0, TOP + 50.0, 368.0, self.tall.to - 50.0);
+            p.mist(4, ALL, soft, |p| match t {
+                Tab::Start => self.start_page(p, a),
+                Tab::Home => self.home_page(p, a),
+                Tab::Music => self.music_page(p, a),
+                Tab::Timer => self.timer_page(p, a),
+                Tab::Shelf => self.shelf_page(p, a),
+                Tab::Notes => self.notes_page(p, a),
+                Tab::Settings => self.settings_page(p, a),
+                Tab::Look => self.look_page(p, a),
+                Tab::Pet => self.pet_page(p, a),
+                Tab::Wall => self.wall_page(p, a),
+                Tab::Dock => self.dock_page(p, a),
+                Tab::Rings => self.rings_page(p, a),
+            });
+            p.pop();
+        }
+        self.ui.deaf = deaf;
+        p.alpha = was;
+    }
+
+    /// Сколько секунд назад страница появилась вместе с раскрытием: от этого идут её движения внутри.
+    pub(super) fn went(&self, t: Tab) -> f32 {
+        let (v, g) = (&self.views[Open as usize], &self.pages[t as usize]);
+        if v.on && g.on { (self.now - v.since.max(g.since)) as f32 } else { 9.0 }
     }
 
     fn idling(&mut self, p: &mut Paint, a: R) {
@@ -176,7 +332,8 @@ impl Isle {
 
     fn peeking(&mut self, p: &mut Paint, a: R) {
         let (now, y, was) = (self.now, TOP + 20.0, p.alpha);
-        let went = if self.peek.on { (now - self.peek.since) as f32 } else { 9.0 };
+        let v = &self.views[Peek as usize];
+        let went = if v.on { (now - v.since) as f32 } else { 9.0 };
         // части всплывают по очереди
         let rise = |p: &mut Paint, wait: f32| {
             let k = bend(OUT, (went - wait) / 0.5);

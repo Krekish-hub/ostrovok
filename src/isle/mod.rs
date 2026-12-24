@@ -1,9 +1,8 @@
-//! Островок без веб-страницы. Рисует то же, что рисовала страница, и слушает те же сообщения.
-//! Пока умеет покой: часы, кольцо, таймер, полоски музыки, питомца и наведение. Остальное переезжает по частям,
-//! поэтому на столе по-прежнему живёт островок-страница, а этот открывается только для проверок (`--isle`).
+//! Островок: что показывать, какого размера, куда попало нажатие. Как это выглядит, лежит в `draw.rs`,
+//! общие кнопки в `ui.rs`, а каждая вкладка и плашка в своём файле.
 #![allow(dead_code)]
 use crate::bar::when::Moment;
-use crate::paint::{Paint, C};
+use crate::paint::{mix, Glide, Paint, C};
 use anim::*;
 use cover::Cover;
 use pet::Pet;
@@ -14,10 +13,21 @@ use windows::Win32::Foundation::HWND;
 mod anim;
 mod cover;
 mod draw;
+mod home;
+mod launch;
+mod loud;
+mod options;
 mod pet;
+mod pops;
+mod shelf;
+mod tune;
+mod ui;
 mod window;
+mod yard;
+use ui::{Carry, Key, Kind, Part, Ui};
 #[cfg(debug_assertions)]
 pub use window::serve;
+pub use window::{pics, tell, Host};
 
 /// Отступ от верха экрана.
 const TOP: f32 = 8.0;
@@ -45,6 +55,9 @@ pub struct Spot {
 #[derive(Clone, Copy, PartialEq, Debug)]
 struct Look {
     bg: C,
+    /// Цвет переключателей и цвет полки: по умолчанию зелёный и синий, иначе один выбранный.
+    main: C,
+    shelf: C,
     /// Во сколько раз углы острее обычных.
     round: f32,
     light: C,
@@ -55,11 +68,15 @@ struct Look {
 impl Look {
     fn read(v: &Value) -> Look {
         const BG: [C; 6] = [0x000000ff, 0x18191eff, 0x0c1533ff, 0x20112fff, 0x0a2019ff, 0x0b0b0fbd];
+        const ACC: [C; 5] = [0x5b9dffff, 0xa98bffff, 0xff7eb6ff, 0xffa04dff, 0x3fcfc0ff];
         const LIGHT: [C; 3] = [0xffffff00, 0xffffff12, 0xffffff26];
         const MOVES: [[(f32, f32); 2]; 3] = [[(230.0, 30.0), (330.0, 36.0)], [(260.0, 23.0), (330.0, 31.0)], [(300.0, 17.0), (330.0, 24.0)]];
         let n = |k: &str, d: usize| v[k].as_u64().map_or(d, |n| n as usize);
+        let acc = n("acc", 0).checked_sub(1).and_then(|n| ACC.get(n)).copied();
         Look {
             bg: BG.get(n("bg", 0)).copied().unwrap_or(BG[0]),
+            main: acc.unwrap_or(GOOD),
+            shelf: acc.unwrap_or(0x6ea8ffff),
             round: if n("round", 0) == 1 { 0.58 } else { 1.0 },
             light: LIGHT.get(n("light", 1)).copied().unwrap_or(LIGHT[1]),
             moves: MOVES.get(n("move", 1)).copied().unwrap_or(MOVES[1]),
@@ -67,10 +84,91 @@ impl Look {
     }
 }
 
+/// Что сейчас на островке: покой, наведение, раскрытая вкладка или плашка.
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Scene {
     Idle,
     Peek,
+    Track,
+    Open,
+    Drop,
+    Note,
+    Vol,
+    Bright,
+    Power,
+    Device,
+    Update,
+    Done,
+}
+use Scene::*;
+const SCENES: [Scene; 12] = [Idle, Peek, Track, Open, Drop, Note, Vol, Bright, Power, Device, Update, Done];
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Tab {
+    Start,
+    Home,
+    Music,
+    Timer,
+    Shelf,
+    Notes,
+    Settings,
+    Look,
+    Pet,
+    Wall,
+    Dock,
+    Rings,
+}
+const TABS: [Tab; 12] = [Tab::Start, Tab::Home, Tab::Music, Tab::Timer, Tab::Shelf, Tab::Notes, Tab::Settings, Tab::Look, Tab::Pet, Tab::Wall, Tab::Dock, Tab::Rings];
+
+impl Tab {
+    /// Открывается из настроек: в шапке горят они.
+    fn inner(self) -> bool {
+        self as usize > Tab::Settings as usize
+    }
+}
+
+/// Вкладка: приезжает сбоку из размытия, прошлая уезжает в другую сторону.
+struct Page {
+    on: bool,
+    since: f64,
+    seen: Tw,
+    soft: Tw,
+    by: Tw,
+}
+
+impl Page {
+    fn new(on: bool) -> Page {
+        Page { on, since: -9.0, seen: Tw::at(on as u8 as f32), soft: Tw::at(if on { 0.0 } else { 4.0 }), by: Tw::at(if on { 0.0 } else { 14.0 }) }
+    }
+
+    /// `side`: с какой стороны от открытой вкладки стоит эта, -14 или 14.
+    fn show(&mut self, now: f64, on: bool, side: f32, still: bool) {
+        if self.on == on {
+            if !on && !self.busy(now) {
+                self.by = Tw::at(side);
+            }
+            return;
+        }
+        self.on = on;
+        if on {
+            self.since = now;
+        }
+        if still {
+            *self = Page::new(on);
+        } else if on {
+            self.seen.go(now, 1.0, 0.28, 0.05, EASE);
+            self.soft.go(now, 0.0, 0.3, 0.0, EASE);
+            self.by.go(now, 0.0, 0.45, 0.0, OUT);
+        } else {
+            self.seen.go(now, 0.0, 0.12, 0.0, EASE);
+            self.soft.go(now, 4.0, 0.2, 0.0, EASE);
+            self.by.go(now, side, 0.2, 0.0, EASE);
+        }
+    }
+
+    fn busy(&self, now: f64) -> bool {
+        [&self.seen, &self.soft, &self.by].iter().any(|t| t.busy(now)) || self.on && now < self.since + 1.1
+    }
 }
 
 /// Содержимое одного размера: проявляется из размытия и уходит в него.
@@ -218,6 +316,26 @@ enum Due {
     /// После паузы музыка ещё полминуты на виду.
     Calm,
     Party,
+    /// Плашке пора уйти.
+    Pop,
+    /// Курсор ушёл: свернуть раскрытый островок.
+    Leave,
+    /// Колесо остановилось.
+    Wheel,
+    /// Полку открыли броском, а курсор мог уже уйти.
+    Forget,
+    /// Своё дело вкладки: придёт в её `…_due` с этим номером.
+    Own(Part, u8),
+}
+
+/// Что держат мышью: место кнопки, она сама и откуда потянули.
+#[derive(Clone, Copy)]
+struct Grab {
+    a: crate::paint::R,
+    key: Key,
+    kind: Kind,
+    from: (f32, f32),
+    moved: bool,
 }
 
 struct Press {
@@ -251,8 +369,28 @@ pub struct Isle {
     sat: Spring,
     force: (f32, f32),
     scene: Scene,
-    idle: View,
-    peek: View,
+    tab: Tab,
+    /// Раскрыт на вкладке `tab`.
+    open: bool,
+    /// Плашка поверх всего остального.
+    pop: Option<Scene>,
+    /// К островку несут файл; файл прямо над ним.
+    near: bool,
+    over: bool,
+    views: [View; 12],
+    pages: [Page; 12],
+    ui: Ui,
+    pics: ui::Pics,
+    grab: Option<Grab>,
+    /// Цветной свет слева за содержимым.
+    glow: (C, Tw),
+    /// Датчики видеокарты и диска опрашивают.
+    sensing: bool,
+    /// Все настройки из `island.json`.
+    keep: Map<String, Value>,
+    /// Слабый компьютер: без размытия и мягких теней. Медленные кадры, все кадры и сколько раз подряд было плохо.
+    lite: bool,
+    slow: (u32, u32, f32),
     hover: bool,
     press: Tw,
     down: Option<Press>,
@@ -275,8 +413,17 @@ pub struct Isle {
     alive: bool,
     cover: Option<Cover>,
     bars: [f32; 4],
-    loud: f32,
+    peak: f32,
     hearing: bool,
+
+    pops: pops::Pops,
+    tune: tune::Tune,
+    house: home::House,
+    loud: loud::Loud,
+    launch: launch::Launch,
+    shelf: shelf::Shelf,
+    opts: options::Options,
+    yard: yard::Yard,
 
     pet: Pet,
     pet_on: bool,
@@ -298,9 +445,11 @@ impl Isle {
         let mut me = Isle {
             h, spot, act, still, born: Instant::now(), now: 0.0, last: 0.0, p: None, live: true, easy: 1, shown: false, solid: false, due: Vec::new(),
             look: Look::read(&Value::Null), w: Spring::at(140.0), tall: Spring::at(34.0), round: Spring::at(17.0), sat: Spring::at(0.0), force: (260.0, 23.0),
-            scene: Scene::Idle, idle: View::new(true), peek: View::new(false), hover: false, press: Tw::at(1.0), down: None, lit: Tw::at(0.0), mouse: (0.0, 0.0),
+            scene: Idle, tab: Tab::Home, open: false, pop: None, near: false, over: false, views: SCENES.map(|s| View::new(s == Idle)), pages: TABS.map(|t| Page::new(t == Tab::Home)),
+            ui: Ui::default(), pics: Default::default(), grab: None, glow: (0, Tw::at(0.0)), sensing: false, keep: keep.clone(), lite: false, slow: (0, 0, 0.0), hover: false, press: Tw::at(1.0), down: None, lit: Tw::at(0.0), mouse: (0.0, 0.0),
             clock: Roll::default(), left: Roll::default(), date: String::new(), vals: Vec::new(), rings: None, sys: Value::Null, ring: (Tw::at(0.0), GOOD), timer: None, hand: Tw::at(100.0),
-            media: false, playing: false, alive: false, cover: None, bars: [0.2; 4], loud: 1.0, hearing: false,
+            media: false, playing: false, alive: false, cover: None, bars: [0.2; 4], peak: 1.0, hearing: false,
+            pops: Default::default(), tune: Default::default(), house: Default::default(), loud: Default::default(), launch: Default::default(), shelf: Default::default(), opts: Default::default(), yard: Default::default(),
             pet: Pet::new("cloud", "none"), pet_on: true, love: Map::new(), stroked: (0.0, 0.0), played: -9.0, tapped: -9.0, luck: 0x9e3779b9 ^ std::process::id(),
             #[cfg(debug_assertions)]
             fixed: None,
@@ -309,6 +458,7 @@ impl Isle {
             #[cfg(debug_assertions)]
             back: None,
         };
+        me.ui.still = still;
         keep.iter().for_each(|(k, v)| me.kept(k, v));
         me.tick();
         me.wake();
@@ -348,6 +498,22 @@ impl Isle {
                 Due::Clock => self.tick(),
                 Due::Timer => self.count(),
                 Due::Blink => self.blink(),
+                Due::Pop if self.hover && self.pop == Some(Note) => self.popup(Note, 1.2),
+                Due::Pop => self.unpop(),
+                Due::Leave | Due::Forget if self.hover => {}
+                Due::Leave if self.launch_stays() => {}
+                Due::Leave | Due::Forget => self.shut(),
+                Due::Wheel => self.wheel_over(),
+                Due::Own(part, n) => match part {
+                    Part::Pops => self.pops_due(n),
+                    Part::Tune => self.tune_due(n),
+                    Part::Home => self.home_due(n),
+                    Part::Launch => self.launch_due(n),
+                    Part::Shelf => self.shelf_due(n),
+                    Part::Options => self.options_due(n),
+                    Part::Yard => self.yard_due(n),
+                    Part::Nav | Part::Loud => {}
+                },
                 Due::Nap if self.hover || self.hearing => self.wake(),
                 Due::Nap => {
                     self.pet.sleep(self.now, true);
@@ -375,20 +541,47 @@ impl Isle {
     /// Приводит сцену, размер и место питомца в соответствие с тем, что происходит.
     fn go(&mut self) {
         let (now, still) = (self.now, self.still);
-        let (timing, music) = (self.timer.is_some(), self.alive && self.timer.is_none());
-        self.scene = if self.hover { Scene::Peek } else { Scene::Idle };
+        let (timing, music) = (self.timer.is_some(), self.music_on());
+        if self.tab == Tab::Music && !self.media {
+            self.tab = Tab::Home;
+        }
+        let was = self.scene;
+        self.scene = match self.pop {
+            _ if self.near && !(self.open && self.tab == Tab::Shelf) => Drop,
+            Some(s) => s,
+            None if self.open => Open,
+            None if self.hover && music => Track,
+            None if self.hover => Peek,
+            None => Idle,
+        };
         let pet = self.pet_on as u8 as f32;
         let (w, h, round) = match self.scene {
-            Scene::Idle if timing => (176.0 + 18.0 * pet, 34.0, 17.0),
-            Scene::Idle if music => (152.0 + 18.0 * pet, 34.0, 17.0),
-            Scene::Idle => (124.0 + 16.0 * pet, 34.0, 17.0),
-            Scene::Peek if timing => (288.0 + 32.0 * pet, 40.0, 20.0),
-            Scene::Peek => (268.0 + 32.0 * pet, 40.0, 20.0),
+            Idle if timing => (176.0 + 18.0 * pet, 34.0, 17.0),
+            Idle if music => (152.0 + 18.0 * pet, 34.0, 17.0),
+            Idle => (124.0 + 16.0 * pet, 34.0, 17.0),
+            Peek if timing => (288.0 + 32.0 * pet, 40.0, 20.0),
+            Peek => (268.0 + 32.0 * pet, 40.0, 20.0),
+            Track => (364.0, 56.0, 28.0),
+            Open => (404.0, 50.0 + self.page_tall(), 30.0),
+            Drop if self.over => (356.0, 92.0, 32.0),
+            Drop => (340.0, 84.0, 30.0),
+            Note => (380.0, 74.0, 28.0),
+            Vol | Bright => (260.0, 40.0, 20.0),
+            Power => (270.0, 40.0, 20.0),
+            Device => (320.0, 64.0, 30.0),
+            Update => (392.0, 72.0, 30.0),
+            Done => (350.0, 72.0, 30.0),
         };
-        self.idle.show(now, self.scene == Scene::Idle, still);
-        self.peek.show(now, self.scene == Scene::Peek, still);
-        let out = if timing && self.alive { 100.0 } else { 0.0 };
-        if (self.w.to, self.tall.to, self.sat.to) != (w, h, out) {
+        for (n, v) in self.views.iter_mut().enumerate() {
+            v.show(now, n == self.scene as usize, still);
+        }
+        let at = self.tab as usize;
+        for (n, v) in self.pages.iter_mut().enumerate() {
+            v.show(now, n == at, if n < at { -14.0 } else { 14.0 }, still);
+        }
+        let out = if timing && self.alive && matches!(self.scene, Idle | Peek) { 100.0 } else { 0.0 };
+        let open = (was == Open) != (self.scene == Open);
+        if open || (self.w.to, self.tall.to, self.sat.to) != (w, h, out) {
             if (self.w.to, self.tall.to) != (w, h) {
                 self.force = self.look.moves[(w * h <= self.w.to * self.tall.to) as usize];
             }
@@ -398,7 +591,22 @@ impl Isle {
             }
             self.tell_size();
         }
-        let hearing = self.playing && music && self.scene == Scene::Idle;
+        let glow = match self.scene {
+            Note => Some(0xffffff14),
+            Update => Some(0x6ea8ff30),
+            Device => Some(self.device_glow()),
+            Drop => Some(if self.over { 0x6ea8ff40 } else { 0x6ea8ff1c }),
+            Power => Some(if self.sys["ac"] == true { 0x3ddc7530 } else { 0xff5d5530 }),
+            Done => Some(0xffa63038),
+            Track => self.tune_glow(),
+            Open if self.tab == Tab::Music => self.tune_glow(),
+            _ => None,
+        };
+        if let Some(c) = glow {
+            self.glow.0 = c;
+        }
+        self.glow.1.go(now, glow.is_some() as u8 as f32, if still { 0.0 } else { 0.6 }, 0.0, EASE);
+        let hearing = self.playing && (self.scene == Track || self.scene == Idle && music || self.scene == Open && self.tab == Tab::Music);
         if hearing != self.hearing {
             self.hearing = hearing;
             (self.act)(json!({"t": "meter", "on": hearing}));
@@ -406,25 +614,211 @@ impl Isle {
         if !hearing {
             self.pet.sway = (0.0, 0.0);
         }
+        let sensing = self.wants_sense();
+        if sensing != self.sensing {
+            self.sensing = sensing;
+            self.ask(json!({"t": "sense", "on": sensing}));
+        }
         self.settle();
+        self.tune_scene();
+        self.launch_scene(self.scene == Open && self.tab == Tab::Start);
         self.live = true;
+    }
+
+    /// Музыка на виду, и место не занял таймер.
+    fn music_on(&self) -> bool {
+        self.alive && self.timer.is_none()
+    }
+
+    /// Высота открытой вкладки без шапки.
+    fn page_tall(&self) -> f32 {
+        match self.tab {
+            Tab::Start => 232.0,
+            Tab::Shelf => match self.shelf_rows().min(2) {
+                0 => 104.0,
+                n => n as f32 * 86.0 + 50.0,
+            },
+            Tab::Home if self.loud.bright.is_none() => 128.0,
+            Tab::Home => 164.0,
+            Tab::Music => 154.0,
+            Tab::Timer => 120.0,
+            Tab::Notes => match self.notes_count().min(3) {
+                0 => 104.0,
+                n => n as f32 * 46.0 + 6.0,
+            },
+            Tab::Settings => 241.0,
+            Tab::Look => 192.0,
+            Tab::Pet => 195.0,
+            Tab::Wall => 214.0,
+            Tab::Dock => 159.0,
+            Tab::Rings => 32.0 + 51.0 * self.vals.len().div_ceil(3) as f32,
+        }
+    }
+
+    /// Кружки, которые показываем в «Обзоре», до четырёх.
+    fn shown_rings(&self) -> Vec<&'static str> {
+        let has = |id: &&str| self.vals.iter().any(|g| g.0 == *id);
+        match &self.rings {
+            None => ["cpu", "ram", "mouse", "batt"].into_iter().filter(has).collect(),
+            Some(l) => l.iter().filter_map(|id| GAUGES.into_iter().find(|g| g == id)).filter(has).take(4).collect(),
+        }
+    }
+
+    /// Датчики видеокарты и диска опрашиваем, только пока они на виду.
+    fn wants_sense(&self) -> bool {
+        let deep = |id: &String| ["temp", "gpu", "fan", "vram", "disk"].contains(&id.as_str());
+        let picked = self.rings.as_deref().unwrap_or(&[]);
+        let open = self.scene == Open;
+        open && self.tab == Tab::Rings || open && self.tab == Tab::Home && picked.iter().any(deep) || picked.first().is_some_and(deep)
+    }
+
+    /// Просьба программе.
+    fn ask(&self, v: Value) {
+        (self.act)(v);
+    }
+
+    /// Запомнить настройку: и здесь, и в файле.
+    fn store(&mut self, k: &str, v: Value) {
+        self.ask(json!({"t": "keeps", "k": k, "v": v}));
+        self.keep.insert(k.into(), v);
+    }
+
+    /// Настройка, если она записана.
+    fn pref(&self, k: &str) -> &Value {
+        self.keep.get(k).unwrap_or(&Value::Null)
+    }
+
+    /// Настройка «да или нет».
+    fn flag(&self, k: &str, usual: bool) -> bool {
+        self.pref(k).as_bool().unwrap_or(usual)
+    }
+
+    /// Нижняя панель сама настроек не читает: закреплённые программы и вид рассказываем ей.
+    fn share(&self) {
+        self.ask(json!({"t": "keep", "pins": self.pref("pins"), "look": self.whole("look"), "dock": self.whole("dock")}));
+    }
+
+    /// Настройка из нескольких частей вместе с обычными значениями тех, которых не трогали.
+    fn whole(&self, k: &str) -> Value {
+        let mut all = match k {
+            "look" => json!({"bg": 0, "acc": 0, "size": 0, "round": 0, "light": 1, "move": 1}),
+            "dock" => json!({"hide": true, "size": 1, "grow": 2}),
+            "wall" => json!({"id": "none", "tone": 0, "calm": false}),
+            _ => json!({}),
+        };
+        if let (Some(all), Some(own)) = (all.as_object_mut(), self.pref(k).as_object()) {
+            own.iter().for_each(|(k, v)| drop(all.insert(k.clone(), v.clone())));
+        }
+        all
+    }
+
+    /// Первое, что островок просит у программы: всё, что зависит от его настроек.
+    fn hello(&self) {
+        self.tell_size();
+        self.ask(json!({"t": "ready"}));
+        let size = self.whole("look")["size"].as_u64().unwrap_or(0) as usize;
+        if size > 0 {
+            self.ask(json!({"t": "zoom", "k": ZOOMS.get(size).unwrap_or(&1.0)}));
+        }
+        let wall = self.whole("wall");
+        if wall["id"] != "none" {
+            self.ask(json!({"t": "wall", "id": wall["id"], "tone": wall["tone"], "calm": wall["calm"]}));
+        }
+        let (x, screen) = (self.pref("shift").as_f64().unwrap_or(0.0), self.pref("screen").as_str().unwrap_or(""));
+        if x != 0.0 || !screen.is_empty() {
+            self.ask(json!({"t": "move", "x": x, "screen": screen}));
+        }
+        self.ask(json!({"t": "update", "do": "auto", "on": self.flag("upd", true)}));
+        if self.flag("win", false) {
+            self.ask(json!({"t": "instead", "on": true}));
+        }
+        self.share();
+        // «win» вернёт панель Windows, если прошлый запуск оборвался
+        self.ask(json!({"t": "taskbar", "mode": self.bar_mode()}));
+    }
+
+    /// Что внизу экрана: «win», «none» или «dock».
+    fn bar_mode(&self) -> &'static str {
+        match self.pref("bar").as_str() {
+            Some("none") => "none",
+            Some("dock") => "dock",
+            _ => "win",
+        }
+    }
+
+    // ---------- вкладки и плашки ----------
+
+    /// Раскрыть на вкладке.
+    fn show(&mut self, tab: Tab) {
+        (self.tab, self.open, self.pop) = (tab, true, None);
+        self.never(Due::Pop);
+        match tab {
+            Tab::Notes => self.notes_seen(),
+            Tab::Shelf => self.shelf_check(),
+            _ => {}
+        }
+        self.go();
+    }
+
+    /// Свернуть.
+    fn shut(&mut self) {
+        self.never(Due::Leave);
+        if std::mem::take(&mut self.open) {
+            self.go();
+        }
+    }
+
+    /// Плашка на `long` секунд, 0: пока не закроют. Таймер важнее остальных, а «Пуск» не прерываем на полуслове.
+    fn popup(&mut self, s: Scene, long: f64) {
+        if s != Done && (self.pop == Some(Done) || self.launch_held()) {
+            return;
+        }
+        self.pop = Some(s);
+        self.never(Due::Pop);
+        if long > 0.0 {
+            self.later(Due::Pop, long);
+        }
+        self.go();
+    }
+
+    fn unpop(&mut self) {
+        self.never(Due::Pop);
+        if self.pop.take().is_some() {
+            self.go();
+        }
+    }
+
+    /// Островок занят чем-то, что человек сейчас смотрит: с мелочами не лезем.
+    fn engaged(&self) -> bool {
+        self.open || self.near || self.pop.is_some_and(|s| s != Track)
     }
 
     /// Где островок ловит мышь.
     fn tell_size(&self) {
-        (self.act)(json!({"t": "rect", "w": self.w.to, "h": self.tall.to, "right": if self.sat.to > 0.0 { 42 } else { 0 }, "open": false}));
+        (self.act)(json!({"t": "rect", "w": self.w.to, "h": self.tall.to, "right": if self.sat.to > 0.0 { 42 } else { 0 }, "open": self.scene == Open}));
     }
 
     /// Сажает питомца на его место. Место считаем от конечной ширины: сам островок ещё только растёт.
     fn settle(&mut self) {
         let clock = |me: &mut Isle, size| me.p.as_mut().map_or(36.0, |p| draw::wide(p, "00:00", size));
-        let at = self.pet_on.then(|| match self.scene {
-            Scene::Idle => {
-                let art = if self.alive && self.timer.is_none() { 24.0 } else { 0.0 };
-                (13.0 + art + clock(self, draw::CLOCK) + 6.0 + 12.0 - self.w.to / 2.0, 17.0, 24.0)
+        let at = match self.scene {
+            _ if !self.pet_on => None,
+            Idle => {
+                let art = if self.music_on() { 24.0 } else { 0.0 };
+                Some((13.0 + art + clock(self, draw::CLOCK) + 6.0 + 12.0 - self.w.to / 2.0, 17.0, 24.0))
             }
-            Scene::Peek => (16.0 + clock(self, draw::LARGE) + 7.0 + 14.0 - self.w.to / 2.0, 20.0, 28.0),
-        });
+            Peek => Some((16.0 + clock(self, draw::LARGE) + 7.0 + 14.0 - self.w.to / 2.0, 20.0, 28.0)),
+            Track => self.track_nest(),
+            Open => match self.tab {
+                Tab::Pet => Some(self.yard_nest()),
+                Tab::Home if self.shown_rings().len() < 4 => self.home_nest(),
+                _ => self.nav_nest(),
+            },
+            _ => None,
+        };
+        if self.yard_holds() {
+            return;
+        }
         // на целой точке экрана рисунок резче
         let k = self.spot.scale;
         self.pet.sit(self.now, at.map(|(x, y, side)| ((x * k).round() / k, y, side)), self.still);
@@ -433,11 +827,22 @@ impl Isle {
     // ---------- показания ----------
 
     fn gauge(&mut self, id: &'static str, v: Option<f32>, c: Option<C>) {
-        self.vals.retain(|g| g.0 != id);
-        if let Some(v) = v {
-            self.vals.push((id, Gauge { v, tone: c.unwrap_or_else(|| tone(id, v)) }));
+        let had = self.vals.len();
+        let new = v.map(|v| (id, Gauge { v, tone: c.unwrap_or_else(|| tone(id, v)) }));
+        match (self.vals.iter().position(|g| g.0 == id), new) {
+            (Some(n), Some(g)) => {
+                // показания на виду: в раскрытом «Обзоре» и на странице кружков
+                self.live |= self.vals[n] != g && self.scene == Open && matches!(self.tab, Tab::Home | Tab::Rings);
+                self.vals[n] = g;
+            }
+            (Some(n), None) => drop(self.vals.remove(n)),
+            (None, Some(g)) => self.vals.push(g),
+            (None, None) => {}
         }
         self.main_ring();
+        if had != self.vals.len() && self.scene == Open {
+            self.go();
+        }
     }
 
     /// Показание для кольца: заряд ноутбука, а если выбор меняли, то первое выбранное.
@@ -495,9 +900,10 @@ impl Isle {
         let left = t.left(unix());
         if left <= 0.0 {
             self.timer = None;
-            (self.act)(json!({"t": "keeps", "k": "timer", "v": null}));
+            self.store("timer", Value::Null);
             self.never(Due::Timer);
-            return self.go();
+            self.go();
+            return self.rang();
         }
         let slow = !self.still;
         self.left.set(self.now, &span((left / 1000.0).ceil() as u64), slow);
@@ -574,7 +980,7 @@ impl Isle {
         let was = self.love.get(&self.pet.id).and_then(|v| v.as_u64()).unwrap_or(0);
         let new = (was + n).min(999);
         self.love.insert(self.pet.id.clone(), json!(new));
-        (self.act)(json!({"t": "keeps", "k": "pet.love", "v": self.love}));
+        self.store("pet.love", json!(self.love));
         if level(new) > level(was) {
             self.later(Due::Party, 0.3);
         }
@@ -621,15 +1027,21 @@ impl Isle {
             return;
         }
         self.hover = on;
+        self.never(Due::Leave);
         if on && self.sys.is_object() {
             self.system(true);
         }
         if !on {
             self.lit.go(self.now, 0.0, 0.5, 0.0, EASE);
             self.pet.look(self.now, 0.0, 0.0);
+            self.yard_let_go();
+            self.ui.over = None;
+            if self.open {
+                self.later(Due::Leave, 0.45);
+            }
         }
         self.go();
-        if on {
+        if on && !self.open && self.pop.is_none() && !self.near {
             if !self.still {
                 // лёгкий толчок навстречу курсору
                 self.w.v += 420.0;
@@ -639,11 +1051,39 @@ impl Isle {
         }
     }
 
+    /// Точка сцены под курсором: в этих точках рисуется всё и лежат кнопки.
+    fn point(&self) -> (f32, f32) {
+        (STAGE.0 / 2.0 + self.mouse.0, TOP + self.mouse.1)
+    }
+
     /// `x` от середины островка, `y` от его верха.
     fn moved(&mut self, x: f32, y: f32) {
         let was = std::mem::replace(&mut self.mouse, (x, y));
+        let at = self.point();
+        if let Some(mut g) = self.grab {
+            self.ui.over = self.ui.at(at, false).map(|h| h.1);
+            match g.kind {
+                Kind::Slide => self.slid(g.key, slide(g.a, at.0), false),
+                Kind::Carry => {
+                    if !g.moved && (at.0 - g.from.0).hypot(at.1 - g.from.1) > 6.0 {
+                        g.moved = true;
+                        self.grab = Some(g);
+                        self.carried(g.key, Carry::Start, g.from);
+                    }
+                    if g.moved && self.grab.is_some() {
+                        self.carried(g.key, Carry::Move, at);
+                    }
+                }
+                _ => {}
+            }
+            self.live = true;
+            return;
+        }
         if let Some(d) = &mut self.down {
-            if !d.moved && (x - d.x).abs() >= 8.0 {
+            if d.pet && self.open {
+                return self.yard_carry(at);
+            }
+            if !d.moved && !self.open && (x - d.x).abs() >= 8.0 {
                 d.moved = true;
                 self.press.go(self.now, 1.0, 0.4, 0.0, OUT);
             }
@@ -655,6 +1095,7 @@ impl Isle {
         if !self.hover {
             return;
         }
+        self.ui.over = self.ui.at(at, false).map(|h| h.1);
         self.lit.go(self.now, 1.0, 0.5, 0.0, EASE);
         if self.pet.on {
             let (px, py, _) = self.pet.place();
@@ -676,21 +1117,48 @@ impl Isle {
     }
 
     fn pressed(&mut self, x: f32, y: f32) {
-        if self.inside(x, y) {
-            self.down = Some(Press { x, y, pet: self.pet.has(x, y), moved: false });
+        self.mouse = (x, y);
+        self.live = true;
+        let (at, pet) = (self.point(), self.pet.has(x, y));
+        if let Some((a, key, kind)) = self.ui.at(at, false).filter(|_| !pet) {
+            (self.ui.held, self.ui.over) = (Some(key), Some(key));
+            self.grab = Some(Grab { a, key, kind, from: at, moved: false });
+            if kind == Kind::Slide {
+                self.slid(key, slide(a, at.0), false);
+            }
+        } else if self.inside(x, y) {
+            self.down = Some(Press { x, y, pet, moved: false });
             if !self.still {
                 self.press.go(self.now, 0.965, 0.12, 0.0, OUT);
             }
-        } else if self.sat.to > 0.0 && (x - self.w.to / 2.0 - 25.0).hypot(y - 17.0) <= 17.0 {
-            self.open("music");
+        } else if self.on_sat(x, y) {
+            self.show(Tab::Music);
         }
-        self.live = true;
+    }
+
+    /// Точка на кружке рядом с островком.
+    fn on_sat(&self, x: f32, y: f32) -> bool {
+        self.sat.to > 0.0 && (x - self.w.to / 2.0 - 25.0).hypot(y - 17.0) <= 17.0
     }
 
     fn released(&mut self, x: f32, y: f32) {
+        self.mouse = (x, y);
         self.press.go(self.now, 1.0, 0.4, 0.0, OUT);
         self.live = true;
+        let at = self.point();
+        if let Some(g) = self.grab.take() {
+            self.ui.held = None;
+            return match g.kind {
+                Kind::Slide => self.slid(g.key, slide(g.a, at.0), true),
+                Kind::Carry if g.moved => self.carried(g.key, Carry::Drop, at),
+                _ if self.ui.at(at, false).is_some_and(|h| h.1 == g.key) => self.clicked(g.key),
+                _ => {}
+            };
+        }
         let Some(d) = self.down.take() else { return };
+        if d.pet && self.open && self.yard_put() {
+            return;
+        }
         if d.moved {
             return (self.act)(json!({"t": "drag", "grab": d.x, "end": true}));
         }
@@ -708,32 +1176,124 @@ impl Isle {
             }
             return;
         }
-        self.open(if self.timer.is_some() { "timer" } else if self.alive { "music" } else { "home" });
+        match self.pop {
+            Some(Note) => self.show(Tab::Notes),
+            Some(Power) => self.show(Tab::Home),
+            Some(Done) => {}
+            _ if self.open => {}
+            Some(Track) => self.show(Tab::Music),
+            _ => self.show(if self.timer.is_some() { Tab::Timer } else if self.alive { Tab::Music } else { Tab::Home }),
+        }
     }
 
     /// Нажатие прервали: мышь забрало другое окно.
     fn lost(&mut self) {
+        if let Some(g) = self.grab.take() {
+            self.ui.held = None;
+            match g.kind {
+                Kind::Slide => self.slid(g.key, slide(g.a, self.point().0), true),
+                Kind::Carry if g.moved => self.carried(g.key, Carry::Lost, self.point()),
+                _ => {}
+            }
+            self.live = true;
+        }
         if let Some(d) = self.down.take() {
             self.press.go(self.now, 1.0, 0.4, 0.0, OUT);
             if d.moved {
                 (self.act)(json!({"t": "drag", "grab": d.x, "end": true}));
             }
+            self.yard_let_go();
             self.live = true;
         }
     }
 
-    /// Раскрытого островка здесь ещё нет: просьбу слышит программа.
-    fn open(&self, tab: &str) {
-        (self.act)(json!({"t": "open", "tab": tab}));
+    /// Отпустить кнопку мыши без последствий: дальше ею займётся перетаскивание Windows.
+    fn unhand(&mut self) {
+        (self.grab, self.ui.held) = (None, None);
+        self.free_mouse();
+        self.live = true;
+    }
+
+    /// Средняя кнопка: пауза.
+    fn middle(&mut self, x: f32, y: f32) {
+        if self.media && (self.inside(x, y) || self.on_sat(x, y)) {
+            self.toggle();
+            if !self.open && !matches!(self.pop, Some(Note | Done)) {
+                self.popup(Track, 1.5);
+            }
+        }
+    }
+
+    /// Правая кнопка.
+    fn second(&mut self, x: f32, y: f32) {
+        self.mouse = (x, y);
+        if let Some((_, k, _)) = self.ui.at(self.point(), false).filter(|h| h.1 .0 == Part::Launch) {
+            self.launch_second(k);
+            self.live = true;
+        }
+    }
+
+    fn clicked(&mut self, k: Key) {
+        match k.0 {
+            Part::Nav => self.show(TABS[k.2]),
+            Part::Pops => self.pops_click(k),
+            Part::Tune => self.tune_click(k),
+            Part::Home => self.home_click(k),
+            Part::Loud => self.loud_click(k),
+            Part::Launch => self.launch_click(k),
+            Part::Shelf => self.shelf_click(k),
+            Part::Options => self.options_click(k),
+            Part::Yard => self.yard_click(k),
+        }
+        self.live = true;
+    }
+
+    /// Ползунок `k` стоит на доле `x`. `done`: отпустили.
+    fn slid(&mut self, k: Key, x: f32, done: bool) {
+        match k.0 {
+            Part::Loud => self.loud_slid(k, x, done),
+            Part::Tune => self.tune_slid(k, x, done),
+            _ => {}
+        }
+        self.live = true;
+    }
+
+    fn carried(&mut self, k: Key, what: Carry, at: (f32, f32)) {
+        match k.0 {
+            Part::Launch => self.launch_carry(k, what, at),
+            Part::Shelf => self.shelf_carry(k, what, at),
+            _ => {}
+        }
+        self.live = true;
+    }
+
+    /// Крутят список `k`; `d` в долях щелчка (120), вверх больше нуля.
+    fn scrolled(&mut self, k: Key, d: f32) {
+        match k.0 {
+            Part::Launch => self.launch_scroll(k, d),
+            Part::Shelf => self.shelf_scroll(k, d),
+            Part::Options => self.options_scroll(k, d),
+            Part::Yard => self.yard_scroll(k, d),
+            _ => {}
+        }
+        self.live = true;
     }
 
     // ---------- сообщения ----------
 
     fn kept(&mut self, k: &str, v: &Value) {
+        self.keep.insert(k.into(), v.clone());
         match k {
             "look" => {
                 self.look = Look::read(v);
                 self.live = true;
+            }
+            // через неделю проверим заново
+            "lite" => {
+                self.lite = unix() - v.as_f64().unwrap_or(0.0) < 7.0 * 864e5;
+                if let Some(p) = &mut self.p {
+                    p.plain = self.lite;
+                }
             }
             "pet" => self.pet_on = v != false,
             "pet.id" => self.pet.dress(v.as_str().unwrap_or("cloud"), &self.pet.wear.clone()),
@@ -744,6 +1304,7 @@ impl Isle {
                 self.main_ring();
             }
             "timer" => self.set_timer(Timer::read(v)),
+            "files" => self.shelf_kept(v),
             _ => return,
         }
         self.live = true;
@@ -751,22 +1312,72 @@ impl Isle {
 
     fn heard(&mut self, v: &Value) {
         let n = |k: &str| v[k].as_f64().map(|v| v as f32);
+        let on = v["on"] == true;
         match v["t"].as_str().unwrap_or("") {
-            "hover" => self.hover(v["on"] == true),
+            "hover" => {
+                self.never(Due::Own(Part::Shelf, 0));
+                self.hover(on);
+            }
+            "near" => {
+                self.over &= v["catch"] == true;
+                self.shelf.hint = on;
+                self.near = on || self.over;
+                self.go();
+            }
+            "over" => {
+                self.over = on;
+                self.near = self.shelf.hint || on;
+                self.go();
+            }
+            "drop" => {
+                (self.shelf.hint, self.near, self.over) = (false, false, false);
+                if self.pop != Some(Done) {
+                    self.show(Tab::Shelf);
+                }
+                self.shelf_heard(v);
+                self.go();
+                self.later(Due::Forget, 2.5);
+            }
+            "file" | "gone" | "dragged" => self.shelf_heard(v),
             "keeps" => {
                 self.kept(v["k"].as_str().unwrap_or(""), &v["v"]);
                 self.go();
             }
+            "place" => {
+                self.store("shift", v["x"].clone());
+                self.store("screen", v["screen"].clone());
+            }
             "sys" => {
-                self.sys = v.clone();
+                let was = std::mem::replace(&mut self.sys, v.clone());
                 self.system(self.hover);
+                if was.is_object() {
+                    self.power_told(&was);
+                }
             }
             "sense" => ["temp", "gpu", "fan", "vram", "disk"].into_iter().for_each(|id| self.gauge(id, n(id), None)),
-            "mouse" if v["asleep"] != true => self.gauge("mouse", n("v"), (v["charging"] == true).then_some(GOOD)),
-            "media" => self.music(v),
+            "mouse" if v["asleep"] != true => {
+                self.gauge("mouse", n("v"), (v["charging"] == true).then_some(GOOD));
+                self.pops_heard(v);
+            }
+            "vol" | "bright" => self.loud_heard(v),
+            "note" | "access" | "device" | "charge" | "update" | "version" => self.pops_heard(v),
+            "media" => {
+                self.music(v);
+                self.tune_heard(v);
+            }
             "lvl" if self.playing => self.level(n("v").unwrap_or(0.0)),
+            "hotkey" | "apps" | "icons" | "wins" | "nodock" | "stacks" | "pins" => self.launch_heard(v),
+            "autostart" => self.options_heard(v),
+            // программа просит раскрыться на вкладке (только проверки)
+            #[cfg(debug_assertions)]
+            "tab" => {
+                if let Some(t) = TABS.into_iter().find(|t| format!("{t:?}").to_lowercase() == v["id"].as_str().unwrap_or("")) {
+                    self.show(t);
+                }
+            }
             _ => {}
         }
+        self.live |= self.scene != Idle && v["t"] != "sys" && v["t"] != "lvl";
     }
 
     fn music(&mut self, v: &Value) {
@@ -791,8 +1402,8 @@ impl Isle {
         if self.still {
             return;
         }
-        self.loud = (self.loud * 0.99).max(v).max(8.0);
-        let x = v / self.loud;
+        self.peak = (self.peak * 0.99).max(v).max(8.0);
+        let x = v / self.peak;
         for (n, part) in [0.55, 0.8, 0.65, 0.45].into_iter().enumerate() {
             let to = 0.2 + 0.8 * x * x * (part + self.luck() * 0.45);
             let was = self.bars[n];
@@ -803,6 +1414,28 @@ impl Isle {
         self.live |= self.hearing;
     }
 
+    /// Слабый компьютер: замечаем рывки и убираем самое тяжёлое, размытие и мягкие тени.
+    fn judge(&mut self, dt: f32, busy: bool) {
+        if busy {
+            self.slow.0 += (dt > 0.028) as u32;
+            self.slow.1 += 1;
+            return;
+        }
+        let (slow, all) = (std::mem::take(&mut self.slow.0), std::mem::take(&mut self.slow.1));
+        // сразу после запуска подтормаживает у всех
+        if self.lite || all < 6 || self.now < 15.0 {
+            return;
+        }
+        self.slow.2 = if slow as f32 / all as f32 > 0.3 { self.slow.2 + 1.0 } else { (self.slow.2 - 0.5).max(0.0) };
+        if self.slow.2 >= 2.0 {
+            self.lite = true;
+            self.store("lite", json!(unix()));
+            if let Some(p) = &mut self.p {
+                p.plain = true;
+            }
+        }
+    }
+
     /// Шаг на `dt` секунд. true, пока что-то движется.
     fn step(&mut self, dt: f32) -> bool {
         let now = self.now;
@@ -810,14 +1443,28 @@ impl Isle {
         for s in [&mut self.w, &mut self.tall, &mut self.round, &mut self.sat] {
             busy |= s.go(dt, self.force);
         }
-        busy |= self.idle.busy(now) || self.peek.busy(now) || self.pet.busy(now);
-        busy |= self.press.busy(now) || self.lit.busy(now);
+        self.ui.now = now;
+        busy |= self.views.iter().any(|v| v.busy(now)) || self.pet.busy(now) || self.ui.busy();
+        busy |= self.press.busy(now) || self.lit.busy(now) || self.glow.1.busy(now);
+        if self.scene == Open || self.views[Open as usize].busy(now) {
+            busy |= self.pages.iter().any(|v| v.busy(now));
+        }
+        busy |= self.pops_step(dt) | self.tune_step(dt) | self.home_step(dt) | self.launch_step(dt) | self.shelf_step(dt) | self.options_step(dt) | self.yard_step(dt);
+        self.judge(dt, busy);
         // цифрам и стрелке таймера хватает половины частоты быстрого экрана
         if let Some(p) = &mut self.p {
             p.pace = if busy { 1 } else { self.easy };
         }
         busy | self.clock.busy(now) | (self.timer.is_some() && (self.hand.busy(now) || self.left.busy(now)))
     }
+}
+
+/// Масштаб для размеров «Обычный», «Крупнее» и «Крупный».
+const ZOOMS: [f32; 3] = [1.0, 1.12, 1.25];
+
+/// Какой доле ползунка соответствует точка `x`.
+fn slide(a: crate::paint::R, x: f32) -> f32 {
+    ((x - a.x) / a.w.max(1.0)).clamp(0.0, 1.0)
 }
 
 fn lucky(n: &mut u32) -> f32 {

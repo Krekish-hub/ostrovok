@@ -193,10 +193,12 @@ pub struct Paint {
     /// Прозрачные листы размером с окно, см. `pane`.
     pane: Option<ID2D1Bitmap1>,
     /// Листы под размытие, см. `mist`.
-    mists: [Option<ID2D1Bitmap1>; 3],
+    mists: [Option<ID2D1Bitmap1>; 6],
+    /// Слабый компьютер: без размытия и мягких теней.
+    pub plain: bool,
     haze: Option<ID2D1Effect>,
-    /// Кисть для `light` и её цвет.
-    lamp: Option<(C, ID2D1RadialGradientBrush)>,
+    /// Кисти для `light` по цветам.
+    lamps: HashMap<C, ID2D1RadialGradientBrush>,
     moved: Vec<Matrix3x2>,
     /// Холст для картинок, которые рисуются отдельно от кадра.
     aside: Option<ID2D1DeviceContext>,
@@ -270,7 +272,7 @@ impl Paint {
             let mut me = Paint {
                 scale, alpha: 1.0, frame: 0, pace: 1, free: Default::default(), size, d2, dc, swap, ready, _hold: (screen, target, visual), brush, round, write, fluent,
                 family: if fluent { "Segoe UI Variable Text" } else { "Segoe UI" }.into(),
-                formats: HashMap::new(), words: HashMap::new(), shapes: HashMap::new(), folders: HashMap::new(), casts: HashMap::new(), stills: Default::default(), pane: None, mists: Default::default(), haze: None, lamp: None, moved: Vec::new(), aside: None,
+                formats: HashMap::new(), words: HashMap::new(), shapes: HashMap::new(), folders: HashMap::new(), casts: HashMap::new(), stills: Default::default(), pane: None, mists: Default::default(), haze: None, plain: false, lamps: HashMap::new(), moved: Vec::new(), aside: None,
             };
             me.attach()?;
             Ok(me)
@@ -576,7 +578,7 @@ impl Paint {
 
     /// То, что `f` рисует внутри `a`, размытым на `soft` точек, как filter: blur. Звать вне `clip`.
     pub fn mist(&mut self, slot: usize, a: R, soft: f32, f: impl FnOnce(&mut Paint)) {
-        if soft < 0.08 {
+        if soft < 0.08 || self.plain {
             return f(self);
         }
         unsafe {
@@ -607,19 +609,22 @@ impl Paint {
         }
     }
 
-    /// Мягкое пятно света на прямоугольнике с круглыми углами: в середине цвет `c`, к краю сходит на нет.
-    pub fn light(&mut self, a: R, round: f32, (x, y): (f32, f32), far: f32, c: C) {
+    /// Мягкое пятно света на прямоугольнике с круглыми углами: в середине цвет `c`, на расстоянии `far` по ширине и высоте сходит на нет.
+    pub fn light(&mut self, a: R, round: f32, (x, y): (f32, f32), far: (f32, f32), c: C) {
         unsafe {
-            if self.lamp.as_ref().is_none_or(|l| l.0 != c) {
+            if !self.lamps.contains_key(&c) {
+                if self.lamps.len() > 12 {
+                    self.lamps.clear();
+                }
                 let stops = [D2D1_GRADIENT_STOP { position: 0.0, color: color(c, 1.0) }, D2D1_GRADIENT_STOP { position: 1.0, color: color(c & !255, 0.0) }];
                 let Ok(stops) = ID2D1RenderTarget::CreateGradientStopCollection(&self.dc, &stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP) else { return };
                 let Ok(b) = self.dc.CreateRadialGradientBrush(&Default::default(), None, &stops) else { return };
-                self.lamp = Some((c, b));
+                self.lamps.insert(c, b);
             }
-            let Some((_, b)) = &self.lamp else { return };
+            let b = &self.lamps[&c];
             b.SetCenter(Vector2 { X: x, Y: y });
-            b.SetRadiusX(far);
-            b.SetRadiusY(far);
+            b.SetRadiusX(far.0);
+            b.SetRadiusY(far.1);
             b.SetOpacity(self.alpha);
             self.dc.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: a.d2d(), radiusX: round, radiusY: round }, b);
         }

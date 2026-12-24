@@ -26,6 +26,7 @@ static INBOX: Mutex<VecDeque<In>> = Mutex::new(VecDeque::new());
 enum In {
     Say(Value),
     Art(Option<Cover>),
+    Pics(Vec<(String, crate::bar::Pic)>),
     Place(Spot),
     Close,
 }
@@ -34,7 +35,15 @@ enum Ev {
     Move(f32, f32),
     Down(f32, f32),
     Up(f32, f32),
+    Middle(f32, f32),
+    Right(f32, f32),
+    /// Доли щелчка, вверх больше нуля; зажат ли Ctrl.
+    Wheel(f32, bool),
     Lost,
+    Key(VIRTUAL_KEY, bool, bool),
+    Letter(u16),
+    /// Клавиатура ушла к другому окну.
+    Blur,
     #[cfg(debug_assertions)]
     Test(Value),
 }
@@ -72,6 +81,11 @@ pub fn tell(v: Value) {
     hand(In::Say(v));
 }
 
+/// Картинки островку из любого потока, цвет в них уже умножен на прозрачность. Имена см. `ui::Pics`.
+pub fn pics(list: Vec<(String, crate::bar::Pic)>) {
+    hand(In::Pics(list));
+}
+
 /// Островок. Пока он жив, окно открыто; `drop` закрывает его и ждёт, пока поток закончит.
 pub struct Host {
     thread: Option<JoinHandle<()>>,
@@ -101,7 +115,7 @@ impl Host {
     }
 }
 
-impl Drop for Host {
+impl std::ops::Drop for Host {
     fn drop(&mut self) {
         hand(In::Close);
         if let Some(t) = self.thread.take() {
@@ -118,7 +132,8 @@ unsafe fn make(spot: Spot, keep: Map<String, Value>, act: Box<dyn Fn(Value) + Se
     RegisterClassW(&class);
     // LAYERED вместе с TRANSPARENT пропускает нажатия сквозь окно в чужие программы
     let style = WS_EX_NOREDIRECTIONBITMAP | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
-    let h = CreateWindowExW(style, CLASS, w!("Островок"), WS_POPUP, spot.x, spot.y, 100, 100, None, None, Some(module.into()), None)?;
+    // заголовок не «Островок»: по нему установщик ищет окно, которое закрывает программу
+    let h = CreateWindowExW(style, CLASS, w!("OstrovokIsle"), WS_POPUP, spot.x, spot.y, 100, 100, None, None, Some(module.into()), None)?;
     let _ = SetLayeredWindowAttributes(h, COLORREF(0), 255, LWA_ALPHA);
     let mut i = Isle::new(h, spot, &keep, act, still());
     i.seat();
@@ -126,7 +141,7 @@ unsafe fn make(spot: Spot, keep: Map<String, Value>, act: Box<dyn Fn(Value) + Se
         let _ = DestroyWindow(h);
         return Err(E_FAIL.into());
     }
-    i.tell_size();
+    i.hello();
     WINDOW.store(h.0 as isize, Ordering::Release);
     ISLE.with(|c| *c.borrow_mut() = Some(i));
     Ok(())
@@ -144,6 +159,7 @@ unsafe fn run() {
                 ISLE.with(|v| v.borrow_mut().take());
                 return;
             }
+            let _ = TranslateMessage(&m);
             DispatchMessageW(&m);
         }
         let Some((live, wake, close)) = with(|i| {
@@ -187,6 +203,12 @@ unsafe extern "system" fn heard(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESUL
             let _ = ReleaseCapture();
         }
         WM_CAPTURECHANGED => put(Ev::Lost),
+        WM_MBUTTONUP => put(Ev::Middle(x, y)),
+        WM_RBUTTONUP => put(Ev::Right(x, y)),
+        WM_MOUSEWHEEL => put(Ev::Wheel((w.0 >> 16) as u16 as i16 as f32, w.0 & 8 != 0)),
+        WM_KEYDOWN => put(Ev::Key(VIRTUAL_KEY(w.0 as u16), GetKeyState(VK_CONTROL.0 as i32) < 0, GetKeyState(VK_SHIFT.0 as i32) < 0)),
+        WM_CHAR => put(Ev::Letter(w.0 as u16)),
+        WM_KILLFOCUS => put(Ev::Blur),
         #[cfg(debug_assertions)]
         WM_COPYDATA => {
             use windows::Win32::System::DataExchange::COPYDATASTRUCT;
@@ -227,7 +249,26 @@ impl Isle {
                     let (x, y) = at(x, y);
                     self.released(x, y);
                 }
+                Ev::Middle(x, y) => {
+                    let (x, y) = at(x, y);
+                    self.middle(x, y);
+                }
+                Ev::Right(x, y) => {
+                    let (x, y) = at(x, y);
+                    self.second(x, y);
+                }
+                Ev::Wheel(d, ctrl) => self.wheel(d, ctrl),
                 Ev::Lost => self.lost(),
+                Ev::Key(k, ctrl, shift) if self.launch_held() => {
+                    self.launch_key(k, ctrl, shift);
+                    self.live = true;
+                }
+                Ev::Letter(c) if self.launch_held() => {
+                    self.launch_letter(c);
+                    self.live = true;
+                }
+                Ev::Key(..) | Ev::Letter(_) => {}
+                Ev::Blur => self.launch_blur(),
                 #[cfg(debug_assertions)]
                 Ev::Test(v) => self.test(&v),
             }
@@ -237,6 +278,10 @@ impl Isle {
             match i {
                 In::Say(v) => self.heard(&v),
                 In::Art(c) => self.dressed(c),
+                In::Pics(list) => {
+                    list.into_iter().for_each(|(id, p)| self.pics.put(id, p));
+                    self.live = true;
+                }
                 In::Place(spot) => self.place(spot),
                 In::Close => return true,
             }
@@ -252,8 +297,9 @@ impl Isle {
         #[cfg(debug_assertions)]
         self.paces.push(dt * 1000.0);
         let seen = !self.spot.covered;
+        self.live = false;
         let busy = self.step(dt.clamp(0.0, 0.05));
-        self.live = busy;
+        self.live |= busy;
         if seen && (self.p.is_none() && self.renew(None).is_none() || self.frame(busy).is_none() && self.renew(None).is_none()) {
             // видеокарты пока нет: попробуем ещё раз через секунду
             self.live = false;
@@ -281,19 +327,16 @@ impl Isle {
         if let Some(c) = &mut self.cover {
             c.fresh();
         }
+        self.pics.fresh();
         let card = card.or_else(|| Card::wake().ok())?;
         self.p = Some(Paint::new(self.h, self.size(), self.spot.scale, card).ok()?);
+        self.p.iter_mut().for_each(|p| p.plain = self.lite);
         self.easy = easy(self.h);
         self.settle(); // ширина часов известна только теперь
         self.live = true;
         Some(())
     }
 
-    /// Плеер прислал новую обложку.
-    pub(super) fn dressed(&mut self, c: Option<Cover>) {
-        self.cover = c;
-        self.live = true;
-    }
 
     fn size(&self) -> (u32, u32) {
         ((STAGE.0 * self.spot.scale).round() as u32, (STAGE.1 * self.spot.scale).round() as u32)
@@ -334,7 +377,7 @@ impl Isle {
 
     /// Пока курсор снаружи, окно прозрачно для нажатий.
     fn solidify(&mut self) {
-        let on = self.hover;
+        let on = self.hover && !self.shelf.out;
         if self.solid == on {
             return;
         }
@@ -346,6 +389,25 @@ impl Isle {
             if !on && GetCapture() == self.h {
                 let _ = ReleaseCapture();
             }
+        }
+    }
+
+    pub(super) fn free_mouse(&self) {
+        let _ = unsafe { ReleaseCapture() };
+    }
+
+    /// Забрать клавиатуру или вернуть её прежнему окну. `keep`: вперёд сейчас выйдет запущенная программа.
+    pub(super) fn focus(&mut self, on: bool, keep: bool) {
+        if quiet() {
+            return self.ask(json!({"t": "focus", "on": on, "keep": keep}));
+        }
+        if !on {
+            return crate::start::closed(keep);
+        }
+        crate::start::remember();
+        unsafe {
+            let _ = SetForegroundWindow(self.h);
+            let _ = SetFocus(Some(self.h));
         }
     }
 }
@@ -378,6 +440,40 @@ impl Isle {
             "move" => self.moved(n("x"), n("y")),
             "down" => self.pressed(n("x"), n("y")),
             "up" => self.released(n("x"), n("y")),
+            "middle" => self.middle(self.mouse.0, self.mouse.1),
+            "right" => self.second(self.mouse.0, self.mouse.1),
+            "wheel" => self.wheel(n("d"), v["ctrl"] == true),
+            "key" => {
+                self.launch_key(VIRTUAL_KEY(n("k") as u16), v["ctrl"] == true, v["shift"] == true);
+                self.live = true;
+            }
+            "type" => {
+                v["text"].as_str().unwrap_or("").encode_utf16().for_each(|c| self.launch_letter(c));
+                self.live = true;
+            }
+            "blur" => self.launch_blur(),
+            // навести на кнопку по имени и номеру, нажать её, отпустить: `press` и `tap`
+            "to" | "press" | "tap" => {
+                let (key, n) = (v["key"].as_str().unwrap_or(""), v["n"].as_u64().unwrap_or(0) as usize);
+                if let Some(a) = self.ui.hits.iter().rev().find(|h| h.1 .1 == key && h.1 .2 == n).map(|h| h.0) {
+                    let k = v["at"].as_f64().unwrap_or(0.5) as f32;
+                    let (x, y) = (a.x + a.w * k - STAGE.0 / 2.0, a.y + a.h / 2.0 - TOP);
+                    self.moved(x, y);
+                    if v["do"] != "to" {
+                        self.pressed(x, y);
+                    }
+                    if v["do"] == "tap" {
+                        self.released(x, y);
+                    }
+                }
+            }
+            "pic" => {
+                let (id, side) = (v["id"].as_str().unwrap_or("").to_string(), 64u32);
+                let c = v["c"].as_u64().unwrap_or(0xff8844) as u32;
+                let px: Vec<u8> = (0..side * side).flat_map(|_| [c as u8, (c >> 8) as u8, (c >> 16) as u8, 255]).collect();
+                self.pics.put(id, std::sync::Arc::new((px, side, side)));
+                self.live = true;
+            }
             "time" => {
                 self.fixed = v["at"].as_str().and_then(Moment::of);
                 self.tick();
@@ -401,6 +497,8 @@ impl Isle {
                 self.live = true;
             }
             "calm" => self.due.retain(|d| !matches!(d.0, Due::Blink | Due::Nap)),
+            // плашка остаётся, пока не скажут
+            "hold" => self.never(Due::Pop),
             "scale" => {
                 let spot = Spot { scale: n("k"), ..self.spot };
                 self.place(spot);
@@ -430,6 +528,9 @@ impl Isle {
             "main": self.main(), "ring": self.ring.0.b, "reading": self.reading(), "hand": self.hand.x(now), "bars": self.bars, "alive": self.alive, "hearing": self.hearing,
             "cover": self.cover.as_ref().map(|c| format!("{:08x}", c.tone)), "pet": self.pet.report(now), "sent": *SENT.lock().unwrap(), "paces": self.paces, "press": self.press.x(now),
             "due": self.due.iter().map(|d| d.1 - now).collect::<Vec<_>>(), "solid": self.solid,
+            "tab": format!("{:?}", self.tab), "open": self.open, "pop": self.pop.map(|p| format!("{p:?}")), "near": self.near, "over": self.over, "held": self.launch_held(),
+            "hot": self.ui.over.map(|k| (k.1, k.2)), "keep": self.keep, "vol": self.loud.vol, "bright": self.loud.bright,
+            "hits": self.ui.hits.iter().map(|(a, k, kind)| json!([k.1, k.2, a.x, a.y, a.w, a.h, format!("{kind:?}")])).collect::<Vec<_>>(),
         });
         let _ = std::fs::write(to, all.to_string());
     }

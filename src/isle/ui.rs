@@ -1,0 +1,387 @@
+//! Кнопки, ползунки, переключатели и списки раскрытого островка. Кадр рисуется целиком, и всё, что можно нажать,
+//! называет себя заново (`hit`). Переходы, которые в CSS были `transition`, живут в `Ui::tw` под именем кнопки.
+//! Все места в точках сцены: `mid` = 240 это середина островка, `TOP` его верх.
+use super::*;
+use crate::paint::{r, Align, R, S, TEXT};
+use std::collections::HashMap;
+use windows::Win32::Graphics::Direct2D::ID2D1Bitmap1;
+
+/// Чья кнопка: по этому нажатие попадает в нужный файл.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Part {
+    Nav,
+    /// Плашки и уведомления (`pops.rs`).
+    Pops,
+    /// Музыка (`tune.rs`).
+    Tune,
+    /// Обзор и таймер (`home.rs`).
+    Home,
+    /// Громкость и яркость (`loud.rs`).
+    Loud,
+    /// «Пуск» (`launch.rs`).
+    Launch,
+    /// Полка (`shelf.rs`).
+    Shelf,
+    /// Настройки, вид, обои, док, кружки (`options.rs`).
+    Options,
+    /// Питомец (`yard.rs`).
+    Yard,
+}
+
+/// Имя кнопки: чья, какая и которая по счёту.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct Key(pub Part, pub &'static str, pub usize);
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Kind {
+    /// Кнопка: отпустили там же, где нажали.
+    Push,
+    /// Ползунок: получает долю от 0 до 1, пока его ведут.
+    Slide,
+    /// Сама следит за мышью: `carried`. Не сдвинули: обычное нажатие.
+    Carry,
+    /// Список, который крутит колесо. Нажатиям не мешает.
+    Scroll,
+}
+
+/// Что делает мышь с тем, что взяли (`Kind::Carry`). Места в точках сцены.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Carry {
+    /// Сдвинули с места дальше 6 точек.
+    Start,
+    Move,
+    Drop,
+    /// Мышь забрали.
+    Lost,
+}
+
+#[derive(Default)]
+pub struct Ui {
+    pub hits: Vec<(R, Key, Kind)>,
+    /// Рисуется вид, который уходит: нажимать в нём нельзя.
+    pub deaf: bool,
+    pub over: Option<Key>,
+    pub held: Option<Key>,
+    tws: HashMap<(Key, u8), Tw>,
+    pub now: f64,
+    pub still: bool,
+}
+
+impl Ui {
+    pub fn hit(&mut self, a: R, key: Key, kind: Kind) {
+        if !self.deaf {
+            self.hits.push((a, key, kind));
+        }
+    }
+
+    /// Верхняя кнопка под точкой.
+    pub fn at(&self, (x, y): (f32, f32), scroll: bool) -> Option<(R, Key, Kind)> {
+        self.hits.iter().rev().find(|h| (h.2 == Kind::Scroll) == scroll && h.0.has(x, y)).copied()
+    }
+
+    /// Плавное число, как `transition`: показали впервые, сразу на месте, дальше идёт к `to` за `long` секунд.
+    pub fn tw(&mut self, key: Key, slot: u8, to: f32, long: f32, how: Bez) -> f32 {
+        let (now, long) = (self.now, if self.still { 0.0 } else { long });
+        let t = self.tws.entry((key, slot)).or_insert(Tw::at(to));
+        t.go(now, to, long, 0.0, how);
+        t.x(now)
+    }
+
+    /// Поставить плавное число сразу на место: отсюда начнётся следующий переход.
+    pub fn put(&mut self, key: Key, slot: u8, x: f32) {
+        self.tws.insert((key, slot), Tw::at(x));
+    }
+
+    /// Насколько кнопка под курсором, от 0 до 1.
+    pub fn warm(&mut self, key: Key) -> f32 {
+        let on = self.over == Some(key) && self.held.is_none_or(|h| h == key);
+        self.tw(key, 250, on as u8 as f32, 0.2, EASE)
+    }
+
+    /// Во сколько раз кнопка сжата нажатием: до `deep`.
+    pub fn sink(&mut self, key: Key, deep: f32) -> f32 {
+        let on = self.held == Some(key) && self.over == Some(key);
+        self.tw(key, 251, if on { deep } else { 1.0 }, 0.35, OUT)
+    }
+
+    pub fn busy(&self) -> bool {
+        self.tws.values().any(|t| t.busy(self.now))
+    }
+
+    /// Островок закрыли: переходы кнопок больше не нужны.
+    pub fn forget(&mut self) {
+        self.tws.clear();
+    }
+}
+
+/// Список, который крутят колесом: едет плавно и не дальше краёв.
+#[derive(Clone, Copy, Default)]
+pub struct Roller {
+    at: Glide,
+    to: f32,
+    max: f32,
+}
+
+impl Roller {
+    pub fn x(&self) -> f32 {
+        self.at.x
+    }
+    /// Сколько всего можно прокрутить: длина списка минус видимая часть.
+    pub fn fit(&mut self, max: f32) {
+        self.max = max.max(0.0);
+        self.to = self.to.min(self.max);
+    }
+    /// `d`: точки, вниз больше нуля.
+    pub fn turn(&mut self, d: f32) {
+        self.to = (self.to + d).clamp(0.0, self.max);
+    }
+    /// Чтобы часть от `from` до `to` стала видна целиком в окошке высотой `h`.
+    pub fn reveal(&mut self, from: f32, to: f32, h: f32) {
+        self.to = self.to.min(from).max(to - h).clamp(0.0, self.max);
+    }
+    pub fn home(&mut self) {
+        (self.at, self.to) = (Glide::at(0.0), 0.0);
+    }
+    pub fn long(&self) -> bool {
+        self.max > 0.0
+    }
+    pub fn step(&mut self, dt: f32) -> bool {
+        self.at.go(self.to, dt, 22.0)
+    }
+}
+
+/// Картинки, которые прислала программа: значки программ, файлов, уведомлений. Имя начинается с того, чья она: `app:`, `file:`, `note:`.
+#[derive(Default)]
+pub struct Pics(HashMap<String, (crate::bar::Pic, HashMap<u32, ID2D1Bitmap1>)>);
+
+impl Pics {
+    pub fn put(&mut self, id: String, pic: crate::bar::Pic) {
+        self.0.insert(id, (pic, HashMap::new()));
+    }
+    pub fn has(&self, id: &str) -> bool {
+        self.0.contains_key(id)
+    }
+    pub fn pic(&self, id: &str) -> Option<&crate::bar::Pic> {
+        self.0.get(id).map(|p| &p.0)
+    }
+    /// Оставить только нужные.
+    pub fn keep(&mut self, f: impl Fn(&str) -> bool) {
+        self.0.retain(|k, _| f(k));
+    }
+    /// Видеокарта сменилась.
+    pub fn fresh(&mut self) {
+        self.0.values_mut().for_each(|p| p.1.clear());
+    }
+    /// Готовая картинка со стороной `side` точек сцены: ужимается один раз хорошим фильтром. Не квадратная отдаётся как есть.
+    pub fn at(&mut self, p: &Paint, id: &str, side: f32) -> Option<ID2D1Bitmap1> {
+        let (pic, done) = self.0.get_mut(id)?;
+        let px = if pic.1 == pic.2 { ((side * p.scale).round() as u32).clamp(1, pic.1.max(1)) } else { 0 };
+        if !done.contains_key(&px) {
+            let own = if px == 0 { pic.clone() } else { crate::bar::shrink(&pic.0, pic.1, px) };
+            done.insert(px, p.bitmap(&own.0, own.1, own.2).ok()?);
+        }
+        done.get(&px).cloned()
+    }
+}
+
+/// Вид кнопки-таблетки: фон, фон под курсором, цвет букв, начертание.
+#[derive(Clone, Copy)]
+pub struct Skin {
+    pub bg: C,
+    pub hot: C,
+    pub ink: C,
+    pub s: S,
+}
+
+pub const PLAIN: Skin = Skin { bg: FILL, hot: 0xffffff2e, ink: INK, s: TEXT };
+/// Главная кнопка таймера.
+pub const MAIN: Skin = Skin { bg: AMBER, hot: 0xffb859ff, ink: 0x241400ff, s: TEXT.bold() };
+/// Обновление.
+pub const NEW: Skin = Skin { bg: 0x6ea8ffff, hot: 0x8dbbffff, ink: 0x04142eff, s: TEXT.bold() };
+
+/// Имена показаний и их единицы.
+pub fn gauge_name(id: &str) -> (&'static str, &'static str) {
+    match id {
+        "cpu" => ("ЦП", ""),
+        "ram" => ("Память", ""),
+        "temp" => ("Видео °C", "°"),
+        "gpu" => ("Видео", ""),
+        "fan" => ("Кулер", ""),
+        "vram" => ("VRAM", ""),
+        "disk" => ("Диск", ""),
+        "mouse" => ("Мышь", ""),
+        _ => ("Заряд", ""),
+    }
+}
+
+impl Isle {
+    /// Кнопка-таблетка на всё место `a`.
+    pub(super) fn pill(&mut self, p: &mut Paint, key: Key, a: R, t: &str, how: Skin) {
+        self.ui.hit(a, key, Kind::Push);
+        let (hot, k) = (self.ui.warm(key), self.ui.sink(key, 0.94));
+        p.push(a.mid(), (k, k), (0.0, 0.0));
+        p.fill(a, a.h / 2.0, mix(how.bg, how.hot, hot));
+        p.text(t, S { align: Align::Mid, ..how.s }, a, how.ink);
+        p.pop();
+    }
+
+    /// Круглая кнопка со значком 24 на 24: появляется фон под курсором.
+    pub(super) fn round(&mut self, p: &mut Paint, key: Key, a: R, shape: &'static str, side: f32, bold: f32, ink: C) {
+        self.ui.hit(a, key, Kind::Push);
+        let (hot, k) = (self.ui.warm(key), self.ui.sink(key, 0.9));
+        p.push(a.mid(), (k, k), (0.0, 0.0));
+        p.fill(a, a.h / 2.0, fade(FILL, hot));
+        let (x, y) = a.mid();
+        p.icon(shape, r(x - side / 2.0, y - side / 2.0, side, side), ink, bold);
+        p.pop();
+    }
+
+    /// Переключатель 42 на 24, прижатый правым краем к `right`, серединой на `y`.
+    pub(super) fn switch(&mut self, p: &mut Paint, key: Key, (right, y): (f32, f32), on: bool) {
+        let a = r(right - 42.0, y - 12.0, 42.0, 24.0);
+        self.ui.hit(a, key, Kind::Push);
+        let k = self.ui.tw(key, 0, on as u8 as f32, 0.4, OUT);
+        let c = self.ui.tw(key, 1, on as u8 as f32, 0.25, EASE);
+        let held = self.ui.held == Some(key);
+        let wide = self.ui.tw(key, 2, if held { 21.0 } else { 18.0 }, 0.2, EASE);
+        p.fill(a, 12.0, mix(0x48484dff, self.look.main, c));
+        p.fill(r(a.x + 3.0 + 18.0 * k, a.y + 3.0, wide, 18.0), 9.0, 0xffffffff);
+    }
+
+    /// Строка настроек: подпись слева, высотой `h`.
+    pub(super) fn label(&mut self, p: &mut Paint, a: R, t: &str) {
+        p.text(t, TEXT, a, INK);
+    }
+
+    /// Выбор одного из нескольких, прижатый вправо. Кнопки: `Key(part, name, номер)`.
+    pub(super) fn seg(&mut self, p: &mut Paint, key: Key, (right, y): (f32, f32), names: &[&str], at: usize) {
+        const ONE: f32 = 62.0;
+        let a = r(right - ONE * names.len() as f32 - 4.0, y - 13.0, ONE * names.len() as f32 + 4.0, 26.0);
+        p.fill(a, 13.0, FILL);
+        let k = self.ui.tw(key, 0, at as f32, 0.4, OUT);
+        p.fill(r(a.x + 2.0 + ONE * k, a.y + 2.0, ONE, 22.0), 11.0, 0x5a5a61ff);
+        for (n, t) in names.iter().enumerate() {
+            let (own, b) = (Key(key.0, key.1, n), r(a.x + 2.0 + ONE * n as f32, a.y + 2.0, ONE, 22.0));
+            self.ui.hit(b, own, Kind::Push);
+            let c = self.ui.tw(own, 1, (n == at) as u8 as f32, 0.2, EASE);
+            p.text(t, TEXT.size(120).mid(), b, mix(DIM, INK, c));
+        }
+    }
+
+    /// Цвета точками, прижатые вправо.
+    pub(super) fn dots(&mut self, p: &mut Paint, key: Key, (right, y): (f32, f32), list: &[C], at: usize) {
+        let left = right - 29.0 * list.len() as f32 + 9.0;
+        for (n, c) in list.iter().enumerate() {
+            let (own, a) = (Key(key.0, key.1, n), r(left + 29.0 * n as f32, y - 10.0, 20.0, 20.0));
+            self.ui.hit(a, own, Kind::Push);
+            let over = self.ui.over == Some(own);
+            let k = self.ui.tw(own, 1, if over { 1.15 } else { 1.0 }, 0.35, OUT);
+            let ring = self.ui.tw(own, 2, (n == at) as u8 as f32, 0.25, EASE);
+            p.push(a.mid(), (k, k), (0.0, 0.0));
+            if ring > 0.0 {
+                p.fill(a.grow(4.5 * ring), 10.0 + 4.5 * ring, fade(0xffffffd0, ring));
+                p.fill(a.grow(2.5 * ring), 10.0 + 2.5 * ring, self.look.bg | 255);
+            }
+            p.fill(a, 10.0, *c);
+            p.border(a, 10.0, 1.0, 0xffffff40);
+            p.pop();
+        }
+    }
+
+    /// Полоса с ползунком: место нажатия высотой 22, сама полоса толще под курсором. `v` от 0 до 1.
+    pub(super) fn slider(&mut self, p: &mut Paint, key: Key, a: R, v: f32, c: C) {
+        let a = r(a.x, a.y + a.h / 2.0 - 11.0, a.w, 22.0);
+        self.ui.hit(a, key, Kind::Slide);
+        let held = self.ui.held == Some(key);
+        let thick = held || self.ui.over == Some(key) && self.ui.held.is_none();
+        let h = self.ui.tw(key, 0, if thick { 10.0 } else { 6.0 }, 0.25, OUT);
+        let v = if held {
+            self.ui.put(key, 1, v);
+            v
+        } else {
+            self.ui.tw(key, 1, v, 0.18, OUT)
+        };
+        self.track(p, r(a.x, a.y + 11.0 - h / 2.0, a.w, h), v, c);
+    }
+
+    /// Просто полоса, без мыши.
+    pub(super) fn track(&mut self, p: &mut Paint, a: R, v: f32, c: C) {
+        let round = a.h / 2.0;
+        p.fill(a, round, FILL);
+        let w = a.w * v.clamp(0.0, 1.0);
+        if w > 0.0 {
+            // короткая полоса сжимается вместе с краями, как scaleX
+            p.fill(r(a.x, a.y, w, a.h), round.min(w / 2.0), c);
+        }
+    }
+
+    /// Кольцо с числом внутри. `side`: сторона, `bold`: толщина в клетке 36, `part` от 0 до 1.
+    pub(super) fn dial(&mut self, p: &mut Paint, (x, y): (f32, f32), side: f32, bold: f32, part: f32, c: C, t: &str, size: u16) {
+        let k = side / 36.0;
+        p.arc((x, y), 15.5 * k, 1.0, FILL, bold * k);
+        p.arc((x, y), 15.5 * k, part.clamp(0.0, 1.0), c, bold * k);
+        let s = TEXT.size(size).bold().num().show();
+        p.text(t, S { align: Align::Mid, ..s }, r(x - 30.0, y - 12.0 - draw::lift(s), 60.0, 24.0), INK);
+    }
+
+    /// Содержимое всплывает: насколько видно и на сколько ещё ниже своего места. `went` секунд назад появилось, `wait` ждёт.
+    pub(super) fn rise(&self, went: f32, wait: f32, long: f32) -> (f32, f32) {
+        let k = if self.still { 1.0 } else { bend(OUT, (went - wait) / long) };
+        (k, 10.0 * (1.0 - k))
+    }
+}
+
+/// Тот же цвет, видимый в `k` раз слабее.
+pub fn fade(c: C, k: f32) -> C {
+    c & !255 | ((c & 255) as f32 * k.clamp(0.0, 1.0)).round() as u32
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tweens() {
+        let mut u = Ui::default();
+        let k = Key(Part::Nav, "a", 0);
+        assert_eq!(u.tw(k, 0, 5.0, 1.0, LINE), 5.0, "впервые сразу на месте");
+        assert!(!u.busy());
+        assert_eq!(u.tw(k, 0, 7.0, 1.0, LINE), 5.0);
+        u.now = 0.5;
+        assert_eq!(u.tw(k, 0, 7.0, 1.0, LINE), 6.0);
+        assert!(u.busy());
+        u.now = 1.0;
+        assert_eq!(u.tw(k, 0, 7.0, 1.0, LINE), 7.0);
+        assert!(!u.busy());
+    }
+
+    #[test]
+    fn finding() {
+        let mut u = Ui::default();
+        let k = |n| Key(Part::Shelf, "x", n);
+        u.hit(r(0.0, 0.0, 100.0, 100.0), k(0), Kind::Scroll);
+        u.hit(r(0.0, 0.0, 50.0, 50.0), k(1), Kind::Carry);
+        u.hit(r(40.0, 0.0, 10.0, 10.0), k(2), Kind::Push);
+        u.deaf = true;
+        u.hit(r(0.0, 0.0, 50.0, 50.0), k(3), Kind::Push);
+        assert_eq!(u.at((45.0, 5.0), false).map(|h| h.1), Some(k(2)), "крестик поверх плитки");
+        assert_eq!(u.at((5.0, 5.0), false).map(|h| h.1), Some(k(1)));
+        assert_eq!(u.at((80.0, 80.0), false), None);
+        assert_eq!(u.at((80.0, 80.0), true).map(|h| h.1), Some(k(0)));
+    }
+
+    #[test]
+    fn scrolling() {
+        let mut l = Roller::default();
+        l.fit(100.0);
+        l.turn(500.0);
+        while l.step(0.01) {}
+        assert_eq!(l.x(), 100.0);
+        l.reveal(20.0, 60.0, 80.0);
+        while l.step(0.01) {}
+        assert_eq!(l.x(), 20.0);
+        l.fit(-5.0);
+        while l.step(0.01) {}
+        assert!(l.x() == 0.0 && !l.long());
+    }
+}
