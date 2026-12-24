@@ -1,21 +1,22 @@
-//! Настройки островка: обычный файл `island.json`. До 2.0 их хранила страница в своём localStorage,
-//! и прочитать их без неё было нельзя.
+//! Настройки островка: обычный файл `island.json`. До 2.0 их хранила веб-страница, см. `legacy.rs`.
 
-use serde_json::{Map, Value};
+use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
-use std::sync::{Mutex, OnceLock};
-use std::time::Duration;
+use std::sync::{LazyLock, Mutex, OnceLock};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-/// None: файла ещё нет, настройки пришлёт страница.
-static ALL: Mutex<Option<Map<String, Value>>> = Mutex::new(None);
+static ALL: LazyLock<Mutex<Map<String, Value>>> = LazyLock::new(Default::default);
 static BELL: OnceLock<Sender<()>> = OnceLock::new();
+
+/// Когда забрали настройки у прежней версии: две недели храним и её папку, вдруг человек к ней вернётся.
+const MOVED: &str = "moved";
 
 fn file() -> PathBuf {
     crate::sys::data_dir().join("island.json")
 }
 
-/// Испорченный файл (свет погас во время записи) откладываем в сторону: у страницы есть копия.
+/// Испорченный файл (свет погас во время записи) откладываем в сторону.
 fn read(path: &Path) -> Option<Map<String, Value>> {
     let text = std::fs::read(path).ok()?;
     match serde_json::from_slice(&text) {
@@ -29,7 +30,6 @@ fn read(path: &Path) -> Option<Map<String, Value>> {
 
 /// Прочитать файл и начать записывать изменения. Пишет отдельный поток, когда изменения на миг стихли.
 pub fn open() {
-    *ALL.lock().unwrap() = read(&file());
     let (tx, rx) = channel();
     if BELL.set(tx).is_ok() {
         std::thread::spawn(move || {
@@ -39,67 +39,75 @@ pub fn open() {
             }
         });
     }
+    let (data, now) = (crate::sys::data_dir(), SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()));
+    let mut all = read(&file()).or_else(|| {
+        let mut old = crate::legacy::settings(&data)?;
+        old.insert(MOVED.into(), json!(now));
+        Some(old)
+    });
+    // проводник до 1.8 был страницей и хранил своё здесь же
+    if let Some(m) = &mut all {
+        let own: Vec<_> = m.keys().filter(|k| k.starts_with("files.")).cloned().collect();
+        let own: Map<_, _> = own.iter().filter_map(|k| Some((k[6..].to_string(), m.remove(k)?))).collect();
+        if !own.is_empty() {
+            crate::view::adopt(&Value::Object(own));
+        }
+        if m.get(MOVED).and_then(Value::as_u64).is_some_and(|t| t + 14 * 86400 < now) {
+            m.remove(MOVED);
+            std::thread::spawn(move || crate::legacy::tidy(&data));
+        }
+    }
+    *ALL.lock().unwrap() = all.unwrap_or_default();
+    ring();
 }
 
-pub fn save() {
-    // замок держим до конца записи: иначе закрытие программы и поток записали бы файл одновременно
-    let all = ALL.lock().unwrap();
-    if let Some(m) = &*all {
-        crate::sys::keep(&file(), &serde_json::to_string_pretty(m).unwrap_or_default());
-    }
-}
-
-/// Просьба страницы: одно изменение или, в самый первый раз, всё, что она хранила сама.
-pub fn heard(v: &Value) {
-    let mut all = ALL.lock().unwrap();
-    if !merge(&mut all, v) {
-        return;
-    }
-    drop(all);
+fn ring() {
     if let Some(b) = BELL.get() {
         let _ = b.send(());
     }
 }
 
-/// Изменилось ли что-нибудь.
-fn merge(all: &mut Option<Map<String, Value>>, v: &Value) -> bool {
-    if let Some(m) = v["all"].as_object() {
-        let first = all.is_none();
-        if first {
-            *all = Some(m.clone());
-        }
-        return first;
-    }
-    let (Some(k), Some(m)) = (v["k"].as_str(), all.as_mut()) else { return false };
-    let new = &v["v"];
-    if new.is_null() {
-        return m.remove(k).is_some();
-    }
-    m.insert(k.into(), new.clone()).as_ref() != Some(new)
+/// Все настройки разом: с ними открывается островок.
+pub fn all() -> Map<String, Value> {
+    ALL.lock().unwrap().clone()
 }
 
-/// Настройки для страницы, прямо в её тексте: к первому кадру они уже на месте.
-pub fn script() -> String {
+pub fn save() {
+    // замок держим до конца записи: иначе закрытие программы и поток записали бы файл одновременно
     let all = ALL.lock().unwrap();
-    let text = all.as_ref().map_or("null".into(), |m| serde_json::to_string(m).unwrap_or("null".into()));
-    format!("<script>window.KEPT={}</script>", text.replace('<', "\\u003c"))
+    crate::sys::keep(&file(), &serde_json::to_string_pretty(&*all).unwrap_or_default());
+}
+
+/// Просьба островка: запомнить одно изменение.
+pub fn heard(v: &Value) {
+    let changed = merge(&mut ALL.lock().unwrap(), v);
+    if changed {
+        ring();
+    }
+}
+
+/// Изменилось ли что-нибудь.
+fn merge(all: &mut Map<String, Value>, v: &Value) -> bool {
+    let Some(k) = v["k"].as_str() else { return false };
+    let new = &v["v"];
+    if new.is_null() {
+        return all.remove(k).is_some();
+    }
+    all.insert(k.into(), new.clone()).as_ref() != Some(new)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     #[test]
     fn merging() {
-        let mut all = None;
-        // пока страница не прислала всё, одиночное изменение принять некуда: оно уже есть в том, что придёт
-        assert!(!merge(&mut all, &json!({"k": "pet", "v": true})));
-        assert!(merge(&mut all, &json!({"all": {"pet": true, "mins": 5}})));
-        assert!(!merge(&mut all, &json!({"all": {"pet": false}})));
-        assert!(!merge(&mut all, &json!({"k": "mins", "v": 5})) && merge(&mut all, &json!({"k": "mins", "v": 7})));
+        let mut all = Map::new();
+        assert!(!merge(&mut all, &json!({"v": 5})));
+        assert!(merge(&mut all, &json!({"k": "mins", "v": 5})) && !merge(&mut all, &json!({"k": "mins", "v": 5})));
+        assert!(merge(&mut all, &json!({"k": "mins", "v": 7})) && merge(&mut all, &json!({"k": "pet", "v": true})));
         assert!(merge(&mut all, &json!({"k": "pet", "v": null})) && !merge(&mut all, &json!({"k": "pet", "v": null})));
-        assert_eq!(Value::Object(all.unwrap()), json!({"mins": 7}));
+        assert_eq!(Value::Object(all), json!({"mins": 7}));
     }
 
     #[test]

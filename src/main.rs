@@ -1,4 +1,4 @@
-//! Островок: окно поверх всех, интерфейс в WebView2, данные из Windows API.
+//! Островок: запуск, связь между его окном, доком и Windows, место на экране.
 #![windows_subsystem = "windows"]
 
 mod audio;
@@ -11,6 +11,7 @@ mod files;
 mod folders;
 mod instead;
 mod isle;
+mod legacy;
 mod manage;
 mod media;
 mod mouse;
@@ -32,25 +33,15 @@ mod view;
 mod wall;
 
 use serde_json::{json, Value};
-use std::borrow::Cow;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use tao::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
 use tao::event::{Event, StartCause, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
 use tao::platform::windows::WindowBuilderExtWindows;
 use tao::monitor::MonitorHandle;
 use tao::window::{Window, WindowBuilder};
-use webview2_com::{Microsoft::Web::WebView2::Win32::*, ProcessFailedEventHandler};
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
-use wry::{MemoryUsageLevel, WebContext, WebView, WebViewBuilder, WebViewBuilderExtWindows, WebViewExtWindows};
-
-const HTML: &str = include_str!("../ui/index.html");
-const PETS: &str = include_str!("../ui/pets.js");
-/// Окно всегда одного размера, меняется только островок внутри: так анимация не дёргается.
-const STAGE: (f64, f64) = (480.0, 300.0);
-const TOP: f64 = 8.0;
 
 pub enum Msg {
     ToUi(Value),
@@ -79,6 +70,10 @@ static ZOOM: AtomicI32 = AtomicI32::new(1000);
 
 fn zoom() -> f64 {
     ZOOM.load(Ordering::Relaxed) as f64 / 1000.0
+}
+
+fn set_zoom(k: f64) {
+    ZOOM.store((k.clamp(0.8, 1.5) * 1000.0).round() as i32, Ordering::Relaxed);
 }
 
 /// Экран, на который его перенесли. Пусто или экран отключён: живёт на главном.
@@ -163,88 +158,42 @@ fn drag(window: &Window, grab: f64) {
     if let Some((n, shift)) = settle(&areas, (c.x, c.y), grab) {
         *SCREEN.lock().unwrap() = all[n].0.clone();
         SHIFT.store(shift, Ordering::Relaxed);
-        place(window);
     }
 }
 
-/// Ставит окно на его место вверху экрана. Если оно уже там, ничего не трогает.
-fn place(window: &Window) {
-    if let Some((m, covered)) = monitor(window) {
-        HIDDEN.store(covered, Ordering::Relaxed);
-        let size: PhysicalSize<u32> = LogicalSize::new(STAGE.0 * zoom(), STAGE.1 * zoom()).to_physical(m.scale);
-        let room = (m.w / 2 - (212.0 * zoom() * m.scale) as i32).max(0);
-        let shift = ((SHIFT.load(Ordering::Relaxed) as f64 * m.scale) as i32).clamp(-room, room);
-        let target = PhysicalPosition::new(m.x + (m.w - size.width as i32) / 2 + shift, m.y);
-        if window.outer_position().ok() != Some(target) {
-            window.set_outer_position(target);
-        }
-        if window.inner_size() != size {
-            window.set_inner_size(size);
-        }
-    }
+/// Проверка рядом с настоящим островком: этот живёт за краем экрана.
+fn aside() -> bool {
+    cfg!(debug_assertions) && std::env::var("OSTROVOK_SIDE").is_ok_and(|v| v == "2")
 }
 
-/// Страница, на которую давно не смотрят, отдаёт память: браузерный движок чистит кэш рисования и скриптов.
-#[derive(Default)]
-struct Rest {
-    since: Option<Instant>,
-    low: bool,
+/// Где островку стоять. None: экранов сейчас нет совсем.
+fn stand(window: &Window) -> Option<isle::Spot> {
+    let (m, covered) = monitor(window)?;
+    HIDDEN.store(covered, Ordering::Relaxed);
+    let scale = zoom() * m.scale;
+    let room = (m.w / 2 - (212.0 * scale) as i32).max(0);
+    let shift = ((SHIFT.load(Ordering::Relaxed) as f64 * m.scale) as i32).clamp(-room, room);
+    let x = if aside() { -4000 } else { m.x + m.w / 2 + shift };
+    Some(isle::Spot { x, y: m.y, scale: scale as f32, covered })
 }
 
-impl Rest {
-    fn level(&mut self, view: &WebView, low: bool) {
-        if self.low != low {
-            self.low = low;
-            let _ = view.set_memory_usage_level(if low { MemoryUsageLevel::Low } else { MemoryUsageLevel::Normal });
-        }
-    }
-    fn touch(&mut self, view: &WebView, used: bool) {
-        if used {
-            self.level(view, false);
-            self.since = None;
-        } else {
-            self.since = self.since.or(Some(Instant::now()));
-        }
-    }
-    /// Зовётся раз в секунду.
-    fn tick(&mut self, view: &WebView) {
-        if self.since.is_some_and(|t| t.elapsed() > Duration::from_secs(20)) {
-            self.level(view, true);
-        }
-    }
-}
-
-/// Страница или весь движок WebView2 могут упасть. Страницу начинаем заново, без движка начинаем заново всю программу.
-fn mend(view: &WebView, p: EventLoopProxy<Msg>) {
+/// Программа упала: вернуть панель Windows и открыться заново. Падает сразу после запуска: по кругу не пробуем.
+fn catch_falls() {
     let born = Instant::now();
-    let on = ProcessFailedEventHandler::create(Box::new(move |page, args| {
-        let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
-        if let Some(a) = args {
-            unsafe { a.ProcessFailedKind(&mut kind)? };
-        }
-        match kind {
-            COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED | COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE => {
-                if let Some(page) = page {
-                    unsafe { page.Reload()? };
-                }
+    let usual = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |why| {
+        usual(why);
+        let _ = std::fs::create_dir_all(sys::data_dir());
+        let _ = std::fs::write(sys::data_dir().join("fall.txt"), format!("{} {why}", update::VERSION));
+        // без панели человек остался бы совсем ни с чем, поэтому сначала она
+        taskbar::restore();
+        if born.elapsed() > Duration::from_secs(60) {
+            if let Ok(exe) = std::env::current_exe() {
+                let _ = std::process::Command::new(exe).arg("--again").spawn();
             }
-            COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED => {
-                // падает сразу после запуска: по кругу не пробуем
-                if born.elapsed() > Duration::from_secs(60) {
-                    if let Ok(exe) = std::env::current_exe() {
-                        let _ = std::process::Command::new(exe).arg("--again").spawn();
-                    }
-                }
-                let _ = p.send_event(Msg::Ipc(json!({"t": "quit"})));
-            }
-            _ => {} // остальное движок поднимает сам
         }
-        Ok(())
     }));
-    let mut token = 0;
-    let _ = unsafe { view.controller().CoreWebView2().and_then(|c| c.add_ProcessFailed(&on, &mut token)) };
 }
-
 /// Экран для нижней панели: тот же, что у островка.
 fn spot(window: &Window) -> Option<bar::Spot> {
     monitor(window).map(|(m, covered)| bar::Spot { x: m.x, y: m.y, w: m.w, h: m.h, scale: m.scale, covered })
@@ -267,23 +216,15 @@ fn close(dock: &mut Option<bar::Bar>) -> bool {
 }
 
 /// `extra`: место справа под кружок рядом с островком.
-fn hit_area(window: &Window, (w, h, extra): (f64, f64, f64)) -> Hit {
-    let scale = window.scale_factor() * zoom();
-    let pos = window.inner_position().unwrap_or_default();
-    let center = pos.x as f64 + window.inner_size().width as f64 / 2.0;
+fn hit_area(at: &isle::Spot, (w, h, extra): (f64, f64, f64)) -> Hit {
+    let (scale, middle) = (at.scale as f64, at.x as f64);
     Hit {
-        left: (center - w / 2.0 * scale) as i32,
-        right: (center + (w / 2.0 + extra) * scale) as i32,
+        left: (middle - w / 2.0 * scale) as i32,
+        right: (middle + (w / 2.0 + extra) * scale) as i32,
         // до самого края экрана: курсор, прижатый к верху, тоже считается
-        top: pos.y,
-        bottom: pos.y + ((TOP + h) * scale) as i32,
+        top: at.y,
+        bottom: at.y + ((isle::TOP as f64 + h) * scale) as i32,
     }
-}
-
-/// ERROR_BUSY и ERROR_INVALID_STATE: папку с данными держит другой экземпляр движка.
-fn busy(e: &wry::Error) -> bool {
-    let text = format!("{e:?}").to_uppercase();
-    text.contains("0X800700AA") || text.contains("0X8007139F")
 }
 
 /// Имя потока видно в любом измерителе: сразу понятно, кто из них тратит процессор.
@@ -323,87 +264,24 @@ fn main() {
         return;
     }
 
-    sys::free_engine();
+    catch_falls();
     prefs::open();
 
     let event_loop = EventLoopBuilder::<Msg>::with_user_event().build();
     let proxy = event_loop.create_proxy();
-    let window = WindowBuilder::new()
-        .with_title("Островок")
-        .with_inner_size(LogicalSize::new(STAGE.0, STAGE.1))
-        .with_decorations(false)
-        .with_transparent(true)
-        .with_resizable(false)
-        .with_always_on_top(true)
-        .with_skip_taskbar(true)
-        .with_undecorated_shadow(false)
-        .with_focused(false)
-        .with_focusable(false)
-        .with_visible(false)
-        .build(&event_loop)
-        .expect("window");
-    place(&window);
-    let _ = window.set_ignore_cursor_events(true);
+    // это окно никогда не видно: по нему узнаём об экранах, и его же просит закрыться установщик (по заголовку).
+    // Сам островок рисует своё окно в своём потоке
+    let window = WindowBuilder::new().with_title("Островок").with_decorations(false).with_skip_taskbar(true).with_focused(false).with_visible(false).build(&event_loop).expect("window");
 
-    let mut size = (124.0, 34.0, 0.0);
-    let hit = Arc::new(Mutex::new(hit_area(&window, size)));
-
-    let mut context = WebContext::new(Some(sys::data_dir()));
-    let ipc = proxy.clone();
-
-    // движок прежнего островка закрывается чуть позже его самого, и папка с данными ещё занята:
-    // так бывает сразу после обновления или сбоя
-    let began = Instant::now();
-    let webview = loop {
-        let ipc = ipc.clone();
-        let made = WebViewBuilder::new_with_web_context(&mut context)
-            .with_transparent(true)
-            .with_focused(false)
-            // Ctrl+R, F5 и печать страницы островку не нужны
-            .with_browser_accelerator_keys(false)
-            .with_custom_protocol("island".into(), |_, ask| {
-                const FIRST: &str = "<script src=\"pets.js\">";
-                let (kind, text) = if ask.uri().path() == "/pets.js" { ("text/javascript", Cow::Borrowed(PETS.as_bytes())) } else { ("text/html", Cow::Owned(HTML.replacen(FIRST, &(prefs::script() + FIRST), 1).into_bytes())) };
-                wry::http::Response::builder().header("Content-Type", format!("{kind}; charset=utf-8")).body(text).unwrap()
-            })
-            .with_ipc_handler(move |req| {
-                if let Ok(v) = serde_json::from_str(req.body()) {
-                    let _ = ipc.send_event(Msg::Ipc(v));
-                }
-            })
-            .with_url("island://localhost/")
-            .build(&window);
-        match made {
-            Err(e) if busy(&e) && began.elapsed() < Duration::from_secs(60) => {
-                taskbar::restore(); // после сбоя панель Windows могла остаться спрятанной, а ждать придётся до минуты
-                #[cfg(debug_assertions)]
-                eprintln!("busy after {} ms: {e:?}", began.elapsed().as_millis());
-                // общие настройки движка запомнили прошлую попытку: начинаем с чистых
-                context = WebContext::new(Some(sys::data_dir()));
-                std::thread::sleep(Duration::from_millis(300));
-            }
-            r => break r,
-        }
-    };
-    if webview.is_err() {
-        taskbar::restore();
-    }
-    let webview = match webview {
-        Ok(w) => w,
-        Err(e) if busy(&e) => {
-            sys::alert("Прежний островок ещё закрывается. Запустите новый через минуту, а если не поможет, перезагрузите компьютер.");
-            return;
-        }
-        Err(e) => {
-            sys::alert(&format!(
-                "Не удалось запустить WebView2.\n\nУстановите «Microsoft Edge WebView2 Runtime» с сайта Microsoft и запустите островок снова.\n\n{e}"
-            ));
-            return;
-        }
-    };
-
-    mend(&webview, proxy.clone());
-
+    let mut size = (140.0, 34.0, 0.0);
+    // место, экран и размер нужны раньше самого островка: иначе он появился бы посередине и перепрыгнул
+    let own = prefs::all();
+    SHIFT.store(own.get("shift").and_then(Value::as_f64).unwrap_or(0.0) as i32, Ordering::Relaxed);
+    *SCREEN.lock().unwrap() = own.get("screen").and_then(Value::as_str).unwrap_or_default().into();
+    set_zoom(isle::zoom(&own));
+    // экранов может не быть совсем: ждём спрятанными, пока не появятся
+    let mut at = stand(&window).unwrap_or(isle::Spot { x: 960, y: 0, scale: 1.0, covered: true });
+    let hit = Arc::new(Mutex::new(hit_area(&at, size)));
     let (brightness, wanted) = std::sync::mpsc::channel::<u32>();
     let (player, commands) = std::sync::mpsc::channel::<media::Cmd>();
     let (keeper, files) = std::sync::mpsc::channel::<shelf::Cmd>();
@@ -414,26 +292,30 @@ fn main() {
     let _ = dock::BELL.set(docker.clone());
     let mut queues = Some((wanted, commands, files, updates, starts, hides, docks));
     let mut dock: Option<bar::Bar> = None;
-    let mut keep = Value::Null; // закреплённые программы и вид для нижней панели, хранит их страница островка
+    let mut keep = Value::Null; // закреплённые программы и вид для нижней панели
     let mut wall: Option<wall::Wall> = None;
     let main_proxy = proxy.clone();
-    let mut meter = false; // интерфейс показывает полоски музыки
+    let mut meter = false; // островок показывает полоски музыки
     let mut fullscreen = false;
     // громкость и яркость для быстрых настроек панели: их открывают и тогда, когда ничего не менялось
     let mut levels = [Value::Null, Value::Null];
     let mut quick = false;
-    let mut started = false;
-    let mut rest = Rest { since: Some(Instant::now()), low: false };
+    let asks = proxy.clone();
+    let Some(isle) = isle::Host::open(at, own, move |v| drop(asks.send_event(Msg::Ipc(v)))) else {
+        taskbar::restore();
+        sys::alert("Не удалось открыть островок: Windows не дала ему рисовать на экране. Обновите драйвер видеокарты и запустите островок снова.");
+        return;
+    };
+    let mut isle = Some(isle);
 
     event_loop.run(move |event, _, flow| {
         if !matches!(event, Event::NewEvents(StartCause::Poll)) {
             *flow = ControlFlow::Wait;
         }
-        let to_ui = |v: Value| {
-            let _ = webview.evaluate_script(&format!("fromNative({v})"));
-        };
+        let to_ui = isle::tell;
         // без островка панель задач должна быть на месте
         if let Event::LoopDestroyed = event {
+            isle = None;
             prefs::save();
             close(&mut dock);
             wall = None;
@@ -448,6 +330,10 @@ fn main() {
             return;
         }
         let Event::UserEvent(msg) = event else { return };
+        let move_to = |at: &mut isle::Spot| {
+            *at = stand(&window).unwrap_or(isle::Spot { covered: true, ..*at });
+            isle.iter().for_each(|i| i.place(*at));
+        };
         match msg {
             // островок спрятан под игрой: предупреждение о заряде никто не увидит, через минуту придёт новое
             Msg::ToUi(v) if fullscreen && v["t"] == "mouse" => {}
@@ -461,82 +347,69 @@ fn main() {
                 }
                 to_ui(v)
             }
-            Msg::Hover(on) => {
-                let _ = window.set_ignore_cursor_events(!on);
-                to_ui(json!({"t": "hover", "on": on}));
-            }
+            Msg::Hover(on) => to_ui(json!({"t": "hover", "on": on})),
             Msg::Near { catch, hint } => to_ui(json!({"t": "near", "on": hint, "catch": catch})),
             Msg::Game(at) => {
                 *GAME.lock().unwrap() = at;
                 let _ = main_proxy.send_event(Msg::Reposition);
             }
             Msg::Reposition => {
-                place(&window);
+                move_to(&mut at);
                 let on = HIDDEN.load(Ordering::Relaxed);
                 if on != fullscreen {
                     fullscreen = on;
-                    window.set_visible(!on);
                     sys::METER.set(meter && !on);
                 }
-                *hit.lock().unwrap() = hit_area(&window, size);
-                rest.tick(&webview);
+                *hit.lock().unwrap() = hit_area(&at, size);
                 if let (Some(d), Some(at)) = (&dock, spot(&window)) {
                     d.place(at);
                     collect(&proxy); // при быстром переключении возврат панели Windows мог остановить и новый сбор
                 }
             }
             Msg::Ipc(v) => match v["t"].as_str().unwrap_or("") {
-                // страница могла начаться заново после сбоя, но проводка к Windows у программы одна
                 "ready" => {
                     to_ui(json!({"t": "autostart", "on": sys::autostart()}));
                     to_ui(json!({"t": "version", "v": update::VERSION}));
-                    // «2»: проверка рядом с настоящим островком, видеть её никому не нужно
-                    if !fullscreen && !(cfg!(debug_assertions) && std::env::var("OSTROVOK_SIDE").is_ok_and(|v| v == "2")) {
-                        window.set_visible(true);
+                    let area = hit.clone();
+                    spawn(&proxy, "sys watch_cursor", move |p| sys::watch_cursor(p, area));
+                    spawn(&proxy, "sys watch_system", sys::watch_system);
+                    spawn(&proxy, "sys watch_volume", sys::watch_volume);
+                    spawn(&proxy, "audio watch", audio::watch);
+                    spawn(&proxy, "mouse watch", mouse::watch);
+                    spawn(&proxy, "sensors watch", sensors::watch);
+                    spawn(&proxy, "sys watch_meter", sys::watch_meter);
+                    spawn(&proxy, "start watch_hotkey", start::watch_hotkey);
+                    spawn(&proxy, "dock watch_cursor", |_| dock::watch_cursor());
+                    spawn(&proxy, "startup watch", |_| startup::watch());
+                    spawn(&proxy, "folders", |_| folders::watch());
+                    spawn(&proxy, "folders eye", |_| folders::eye());
+                    if let Some((wanted, commands, files, updates, starts, hides, docks)) = queues.take() {
+                        spawn(&proxy, "dock", move |_| dock::watch(docks));
+                        spawn(&proxy, "taskbar", move |p| taskbar::watch(p, hides));
+                        spawn(&proxy, "start", move |p| start::watch(p, starts));
+                        spawn(&proxy, "update", move |p| update::watch(p, updates));
+                        spawn(&proxy, "shelf", move |p| shelf::watch(p, files));
+                        spawn(&proxy, "bright", move |p| bright::watch(p, wanted));
+                        spawn(&proxy, "media", move |p| media::watch(p, commands));
                     }
-                    if !started {
-                        started = true;
-                        let area = hit.clone();
-                        spawn(&proxy, "sys watch_cursor", move |p| sys::watch_cursor(p, area));
-                        spawn(&proxy, "sys watch_system", sys::watch_system);
-                        spawn(&proxy, "sys watch_volume", sys::watch_volume);
-                        spawn(&proxy, "audio watch", audio::watch);
-                        spawn(&proxy, "mouse watch", mouse::watch);
-                        spawn(&proxy, "sensors watch", sensors::watch);
-                        spawn(&proxy, "sys watch_meter", sys::watch_meter);
-                        spawn(&proxy, "start watch_hotkey", start::watch_hotkey);
-                        spawn(&proxy, "dock watch_cursor", |_| dock::watch_cursor());
-                        spawn(&proxy, "startup watch", |_| startup::watch());
-                        spawn(&proxy, "folders", |_| folders::watch());
-                        spawn(&proxy, "folders eye", |_| folders::eye());
-                        if let Some((wanted, commands, files, updates, starts, hides, docks)) = queues.take() {
-                            spawn(&proxy, "dock", move |_| dock::watch(docks));
-                            spawn(&proxy, "taskbar", move |p| taskbar::watch(p, hides));
-                            spawn(&proxy, "start", move |p| start::watch(p, starts));
-                            spawn(&proxy, "update", move |p| update::watch(p, updates));
-                            spawn(&proxy, "shelf", move |p| shelf::watch(p, files));
-                            spawn(&proxy, "bright", move |p| bright::watch(p, wanted));
-                            spawn(&proxy, "media", move |p| media::watch(p, commands));
-                        }
-                        spawn(&proxy, "sys watch_notifications", sys::watch_notifications);
-                        spawn(&proxy, "shelf watch_drops", shelf::watch_drops);
-                    }
+                    spawn(&proxy, "sys watch_notifications", sys::watch_notifications);
+                    spawn(&proxy, "shelf watch_drops", shelf::watch_drops);
                 }
                 "rect" => {
                     OPEN.store(v["open"] == true, Ordering::Relaxed);
-                    rest.touch(&webview, v["open"] == true);
-                    size = (v["w"].as_f64().unwrap_or(124.0), v["h"].as_f64().unwrap_or(34.0), v["right"].as_f64().unwrap_or(0.0));
-                    *hit.lock().unwrap() = hit_area(&window, size);
+                    size = (v["w"].as_f64().unwrap_or(140.0), v["h"].as_f64().unwrap_or(34.0), v["right"].as_f64().unwrap_or(0.0));
+                    *hit.lock().unwrap() = hit_area(&at, size);
                 }
                 "move" => {
                     SHIFT.store(v["x"].as_f64().unwrap_or(0.0) as i32, Ordering::Relaxed);
                     *SCREEN.lock().unwrap() = v["screen"].as_str().unwrap_or_default().into();
-                    place(&window);
-                    *hit.lock().unwrap() = hit_area(&window, size);
+                    move_to(&mut at);
+                    *hit.lock().unwrap() = hit_area(&at, size);
                 }
                 "drag" => {
                     drag(&window, v["grab"].as_f64().unwrap_or(0.0) * zoom());
-                    *hit.lock().unwrap() = hit_area(&window, size);
+                    move_to(&mut at);
+                    *hit.lock().unwrap() = hit_area(&at, size);
                     if v["end"] == true {
                         to_ui(json!({"t": "place", "x": SHIFT.load(Ordering::Relaxed), "screen": *SCREEN.lock().unwrap()}));
                         if let (Some(d), Some(at)) = (&dock, spot(&window)) {
@@ -574,12 +447,9 @@ fn main() {
                     "check" => {
                         let _ = keeper.send(shelf::Cmd::Check(shelf::paths(&v)));
                     }
+                    // пока тянут, окно островка само пропускает мышь насквозь
                     "drag" => {
-                        // пока тянут, окно не должно заслонять то, что под ним
-                        let _ = window.set_ignore_cursor_events(true);
                         let ok = shelf::drag(&shelf::paths(&v));
-                        // курсор снаружи: watch_cursor сразу вернёт прозрачность и закроет островок
-                        let _ = window.set_ignore_cursor_events(false);
                         to_ui(json!({"t": "dragged", "ok": ok}));
                     }
                     _ => {
@@ -629,9 +499,6 @@ fn main() {
                     }
                 }
                 "files" => {
-                    if v["old"].is_object() {
-                        return view::adopt(&v["old"]);
-                    }
                     let path = v["path"].as_str().unwrap_or("").to_string();
                     std::thread::spawn(move || folders::show(&path, &[]));
                 }
@@ -737,37 +604,20 @@ fn main() {
                         _ => start::Cmd::Open,
                     });
                 }
-                // клавиатура нужна островку только в «Пуске», в остальное время он её не забирает
-                "focus" => {
-                    if v["on"].as_bool().unwrap_or(false) {
-                        start::remember();
-                        window.set_focusable(true);
-                        window.set_focus();
-                        let _ = webview.focus();
-                    } else {
-                        start::closed(v["keep"].as_bool().unwrap_or(false));
-                        window.set_focusable(false);
-                    }
-                }
+
                 "update" if v["do"] == "auto" => update::AUTO.store(v["on"].as_bool().unwrap_or(false), Ordering::Relaxed),
                 "update" => {
                     let _ = updater.send(if v["do"] == "install" { update::Cmd::Install } else { update::Cmd::Check });
                 }
                 "wall" => wall::Wall::hang(&mut wall, &v),
                 "zoom" => {
-                    let k = v["k"].as_f64().unwrap_or(1.0).clamp(0.8, 1.5);
-                    ZOOM.store((k * 1000.0) as i32, Ordering::Relaxed);
-                    place(&window);
-                    let _ = webview.zoom(k);
-                    *hit.lock().unwrap() = hit_area(&window, size);
+                    set_zoom(v["k"].as_f64().unwrap_or(1.0));
+                    move_to(&mut at);
+                    *hit.lock().unwrap() = hit_area(&at, size);
                 }
                 "keeps" => prefs::heard(&v),
                 "privacy" => sys::open("ms-settings:privacy-notifications"),
-                "quit" => {
-                    window.set_visible(false);
-                    std::thread::sleep(Duration::from_millis(50));
-                    *flow = ControlFlow::Exit;
-                }
+                "quit" => *flow = ControlFlow::Exit,
                 _ => {}
             },
         }

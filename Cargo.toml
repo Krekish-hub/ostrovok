@@ -5,9 +5,7 @@ edition = "2021"
 
 [dependencies]
 tao = { version = "0.38", default-features = false, features = ["rwh_06"] }
-wry = { version = "0.58", default-features = false }
 serde_json = "1"
-webview2-com = "0.39"
 windows-numerics = "0.3"
 windows-core = "0.62"
 

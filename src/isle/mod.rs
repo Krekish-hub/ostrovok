@@ -30,7 +30,7 @@ pub use window::serve;
 pub use window::{pics, tell, Host};
 
 /// Отступ от верха экрана.
-const TOP: f32 = 8.0;
+pub const TOP: f32 = 8.0;
 /// Сцена: островок в ней висит посередине верхнего края.
 const STAGE: (f32, f32) = (480.0, 300.0);
 
@@ -716,17 +716,9 @@ impl Isle {
     fn hello(&self) {
         self.tell_size();
         self.ask(json!({"t": "ready"}));
-        let size = self.whole("look")["size"].as_u64().unwrap_or(0) as usize;
-        if size > 0 {
-            self.ask(json!({"t": "zoom", "k": ZOOMS.get(size).unwrap_or(&1.0)}));
-        }
         let wall = self.whole("wall");
         if wall["id"] != "none" {
             self.ask(json!({"t": "wall", "id": wall["id"], "tone": wall["tone"], "calm": wall["calm"]}));
-        }
-        let (x, screen) = (self.pref("shift").as_f64().unwrap_or(0.0), self.pref("screen").as_str().unwrap_or(""));
-        if x != 0.0 || !screen.is_empty() {
-            self.ask(json!({"t": "move", "x": x, "screen": screen}));
         }
         self.ask(json!({"t": "update", "do": "auto", "on": self.flag("upd", true)}));
         if self.flag("win", false) {
@@ -1460,7 +1452,12 @@ impl Isle {
 }
 
 /// Масштаб для размеров «Обычный», «Крупнее» и «Крупный».
-const ZOOMS: [f32; 3] = [1.0, 1.12, 1.25];
+const ZOOMS: [f64; 3] = [1.0, 1.12, 1.25];
+
+/// Масштаб из настроек: программе он нужен раньше, чем откроется сам островок.
+pub fn zoom(keep: &Map<String, Value>) -> f64 {
+    keep.get("look").and_then(|l| l["size"].as_u64()).and_then(|n| ZOOMS.get(n as usize)).copied().unwrap_or(1.0)
+}
 
 /// Какой доле ползунка соответствует точка `x`.
 fn slide(a: crate::paint::R, x: f32) -> f32 {
