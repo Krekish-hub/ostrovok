@@ -245,6 +245,11 @@ unsafe extern "system" fn heard(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESUL
             let _ = PostMessageW(Some(h), RING, WPARAM(0), LPARAM(0));
             return LRESULT(1);
         }
+        // Windows выключается: дальше нас просто снимут
+        WM_ENDSESSION if w.0 != 0 => {
+            crate::log::note("Windows закрывает программы");
+            crate::log::close(true);
+        }
         // закрывает островок только сама программа
         WM_CLOSE => {}
         WM_DESTROY => PostQuitMessage(0),

@@ -120,8 +120,9 @@ enum Tab {
     Wall,
     Dock,
     Rings,
+    Report,
 }
-const TABS: [Tab; 12] = [Tab::Start, Tab::Home, Tab::Music, Tab::Timer, Tab::Shelf, Tab::Notes, Tab::Settings, Tab::Look, Tab::Pet, Tab::Wall, Tab::Dock, Tab::Rings];
+const TABS: [Tab; 13] = [Tab::Start, Tab::Home, Tab::Music, Tab::Timer, Tab::Shelf, Tab::Notes, Tab::Settings, Tab::Look, Tab::Pet, Tab::Wall, Tab::Dock, Tab::Rings, Tab::Report];
 
 impl Tab {
     /// Открывается из настроек: в шапке горят они.
@@ -383,7 +384,7 @@ pub struct Isle {
     near: bool,
     over: bool,
     views: [View; 12],
-    pages: [Page; 12],
+    pages: [Page; TABS.len()],
     ui: Ui,
     pics: ui::Pics,
     grab: Option<Grab>,
@@ -662,6 +663,7 @@ impl Isle {
             Tab::Wall => 214.0,
             Tab::Dock => 159.0,
             Tab::Rings => 32.0 + 51.0 * self.vals.len().div_ceil(3) as f32,
+            Tab::Report => self.report_tall(),
         }
     }
 
@@ -1344,6 +1346,8 @@ impl Isle {
                 self.go();
                 self.later(Due::Forget, 2.5);
             }
+            "share" if v["ask"] == true => self.pops_heard(v),
+            "report" | "share" => self.options_heard(v),
             "file" | "gone" | "dragged" => self.shelf_heard(v),
             "keeps" => {
                 self.kept(v["k"].as_str().unwrap_or(""), &v["v"]);

@@ -88,11 +88,23 @@ pub struct Options {
     pub auto: bool,
     /// Какой кружок не принял нажатие и когда.
     no: Option<(usize, f64)>,
+    /// Слова на кнопке отчёта, пока он собирается.
+    report: Option<&'static str>,
+    /// Отчётам есть куда уходить самим, и номер этого компьютера в них.
+    can: bool,
+    code: String,
 }
 
 impl Isle {
     /// Сообщения `autostart` и `stacks` (папку поставили в док или убрали прямо там).
     pub(super) fn options_heard(&mut self, v: &Value) {
+        if v["t"] == "report" {
+            return self.report_says(Some("Не вышло"), 3.0);
+        }
+        if v["t"] == "share" {
+            (self.opts.can, self.opts.code) = (v["can"] == true, v["code"].as_str().unwrap_or("").into());
+            return self.go();
+        }
         if v["t"] == "stacks" {
             let mut dock = self.whole("dock");
             dock["stacks"] = v["list"].clone();
@@ -101,7 +113,15 @@ impl Isle {
         self.opts.auto = v["on"] == true;
     }
 
-    pub(super) fn options_due(&mut self, _n: u8) {}
+    pub(super) fn options_due(&mut self, _n: u8) {
+        self.opts.report = None;
+    }
+
+    /// Отчёт готов (`None`) или ещё нет: слова на его кнопке на `long` секунд.
+    pub(super) fn report_says(&mut self, t: Option<&'static str>, long: f64) {
+        self.opts.report = t;
+        self.later(Due::Own(Part::Options, 0), long);
+    }
 
     pub(super) fn options_step(&mut self, _dt: f32) -> bool {
         self.opts.no = self.opts.no.filter(|n| self.now < n.1 + 0.3);
@@ -134,6 +154,12 @@ impl Isle {
             }
             "to" => self.show(TABS[n]),
             "update" => self.update_press(),
+            "share" => drop(self.flip("share", false)),
+            // мышь отвечает не сразу; готовый отчёт прилетит на полку
+            "report" if self.opts.report.is_none() => {
+                self.report_says(Some("Собираю…"), 20.0);
+                self.ask(json!({"t": "report"}));
+            }
             "quit" => self.ask(json!({"t": "quit"})),
             "files" | "tasks" => {
                 self.ask(json!({"t": k.1}));
@@ -289,10 +315,35 @@ impl Isle {
         for (n, (to, name)) in [(Tab::Look, "Вид"), (Tab::Pet, "Питомец"), (Tab::Wall, "Обои"), (Tab::Rings, "Кружки")].into_iter().enumerate() {
             self.pill(p, Key(Part::Options, "to", to as usize), r(a.x + (one + 7.0) * n as f32, a.y + 165.0, one, 32.0), name, PLAIN);
         }
-        let (y, wide) = (a.y + 203.0, (a.w - 7.0) * 1.7 / 2.7);
+        let (y, wide) = (a.y + 203.0, one * 2.0 + 7.0);
         let (name, new) = self.update_label();
         self.pill(p, Isle::own("update"), r(a.x, y, wide, 32.0), &name, if new { Skin { bg: self.look.shelf, ..NEW } } else { PLAIN });
-        self.pill(p, Isle::own("quit"), r(a.x + wide + 7.0, y, a.w - wide - 7.0, 32.0), "Закрыть", PLAIN);
+        self.pill(p, Key(Part::Options, "to", Tab::Report as usize), r(a.x + wide + 7.0, y, one, 32.0), "Отчёт", PLAIN);
+        self.pill(p, Isle::own("quit"), r(a.right() - one, y, one, 32.0), "Закрыть", PLAIN);
+    }
+
+    pub(super) fn report_tall(&self) -> f32 {
+        if self.opts.can { 124.0 } else { 90.0 }
+    }
+
+    pub(super) fn report_page(&mut self, p: &mut Paint, a: R) {
+        let mut y = a.y;
+        if self.opts.can {
+            self.toggle_row(p, r(a.x, y, a.w, 26.0), Isle::own("share"), "Отправлять автору раз в день, не во время игры", self.flag("share", false));
+            y += 34.0;
+        }
+        for line in ["В отчёте железо, плавность, нагрузка и сбои.", "Имён, названий окон, файлов и программ в нём нет."] {
+            say(p, line, TEXT, r(a.x, y, a.w, 17.0), DIM);
+            y += 19.0;
+        }
+        y += 14.0;
+        let t = self.opts.report.unwrap_or("Положить на полку");
+        // ширина по самым длинным словам: кнопка не прыгает, пока отчёт собирается
+        let w = p.exact("Положить на полку", TEXT) + 30.0;
+        self.pill(p, Isle::own("report"), r(a.right() - w, y, w, 32.0), t, PLAIN);
+        if !self.opts.code.is_empty() {
+            p.text(&format!("Этот компьютер: {}", self.opts.code), TEXT, r(a.x, y, a.w - w - 8.0, 32.0), DIM);
+        }
     }
 
     fn toggle_row(&mut self, p: &mut Paint, a: R, key: Key, name: &str, on: bool) {

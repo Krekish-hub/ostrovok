@@ -99,6 +99,7 @@ fn install(f: &Found) -> Option<()> {
     std::fs::write(&path, bytes(&file).ok()?).ok()?;
     const DETACHED_PROCESS: u32 = 8;
     Command::new(path).args(["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/UPDATE"]).creation_flags(DETACHED_PROCESS).spawn().ok()?;
+    crate::log::note(format!("обновляемся до {}", f.version));
     Some(())
 }
 

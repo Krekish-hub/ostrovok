@@ -13,6 +13,7 @@ mod instead;
 mod isle;
 mod legacy;
 mod manage;
+mod log;
 mod media;
 mod mouse;
 mod paint;
@@ -186,6 +187,7 @@ fn catch_falls() {
     let usual = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |why| {
         usual(why);
+        log::fell(&why.to_string());
         let _ = std::fs::create_dir_all(sys::data_dir());
         let _ = std::fs::write(sys::data_dir().join("fall.txt"), format!("{} {why}", update::VERSION));
         // без панели человек остался бы совсем ни с чем, поэтому сначала она
@@ -271,6 +273,7 @@ fn main() {
     }
 
     catch_falls();
+    log::open("островок", true);
     prefs::open();
 
     let event_loop = EventLoopBuilder::<Msg>::with_user_event().build();
@@ -313,6 +316,7 @@ fn main() {
         return;
     };
     let mut isle = Some(isle);
+    log::seen();
 
     event_loop.run(move |event, _, flow| {
         if !matches!(event, Event::NewEvents(StartCause::Poll)) {
@@ -328,6 +332,7 @@ fn main() {
             taskbar::restore();
             bright::restore();
             folders::unveil();
+            log::close(true);
             return;
         }
         // установщик просит закрыться перед обновлением или удалением
@@ -344,6 +349,7 @@ fn main() {
             // островок спрятан под игрой: предупреждение о заряде никто не увидит, через минуту придёт новое
             Msg::ToUi(v) if fullscreen && v["t"] == "mouse" => {}
             Msg::ToUi(mut v) => {
+                log::heard(&v);
                 if let Some(n) = ["vol", "bright"].iter().position(|t| v["t"] == *t) {
                     levels[n] = v.clone();
                     if quick {
@@ -361,6 +367,7 @@ fn main() {
                 let _ = main_proxy.send_event(Msg::Reposition);
             }
             Msg::Reposition => {
+                log::alive();
                 move_to(&mut at);
                 let on = HIDDEN.load(Ordering::Relaxed);
                 if on != fullscreen {
@@ -377,6 +384,7 @@ fn main() {
                 "ready" => {
                     to_ui(json!({"t": "autostart", "on": sys::autostart()}));
                     to_ui(json!({"t": "version", "v": update::VERSION}));
+                    to_ui(log::about());
                     let area = hit.clone();
                     spawn(&proxy, "sys watch_cursor", move |p| sys::watch_cursor(p, area));
                     spawn(&proxy, "sys watch_system", sys::watch_system);
@@ -496,6 +504,7 @@ fn main() {
                         let at = spot(&window).unwrap_or(bar::Spot { x: 0, y: 0, w: 1920, h: 1080, scale: 1.0, covered: true });
                         let ask = main_proxy.clone();
                         dock = bar::Bar::open(at, keep.clone(), move |v| drop(ask.send_event(Msg::Ipc(v))));
+                        quick::send(quick::Cmd::Net);
                         if dock.is_some() {
                             collect(&proxy);
                         } else {
@@ -575,6 +584,7 @@ fn main() {
                                 "bt" => "ms-settings:bluetooth",
                                 "sound" => "ms-settings:sound",
                                 "net" => "ms-settings:network",
+                                "wire" => "ms-settings:network-ethernet",
                                 _ => "ms-settings:",
                             })
                         }
@@ -623,6 +633,13 @@ fn main() {
                     *hit.lock().unwrap() = hit_area(&at, size);
                 }
                 "keeps" => prefs::heard(&v),
+                // готовый отчёт ложится на полку: оттуда человек сам перетащит его в чат
+                "report" => {
+                    std::thread::spawn(move || match log::report() {
+                        Some(path) => to_ui(json!({"t": "drop", "paths": [path.to_string_lossy()], "report": true})),
+                        None => to_ui(json!({"t": "report", "ok": false})),
+                    });
+                }
                 "privacy" => sys::open("ms-settings:privacy-notifications"),
                 "quit" => *flow = ControlFlow::Exit,
                 _ => {}

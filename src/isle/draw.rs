@@ -292,6 +292,7 @@ impl Isle {
                 Tab::Wall => self.wall_page(p, a),
                 Tab::Dock => self.dock_page(p, a),
                 Tab::Rings => self.rings_page(p, a),
+                Tab::Report => self.report_page(p, a),
             });
             p.pop();
         }

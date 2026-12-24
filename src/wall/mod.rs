@@ -3,6 +3,7 @@
 //! занимает память там, где его открыли, а сбой рисунка не заденет островок.
 mod scenes;
 
+use crate::log;
 use crate::paint::{ease, Card, Paint};
 use scenes::{Kit, Mouse, Scene, TALL};
 use serde_json::{json, Value};
@@ -281,11 +282,13 @@ pub fn serve() {
             }
         }
         // островок закрылся
+        log::close(false);
         std::process::exit(0);
     });
     let Ok(first) = asks.recv() else { return };
     let mut want = Want { id: "none".into(), tone: 0, calm: false };
     read(&first, &mut want);
+    log::open("обои", false);
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let module = GetModuleHandleW(None).unwrap_or_default();
@@ -293,9 +296,10 @@ pub fn serve() {
     }
     while want.id != "none" {
         // Проводник перезапустили, экраны поменялись или видеокарта пропала: начинаем заново
-        if let Err(_e) = unsafe { live(&asks, &mut want) } {
+        if let Err(e) = unsafe { live(&asks, &mut want) } {
+            log::note(format!("начинаем заново, код {:08X}", e.code().0));
             #[cfg(debug_assertions)]
-            eprintln!("wall: {_e}");
+            eprintln!("wall: {e}");
         }
         if want.id != "none" {
             std::thread::sleep(Duration::from_millis(1200));

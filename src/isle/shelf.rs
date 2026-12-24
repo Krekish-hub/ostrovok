@@ -54,6 +54,8 @@ pub struct Shelf {
     until: f64,
     /// Кнопку «Тянуть все» нажали: качнулась, показывая, что её тянут.
     nod: f64,
+    /// Сейчас положили отчёт: подсказать, что с ним делать.
+    report: bool,
 }
 
 fn slot(n: usize) -> (f32, f32) {
@@ -111,7 +113,15 @@ impl Isle {
     pub(super) fn shelf_heard(&mut self, v: &Value) {
         let paths = || crate::shelf::paths(v);
         match v["t"].as_str().unwrap_or("") {
-            "drop" => self.shelf_add(paths(), true),
+            "drop" => {
+                self.shelf.report = v["report"] == true;
+                if self.shelf.report {
+                    self.report_says(None, 0.0);
+                    // прежний отчёт уже стёрт
+                    self.shelf.files.retain(|f| !f.path.contains(crate::log::REPORTS));
+                }
+                self.shelf_add(paths(), true);
+            }
             "file" => {
                 if let Some(f) = self.shelf.files.iter_mut().find(|f| v["path"] == *f.path) {
                     if let Some(name) = v["name"].as_str() {
@@ -127,7 +137,7 @@ impl Isle {
             // если курсор ушёл, Windows скажет об этом раньше
             "dragged" => {
                 self.shelf.files.iter_mut().for_each(|f| f.lift = false);
-                self.shelf.out = false;
+                (self.shelf.out, self.shelf.report) = (false, false);
                 self.later(Due::Own(Part::Shelf, BACK), 0.09);
             }
             _ => {}
@@ -340,7 +350,8 @@ impl Isle {
         }
         let w = p.exact("Очистить", TEXT) + 30.0;
         self.pill(p, Key(Part::Shelf, "clear", 0), r(right - w, y + 1.0, w, 32.0), "Очистить", PLAIN);
-        p.text(&info(&self.shelf.files), TEXT, r(a.x, y - 0.4, right - w - 8.0 - a.x, 34.0), DIM);
+        let words = if self.shelf.report { "Перетащите отчёт в чат".into() } else { info(&self.shelf.files) };
+        p.text(&words, TEXT, r(a.x, y - 0.4, right - w - 8.0 - a.x, 34.0), DIM);
     }
 
     fn shelf_tile(&mut self, p: &mut Paint, n: usize, shift: f32, view: R) {

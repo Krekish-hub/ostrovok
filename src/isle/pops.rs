@@ -10,6 +10,7 @@ const SMALL: S = TEXT.size(120);
 const NUB: &str = "M0 0A2 2 0 0 1 2 2V3A2 2 0 0 1 0 5Z";
 const CLOUD: &str = "M7 18.5a4.5 4.5 0 0 1-.5-8.97A6 6 0 0 1 18 10.5a4 4 0 0 1-.5 8";
 const DOWN: &str = "M12 11.5v8M9 16.7l3 3 3-3";
+const UP: &str = "M12 19.7v-8M9 14.5l3-3 3 3";
 const TICK: &str = "m8.8 14.8 2.4 2.4 4.3-4.6";
 const INTO: &str = "M12 3.5v10M8 9.5l4 4 4-4";
 const TRAY: &str = "M4 14v4a2.5 2.5 0 0 0 2.5 2.5h11A2.5 2.5 0 0 0 20 18v-4";
@@ -37,6 +38,8 @@ enum Mode {
     #[default]
     Info,
     Ask,
+    /// Можно ли отправлять отчёты.
+    Share,
     Busy,
     Fresh,
 }
@@ -142,6 +145,11 @@ impl Isle {
             "charge" => self.charged(v),
             "mouse" => self.moused(v),
             "update" => self.updating(v),
+            // не под руку: программа спросит ещё раз
+            "share" if !self.hover && self.pop.is_none() && !self.engaged() => {
+                self.store("share-asked", json!(unix().round()));
+                self.updated("Отправлять отчёты автору?", "Железо и плавность, без имён", Mode::Share, 25.0);
+            }
             "version" => self.versioned(v["v"].as_str().unwrap_or("")),
             _ => {}
         }
@@ -210,6 +218,14 @@ impl Isle {
         match k.1 {
             "later" => self.unpop(),
             "go" => self.fetch(),
+            "yes" => {
+                self.store("share", json!(true));
+                self.updated("Спасибо, это помогает", "Выключить можно в настройках, «Отчёт»", Mode::Fresh, 5.0);
+            }
+            "no" => {
+                self.store("share", json!(false));
+                self.unpop();
+            }
             "privacy" => self.ask(json!({"t": "privacy"})),
             _ => {}
         }
@@ -401,11 +417,16 @@ impl Isle {
         } else {
             let times = if mode == Mode::Busy && !self.still { f32::INFINITY } else { 5.0 };
             let by = sway(self.been(Update), times) * 28.0 / 24.0;
-            p.icon(DOWN, r(b.x, b.y + by, 28.0, 28.0), c, 1.8);
+            p.icon(if mode == Mode::Share { UP } else { DOWN }, r(b.x, b.y + by, 28.0, 28.0), c, 1.8);
         }
         let mut right = a.right() - 16.0;
-        if mode == Mode::Ask {
-            for (name, t, how) in [("go", "Обновить", Skin { bg: c, ..NEW }), ("later", "Позже", PLAIN)] {
+        let main = Skin { bg: c, ..NEW };
+        let ask = match mode {
+            Mode::Ask => [("go", "Обновить", main), ("later", "Позже", PLAIN)],
+            _ => [("yes", "Да", main), ("no", "Нет", PLAIN)],
+        };
+        if matches!(mode, Mode::Ask | Mode::Share) {
+            for (name, t, how) in ask {
                 let w = p.exact(t, how.s) + 30.0;
                 self.pill(p, Key(Part::Pops, name, 0), r(right - w, y - 18.0, w, 36.0), t, how);
                 right -= w + 12.0;

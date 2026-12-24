@@ -204,7 +204,7 @@ fn cpu_times() -> (u64, u64) {
     (n(idle), n(kernel) + n(user)) // время ядра уже включает простой
 }
 
-fn ram() -> u32 {
+pub fn ram() -> u32 {
     let mut m = MEMORYSTATUSEX { dwLength: size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
     unsafe {
         let _ = GlobalMemoryStatusEx(&mut m);
@@ -213,7 +213,7 @@ fn ram() -> u32 {
 }
 
 /// (процент, если батарея есть; подключено ли питание)
-fn battery() -> (Option<u8>, bool) {
+pub fn battery() -> (Option<u8>, bool) {
     let mut s = SYSTEM_POWER_STATUS::default();
     if unsafe { GetSystemPowerStatus(&mut s) }.is_err() {
         return (None, false);

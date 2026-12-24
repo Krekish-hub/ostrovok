@@ -1,7 +1,7 @@
 //! Окно проводника и его связь с Windows: сообщения, перетаскивание файлов, просьбы других процессов.
 use super::*;
 use crate::paint::Card;
-use crate::shelf;
+use crate::{log, shelf};
 use std::cell::RefCell;
 use windows::core::{implement, w, Ref, Result, BOOL, HSTRING, PCWSTR};
 use windows::Win32::Foundation::*;
@@ -549,6 +549,7 @@ pub fn run(path: &str, begin: impl FnOnce(isize)) -> Result<()> {
                 }
             }
         }
+        log::open("проводник", false);
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         OleInitialize(None)?;
         let me = GetCurrentThreadId();
@@ -584,6 +585,7 @@ pub fn run(path: &str, begin: impl FnOnce(isize)) -> Result<()> {
             while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
                 if m.message == WM_QUIT {
                     VIEW.with(|v| v.borrow_mut().take());
+                    log::close(false);
                     return Ok(());
                 }
                 let _ = TranslateMessage(&m);
@@ -605,6 +607,7 @@ pub fn run(path: &str, begin: impl FnOnce(isize)) -> Result<()> {
                 with(|v| v.whole = true);
                 let _ = ShowWindow(h, if quiet() { SW_SHOWNOACTIVATE } else if full { SW_SHOWMAXIMIZED } else { SW_SHOW });
                 front(h);
+                log::seen();
             }
             moving = live;
             if !live {

@@ -23,6 +23,8 @@ const SOUND: [&str; 3] = [
     "M4 9.5v5h3.5L12 18.5v-13L7.5 9.5zM15.5 9a4.2 4.2 0 0 1 0 6M18 6.5a7.8 7.8 0 0 1 0 11",
 ];
 const SUN: &str = "O 12 12 4M12 3v1.5M12 19.5V21M3 12h1.5M19.5 12H21M5.6 5.6l1.1 1.1M17.3 17.3l1.1 1.1M5.6 18.4l1.1-1.1M17.3 6.7l1.1-1.1";
+const WIRE: &str = "M15 20l3-3h2a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h2l3 3zM6 8v1.5M10 8v1.5M14 8v1.5M18 8v1.5";
+const LOST: &str = "M3.5 9.5a12.5 12.5 0 0 1 17 0M6.5 13a8 8 0 0 1 11 0M9.5 16.3a3.7 3.7 0 0 1 5 0O 12 19 .6M4.5 4.5l15 15";
 const PLACE: &str = "M12 21C12 21 18.5 15.3 18.5 10a6.5 6.5 0 0 0-13 0C5.5 15.3 12 21 12 21zO 12 10 2.3";
 const CROSS: &str = "M6 6l12 12M18 6 6 18";
 
@@ -175,7 +177,12 @@ impl View {
             }
             Some(tool) => {
                 p.fill(small, 12.0, tile);
-                p.icon(tool.shape(), r(x - 11.0, base - 33.0, 22.0, 22.0), INK, 1.8);
+                let shape = match (tool, self.q.via.as_deref()) {
+                    (Tool::Quick, Some("wire")) => WIRE,
+                    (Tool::Quick, Some("")) => LOST,
+                    _ => tool.shape(),
+                };
+                p.icon(shape, r(x - 11.0, base - 33.0, 22.0, 22.0), INK, 1.8);
             }
             None => {
                 let a = r(x - 22.0, base - 44.0, 44.0, 44.0);
@@ -287,12 +294,20 @@ impl View {
     fn quick_tall(&self, live: bool) -> f32 {
         let q = &self.q;
         let fold = |n: usize| self.list_seen(n) * if live { q.fold_k[n].x.clamp(0.0, 1.0) } else { q.fold[n] as u8 as f32 };
-        let tiles = if self.tiles().is_empty() { 0.0 } else { 3.7 };
-        self.em(1.84 + tiles + 0.77 + 2.9 + if q.level[1].is_some() { 2.9 } else { 0.0 } + 2.3) + fold(0) + fold(1)
+        let rows = self.tiles().len() as f32;
+        self.em(1.84 + 3.7 * rows + 0.62 * (rows - 1.0).max(0.0) + 0.77 + 2.9 + if q.level[1].is_some() { 2.9 } else { 0.0 } + 2.3) + fold(0) + fold(1)
     }
 
-    fn tiles(&self) -> Vec<usize> {
-        (0..2).filter(|n| !self.q.known || self.q.radio[*n].is_some()).collect()
+    /// Плитки по рядам: 0 Wi-Fi, 1 Bluetooth, 2 провод. Втроём в ряд не помещаются, тогда провод сверху.
+    fn tiles(&self) -> Vec<Vec<usize>> {
+        let mut row: Vec<usize> = (0..2).filter(|n| !self.q.known || self.q.radio[*n].is_some()).collect();
+        if self.q.wire.is_some() {
+            if row.len() == 2 {
+                return vec![vec![2], row];
+            }
+            row.insert(0, 2);
+        }
+        if row.is_empty() { vec![] } else { vec![row] }
     }
 
     fn card(&mut self, p: &mut Paint, what: Pop, t: &Moment) {
@@ -371,27 +386,33 @@ impl View {
     fn quick_card(&mut self, p: &mut Paint, a: R, on: bool) {
         let e = self.em(1.0);
         let (x, w, mut y) = (a.x + 0.92 * e, a.w - 1.84 * e, a.y + 0.92 * e);
-        let tiles = self.tiles();
-        let each = (w - 0.62 * e * tiles.len().saturating_sub(1) as f32) / tiles.len().max(1) as f32;
-        for (c, n) in tiles.iter().copied().enumerate() {
-            let b = r(x + c as f32 * (each + 0.62 * e), y, each, 3.7 * e);
-            let (wifi, id) = (n == 0, Id::Tile(n == 0));
-            let more = if wifi && self.q.radio[0] == Some(true) { 2.3 * e } else { 0.0 };
-            let s = 1.0 - 0.03 * self.push(id);
-            p.push(b.mid(), (s, s), (0.0, 0.0));
-            p.fill(b, 1.15 * e, mix(FILL, ON, self.q.tile_k[n].x));
-            p.icon(if wifi { WIFI } else { BLUETOOTH }, r(b.x + 0.85 * e, b.y + 1.1 * e, 1.5 * e, 1.5 * e), INK, 1.8);
-            let t = r(b.x + 3.05 * e, b.y + 0.65 * e, each - 3.35 * e - more, 1.3 * e);
-            p.text(if wifi { "Wi-Fi" } else { "Bluetooth" }, self.font(1.0).bold(), t, INK);
-            p.text(&self.q.note[n], self.font(0.85), r(t.x, t.bottom(), t.w, 1.1 * e), INK & !255 | 0xa6);
-            if more > 0.0 {
-                self.chevron(p, r(b.right() - more, b.y, more, b.h), 1.15 * e, 0);
+        let rows = self.tiles();
+        for (line, tiles) in rows.iter().enumerate() {
+            y += if line > 0 { 0.62 * e } else { 0.0 };
+            let each = (w - 0.62 * e * (tiles.len() - 1) as f32) / tiles.len() as f32;
+            for (c, n) in tiles.iter().copied().enumerate() {
+                let b = r(x + c as f32 * (each + 0.62 * e), y, each, 3.7 * e);
+                let (icon, name, id) = [(WIFI, "Wi-Fi", Id::Tile(true)), (BLUETOOTH, "Bluetooth", Id::Tile(false)), (WIRE, "Проводная сеть", Id::Wire)][n];
+                let more = if n == 0 && self.q.radio[0] == Some(true) { 2.3 * e } else { 0.0 };
+                let s = 1.0 - 0.03 * self.push(id);
+                p.push(b.mid(), (s, s), (0.0, 0.0));
+                p.fill(b, 1.15 * e, mix(FILL, ON, self.q.tile_k[n].x));
+                p.icon(icon, r(b.x + 0.85 * e, b.y + 1.1 * e, 1.5 * e, 1.5 * e), INK, 1.8);
+                let t = r(b.x + 3.05 * e, b.y + 0.65 * e, each - 3.35 * e - more, 1.3 * e);
+                p.text(name, self.font(1.0).bold(), t, INK);
+                // в узкой плитке от «Подключена, 1 Гбит/с» остаётся скорость: цвет и так говорит, что сеть есть
+                let note = self.q.note[n].split(", ").last().filter(|_| tiles.len() > 1).unwrap_or(&self.q.note[n]);
+                p.text(note, self.font(0.85), r(t.x, t.bottom(), t.w, 1.1 * e), INK & !255 | 0xa6);
+                if more > 0.0 {
+                    self.chevron(p, r(b.right() - more, b.y, more, b.h), 1.15 * e, 0);
+                }
+                p.pop();
+                self.catch(on, r(b.x, b.y, b.w - more, b.h), id);
+                self.catch(on, r(b.right() - more, b.y, more, b.h), Id::More(true));
             }
-            p.pop();
-            self.catch(on, r(b.x, b.y, b.w - more, b.h), id);
-            self.catch(on, r(b.right() - more, b.y, more, b.h), Id::More(true));
+            y += 3.7 * e;
         }
-        y += if tiles.is_empty() { 0.0 } else { 3.7 * e } + 0.77 * e;
+        y += 0.77 * e;
         y += self.list(p, 0, x, y, w, on);
         self.line(p, true, r(x, y, w, 2.9 * e), on);
         y += 2.9 * e;

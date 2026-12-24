@@ -194,6 +194,8 @@ enum Id {
     Menu(usize),
     /// true: Wi-Fi, false: Bluetooth.
     Tile(bool),
+    /// Проводная сеть.
+    Wire,
     /// true: сети, false: выходы звука.
     More(bool),
     Net(usize),
@@ -271,7 +273,11 @@ struct Mark {
 struct Quick {
     /// Радио: нет, выключено, включено; и подпись под названием.
     radio: [Option<bool>; 2],
-    note: [String; 2],
+    /// Есть ли сетевая карта и вставлен ли в неё провод.
+    wire: Option<bool>,
+    /// Через что интернет: «wire», «air» или пусто, когда его нет.
+    via: Option<String>,
+    note: [String; 3],
     outs: Vec<(String, String, String, bool)>,
     /// Сети: название, сохранённая ли, сигнал, подключена ли. None: ещё ищем.
     nets: Option<Vec<(String, Option<String>, u32, bool)>>,
@@ -290,7 +296,7 @@ struct Quick {
     busy: Option<bool>,
     /// Windows уже ответила, какие радио есть.
     known: bool,
-    tile_k: [Glide; 2],
+    tile_k: [Glide; 3],
     sent: Option<Instant>,
 }
 
@@ -845,14 +851,22 @@ impl View {
                 moving |= l.k.go(l.on as u8 as f32, dt, if l.on { 24.0 } else { 30.0 }) | l.x.go(to, dt, 22.0);
             }
         }
+        for (n, on) in [self.q.radio[0], self.q.radio[1], self.q.wire].into_iter().enumerate() {
+            let to = (on == Some(true)) as u8 as f32;
+            if calm {
+                self.q.tile_k[n] = Glide::at(to);
+            } else {
+                moving |= self.q.tile_k[n].go(to, dt, 18.0);
+            }
+        }
         for n in 0..2 {
             let q = &mut self.q;
             let level = q.level[n].unwrap_or(0) as f32; // без звука полоса остаётся на месте, перечёркнут значок
             if calm {
-                q.tile_k[n] = Glide::at((q.radio[n] == Some(true)) as u8 as f32);
+
                 (q.fold_k[n], q.scroll[n], q.level_k[n]) = (Glide::at(q.fold[n] as u8 as f32), Glide::at(q.scroll_to[n]), Glide::at(level));
             } else {
-                moving |= q.tile_k[n].go((q.radio[n] == Some(true)) as u8 as f32, dt, 18.0);
+
                 moving |= q.fold_k[n].go(q.fold[n] as u8 as f32, dt, 18.0) | q.scroll[n].go(q.scroll_to[n], dt, 28.0) | q.level_k[n].go(level, dt, 40.0);
             }
         }
@@ -1190,6 +1204,11 @@ impl View {
                     self.q.fold[0] = false;
                 }
                 self.act(json!({"t": "dock", "do": "radio", "wifi": wifi, "on": on}));
+            }
+            // включить и выключить карту можно только с правами администратора: открываем её страницу в Windows
+            Id::Wire => {
+                self.act(page("wire"));
+                self.shut();
             }
             Id::More(nets) => {
                 let n = !nets as usize;
@@ -1632,9 +1651,17 @@ impl View {
                 self.q.known = true;
                 self.q.radio = [m["wifi"].as_bool(), m["bt"].as_bool()];
                 self.q.note = [
-                    if m["wifi"] != true { "Выключен".into() } else if m["wlan"] == true { text(&m["net"]) } else { "Не подключён".into() },
+                    if m["wifi"] != true { "Выключен".into() } else if m["wlan"] == true { text(&m["net"]) } else { "Нет сети".into() },
                     if m["bt"] == true { "Включён" } else { "Выключен" }.into(),
+                    match m["wire"]["speed"].as_u64().unwrap_or(0) {
+                        _ if m["wire"]["on"] != true => "Кабель не вставлен".into(),
+                        _ if self.q.via.as_deref() == Some("") => "Без интернета".into(),
+                        0 => "Подключена".into(),
+                        s if s >= 1000 => format!("Подключена, {} Гбит/с", (s as f32 / 100.0).round() / 10.0).replace('.', ","),
+                        s => format!("Подключена, {s} Мбит/с"),
+                    },
                 ];
+                self.q.wire = m["wire"]["on"].as_bool();
                 self.q.outs = list("outs").iter().map(|o| (text(&o["id"]), text(&o["name"]), text(&o["kind"]), o["on"] == true)).collect();
                 self.resize();
             }
@@ -1644,6 +1671,7 @@ impl View {
                 self.q.nets = Some(list("list").iter().map(|n| (text(&n["name"]), n["profile"].as_str().filter(|p| !p.is_empty()).map(String::from), n["signal"].as_u64().unwrap_or(0) as u32, n["on"] == true)).collect());
                 self.resize();
             }
+            "net" => self.q.via = m["via"].as_str().map(String::from),
             "join" => self.later.join = Some(Instant::now() + Duration::from_millis(2500)),
             _ => {}
         }

@@ -1,7 +1,7 @@
 //! Окно диспетчера и его связь с Windows: сообщения, потоки с данными и значками, показ по просьбе других процессов.
 use super::*;
 use crate::view::window::{down, easy, front, inner, make, quiet, scale_of, seat, still};
-use crate::{files, tasks};
+use crate::{files, log, tasks};
 use std::cell::RefCell;
 use std::os::windows::process::CommandExt;
 use std::sync::Mutex;
@@ -365,6 +365,7 @@ fn run() -> Result<()> {
                 }
             }
         }
+        log::open("диспетчер", false);
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         let me = GetCurrentThreadId();
@@ -411,6 +412,7 @@ fn run() -> Result<()> {
             while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
                 if m.message == WM_QUIT {
                     VIEW.with(|v| v.borrow_mut().take());
+                    log::close(false);
                     return Ok(());
                 }
                 let _ = TranslateMessage(&m);
@@ -424,6 +426,7 @@ fn run() -> Result<()> {
                 shown = true;
                 let _ = ShowWindow(h, if quiet() { SW_SHOWNOACTIVATE } else if full { SW_SHOWMAXIMIZED } else { SW_SHOW });
                 front(h);
+                log::seen();
                 startup::shown();
             }
             moving = live;

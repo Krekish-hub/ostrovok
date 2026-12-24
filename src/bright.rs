@@ -186,6 +186,16 @@ impl Screens {
         }
     }
 
+    /// Для журнала: кто на этом компьютере меняет яркость.
+    fn tell(&self, panel: bool) {
+        let now = format!("встроенный экран {}, мониторов отвечает {}, затемняем сами {}", if panel { "есть" } else { "нет" }, self.lamps.len(), self.dark.len());
+        let mut how = HOW.lock().unwrap_or_else(|e| e.into_inner());
+        if *how != now {
+            crate::log::note(format!("яркость: {now}"));
+            *how = now;
+        }
+    }
+
     fn set(&mut self, v: u32) {
         self.lamps.iter_mut().for_each(|e| e.set(v));
         self.dark.iter().for_each(|d| dim(d, v));
@@ -341,6 +351,13 @@ fn percent(e: &External) -> u32 {
     (e.now.saturating_sub(e.min) * 100 + (e.max - e.min) / 2) / (e.max - e.min)
 }
 
+static HOW: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
+/// Что знает о яркости работающий островок: сами экраны при этом не трогаем.
+pub fn how() -> String {
+    HOW.lock().map(|h| h.clone()).unwrap_or_default()
+}
+
 pub fn probe() -> String {
     let panel = connect().and_then(|s| panel_get(&s));
     let mut s = Screens::default();
@@ -360,6 +377,7 @@ pub fn watch(p: EventLoopProxy<Msg>, wanted: Receiver<u32>) {
     let mut screens = Screens { soft: wish(), ..Default::default() };
     screens.scan(name.as_deref());
     screens.again();
+    screens.tell(panel.is_some());
     let count = || unsafe { GetSystemMetrics(SM_CMONITORS) };
     let mut plugged = count();
     let mut shown = None;
@@ -403,6 +421,7 @@ pub fn watch(p: EventLoopProxy<Msg>, wanted: Receiver<u32>) {
                     plugged = count();
                     screens.scan(name.as_deref());
                     screens.again();
+                    screens.tell(panel.is_some());
                     scanned = Instant::now();
                     quiet = true;
                 }

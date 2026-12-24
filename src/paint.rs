@@ -1,7 +1,9 @@
 //! Рисование без веб-страницы: Direct2D рисует видеокартой, DirectWrite пишет, DirectComposition кладёт кадр
 //! на прозрачное окно, под которым Windows показывает матовое стекло.
+use crate::log;
 use std::collections::HashMap;
 use std::mem::ManuallyDrop;
+use std::time::Instant;
 use windows::core::{w, Interface, Result, HSTRING, PCWSTR};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Direct2D::Common::*;
@@ -172,6 +174,11 @@ pub struct Paint {
     pub pace: u32,
     /// Экран уже ждёт кадр.
     free: std::cell::Cell<bool>,
+    /// Для журнала: чьё окно, сколько длится кадр экрана, когда начали рисовать и когда показали прошлый.
+    name: &'static str,
+    due: f32,
+    from: Instant,
+    last: Option<Instant>,
     size: (u32, u32),
     d2: ID2D1Factory1,
     pub dc: ID2D1DeviceContext1,
@@ -288,7 +295,7 @@ impl Paint {
             let fluent = fluent.as_bool();
             let ready = swap.GetFrameLatencyWaitableObject();
             let mut me = Paint {
-                scale, alpha: 1.0, frame: 0, pace: 1, free: Default::default(), size, d2, dc, swap, ready, _hold: (screen, target, visual), brush, round, write, fluent,
+                scale, alpha: 1.0, frame: 0, pace: 1, free: Default::default(), name: log::name(h), due: log::period(), from: Instant::now(), last: None, size, d2, dc, swap, ready, _hold: (screen, target, visual), brush, round, write, fluent,
                 family: if fluent { "Segoe UI Variable Text" } else { "Segoe UI" }.into(),
                 formats: HashMap::new(), words: HashMap::new(), shapes: HashMap::new(), folders: HashMap::new(), casts: HashMap::new(), stills: Default::default(), sketches: HashMap::new(), pane: None, mists: Default::default(), haze: None, plain: false, firm: false, lamps: HashMap::new(), moved: Vec::new(), aside: None,
             };
@@ -335,7 +342,12 @@ impl Paint {
     }
 
     pub fn begin(&mut self) {
+        // экрана ещё не ждали: движение только началось, и прошлый кадр мог быть когда угодно
+        if !self.free.get() {
+            self.last = None;
+        }
         self.wait();
+        self.from = Instant::now();
         self.free.set(false);
         self.frame = self.frame.wrapping_add(1);
         self.alpha = 1.0;
@@ -347,9 +359,15 @@ impl Paint {
 
     pub fn end(&mut self) -> Result<()> {
         unsafe {
-            self.dc.EndDraw(None, None)?;
-            self.swap.Present(self.pace, DXGI_PRESENT(0)).ok()?;
+            self.dc.EndDraw(None, None).and_then(|_| self.swap.Present(self.pace, DXGI_PRESENT(0)).ok()).inspect_err(|e| log::note(format!("видеокарта пропала: {}, код {:08X}", self.name, e.code().0)))?;
         }
+        let now = Instant::now();
+        let ms = |t: Instant| (now - t).as_secs_f32() * 1000.0;
+        // секунды без кадра это сон компьютера, а не рывок
+        if let Some(gap) = self.last.map(ms).filter(|g| *g < 5000.0) {
+            log::frame(self.name, gap, self.due * self.pace.max(1) as f32, ms(self.from));
+        }
+        self.last = Some(now);
         // надписи, которых давно нет на экране, больше не держим
         if self.frame % 256 == 0 || self.words.len() > 3000 {
             // кадры могут идти раз в секунду: тогда двухсот ждать долго
