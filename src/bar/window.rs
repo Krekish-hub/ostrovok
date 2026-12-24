@@ -209,6 +209,7 @@ unsafe fn run() {
         moving = live;
         if !live {
             let ms = wake.map_or(u32::MAX, |t| t.saturating_duration_since(Instant::now()).as_millis() as u32 + 1);
+            with(|v| v.p.as_mut().map(|p| p.doze()).is_some());
             MsgWaitForMultipleObjectsEx(None, ms, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
         }
     }

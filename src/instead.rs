@@ -3,7 +3,7 @@
 //! просим Windows закрыть его (той же просьбой, что открывает) и показываем свой. Клавиатуру другим программам
 //! открытый системный «Пуск» не отдаёт, поэтому сначала закрыть, потом открывать. Процесс «Пуска» не трогаем:
 //! Windows запустила бы его снова.
-use crate::{folders, tasks, Msg};
+use crate::{folders, game, sys, tasks, Msg};
 use serde_json::json;
 use std::sync::atomic::{AtomicIsize, AtomicU32, Ordering::Relaxed};
 use std::sync::{Mutex, OnceLock};
@@ -68,9 +68,20 @@ unsafe extern "system" fn moved(_: HWINEVENTHOOK, event: u32, h: HWND, object: i
         if VEILED.load(Relaxed) == h.0 as isize {
             reveal();
         }
-    } else if core(h) && !crate::HIDDEN.load(Relaxed) && menu(h) && !REAL.lock().unwrap().is_some_and(|t| t.elapsed() < Duration::from_secs(2)) {
+    } else if core(h) && (!crate::HIDDEN.load(Relaxed) || game::on()) && menu(h) && !REAL.lock().unwrap().is_some_and(|t| t.elapsed() < Duration::from_secs(2)) {
         folders::veil(h, true);
         VEILED.store(h.0 as isize, Relaxed);
+        // Из игры на весь экран выходим, как и без островка: игра сворачивается, а «Пуск» уже наш.
+        // Под видео или презентацией остаётся «Пуск» Windows: сворачивать их человек не просил
+        if crate::HIDDEN.load(Relaxed) {
+            if !game::tuck() {
+                return reveal();
+            }
+            sys::AGAIN.store(true, Relaxed);
+            for m in [Msg::Game(None), Msg::Reposition] {
+                let _ = SAY.get().map(|p| p.send_event(m));
+            }
+        }
         toggle();
         let since = Instant::now();
         while core(GetForegroundWindow()) && since.elapsed() < Duration::from_millis(150) {

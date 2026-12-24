@@ -3,7 +3,7 @@ use crate::{audio, shelf, startup, Hit, Msg};
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::path::PathBuf;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::sleep;
@@ -269,6 +269,9 @@ fn screen() -> (i32, i32) {
     unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) }
 }
 
+/// Игру только что свернули, не дожидаясь этого потока: место островка сказать заново, что бы ни говорили раньше.
+pub static AGAIN: AtomicBool = AtomicBool::new(false);
+
 pub fn watch_system(p: Proxy) {
     let mut before = cpu_times();
     let mut game: Option<isize> = None;
@@ -302,7 +305,7 @@ pub fn watch_system(p: Proxy) {
         };
         games.turn(game.map(|g| HWND(g as _)), &p);
         let now = game.map(|g| corner(HWND(g as _)));
-        if now != busy {
+        if AGAIN.swap(false, Ordering::Relaxed) || now != busy {
             busy = now;
             let _ = p.send_event(Msg::Game(now));
         }

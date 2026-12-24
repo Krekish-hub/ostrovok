@@ -561,6 +561,7 @@ fn main() {
                         "min" => dock::Cmd::Min(h()),
                         "close" => dock::Cmd::Close(h()),
                         "lang" => dock::Cmd::Lang,
+                        "bare" => dock::Cmd::Bare,
                         "launch" => {
                             let _ = starter.send(start::Cmd::Launch(v["id"].as_str().unwrap_or("").to_string()));
                             return;
