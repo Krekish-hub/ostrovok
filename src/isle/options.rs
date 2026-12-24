@@ -314,15 +314,21 @@ impl Isle {
         let row = |n: f32| r(a.x, a.y + 26.0 * n, a.w, 26.0);
         let list = [
             ("auto", "Запускать вместе с Windows", self.opts.auto, 0.0),
-            ("notes", "Показывать уведомления", self.flag("notes", true), 1.0),
-            ("track", "Показывать новый трек", self.flag("track", true), 2.0),
-            ("win", "Клавиша Win открывает наш «Пуск»", self.flag("win", false), 4.0),
-            ("upd", "Обновляться без вопросов", self.flag("upd", true), 5.0),
+            ("win", "Клавиша Win открывает наш «Пуск»", self.flag("win", false), 3.0),
+            ("upd", "Обновляться без вопросов", self.flag("upd", true), 4.0),
         ];
         for (key, name, on, n) in list {
             self.toggle_row(p, row(n), Isle::own(key), name, on);
         }
-        let (bar, mode) = (row(3.0), self.bar_mode());
+        let show = row(1.0);
+        self.label(p, show, "Показывать");
+        let mut x = a.right();
+        for (key, name) in [("events", "События"), ("track", "Треки"), ("notes", "Уведомления")] {
+            let (w, on) = (p.exact(name, SMALL) + 22.0, self.flag(key, true));
+            self.tick_pill(p, Isle::own(key), r(x - w, show.y + 1.0, w, 24.0), name, on);
+            x -= w + 6.0;
+        }
+        let (bar, mode) = (row(2.0), self.bar_mode());
         self.label(p, bar, "Панель внизу");
         self.seg(p, Isle::own("bar"), (a.right(), bar.mid().1), &["Windows", "Нет", "Док"], BARS.iter().position(|b| *b == mode).unwrap_or(0));
         if mode == "dock" {
@@ -332,9 +338,9 @@ impl Isle {
         }
         let one = (a.w - 21.0) / 4.0;
         for (n, (to, name)) in [(Tab::Look, "Вид"), (Tab::Pet, "Питомец"), (Tab::Wall, "Обои"), (Tab::Rings, "Кружки")].into_iter().enumerate() {
-            self.pill(p, Key(Part::Options, "to", to as usize), r(a.x + (one + 7.0) * n as f32, a.y + 165.0, one, 32.0), name, PLAIN);
+            self.pill(p, Key(Part::Options, "to", to as usize), r(a.x + (one + 7.0) * n as f32, a.y + 139.0, one, 32.0), name, PLAIN);
         }
-        let (y, wide) = (a.y + 203.0, one * 2.0 + 7.0);
+        let (y, wide) = (a.y + 177.0, one * 2.0 + 7.0);
         let (name, new) = self.update_label();
         self.pill(p, Isle::own("update"), r(a.x, y, wide, 32.0), &name, if new { Skin { bg: self.look.shelf, ..NEW } } else { PLAIN });
         self.pill(p, Key(Part::Options, "to", Tab::Report as usize), r(a.x + wide + 7.0, y, one, 32.0), "Отчёт", PLAIN);
@@ -498,8 +504,7 @@ impl Isle {
             let b = r(a.x + (one + 7.0) * (at % 3) as f32, a.y + 31.0 + 51.0 * (at / 3) as f32, one, 44.0);
             self.ring_card(p, b, n, list.contains(&GAUGES[n]));
         }
-        let on = self.flag("events", true);
-        self.toggle_row(p, r(a.x, a.y + self.page_tall() - 40.0, a.w, 28.0), Isle::own("events"), "Загрузки, копирование и звонки", on);
+
     }
 
     fn ring_card(&mut self, p: &mut Paint, a: R, n: usize, on: bool) {

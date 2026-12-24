@@ -701,12 +701,12 @@ impl Isle {
                 0 => 104.0,
                 n => n as f32 * 46.0 + 6.0,
             },
-            Tab::Settings => 241.0,
+            Tab::Settings => 215.0,
             Tab::Look => 192.0,
             Tab::Pet => 195.0,
             Tab::Wall => 214.0,
             Tab::Dock => 159.0,
-            Tab::Rings => 68.0 + 51.0 * self.vals.len().div_ceil(3) as f32,
+            Tab::Rings => 32.0 + 51.0 * self.vals.len().div_ceil(3) as f32,
             Tab::Report => self.report_tall(),
         }
     }
