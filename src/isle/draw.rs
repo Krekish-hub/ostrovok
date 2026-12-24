@@ -27,6 +27,40 @@ pub fn shell(p: &mut Paint, a: R, round: f32, bg: C) {
     p.replace(a, round, bg, p.alpha);
 }
 
+/// Плавный переход выреза в край экрана: две вогнутые дужки по бокам.
+struct Ears {
+    a: R,
+    /// Край экрана.
+    top: f32,
+    s: f32,
+}
+
+impl Ears {
+    /// Какая часть дужки у окружности приходится на рычаг кривой, считая от угла.
+    const K: f32 = 0.4477;
+
+    fn new(a: R, top: f32, s: f32) -> Option<Ears> {
+        (s > 0.5).then_some(Ears { a, top, s })
+    }
+
+    fn body(&self) -> String {
+        let (l, m, t, s, k) = (self.a.x, self.a.right(), self.top, self.s, self.s * Ears::K);
+        let (up, low) = (t - 2.0, t + s);
+        // внутрь островка заходим на точку, чтобы не просвечивал шов
+        format!("M{} {up}L{} {t}C{} {t} {l} {} {l} {low}L{} {low}L{} {up}ZM{} {up}L{} {t}C{} {t} {m} {} {m} {low}L{} {low}L{} {up}Z", l - s, l - s, l - k, t + k, l + 1.0, l + 1.0, m + s, m + s, m + k, t + k, m - 1.0, m - 1.0)
+    }
+
+    /// Светлая кайма: одной линией по дужкам, бокам и низу, без верха.
+    fn rim(&self, round: f32) -> String {
+        let (l, m, low, t, s, k) = (self.a.x + 0.5, self.a.right() - 0.5, self.a.bottom() - 0.5, self.top + 0.5, self.s, self.s * Ears::K);
+        let (r, q) = ((round - 0.5).max(0.0), (round - 0.5).max(0.0) * Ears::K);
+        format!(
+            "M{} {t}C{} {t} {l} {} {l} {}L{l} {}C{l} {} {} {low} {} {low}L{} {low}C{} {low} {m} {} {m} {}L{m} {}C{m} {} {} {t} {} {t}",
+            l - s, l - k, t + k, t + s, low - r, low - q, l + q, l + r, m - r, m - q, low - q, low - r, t + s, t + k, m + k, m + s
+        )
+    }
+}
+
 /// На сколько поднять надпись, чтобы посередине оказались сами цифры, а не строка вместе с местом под «у» и «р».
 /// Крупные часы на странице стоят по середине строки.
 pub fn lift(s: S) -> f32 {
@@ -105,11 +139,20 @@ impl Isle {
         self.ui.now = now;
         self.ui.still = self.still;
         let (w, h) = (self.w.x.max(8.0), self.tall.x.max(8.0));
+        let (edge, up) = (self.edge.x(now), self.lift());
+        p.push((0.0, 0.0), (1.0, 1.0), (0.0, -up));
         self.beside(p, mid + w / 2.0);
         let k = self.press.x(now);
         p.push((mid, TOP), (k, k), (0.0, 0.0));
-        let (a, round) = (r(mid - w / 2.0, TOP, w, h), self.round.x.min(h / 2.0) * self.look.round);
+        let (a, round) = (r(mid - w / 2.0, TOP, w, h), self.round.x.min(h / 2.0) * self.look.round * (1.0 - 0.2 * edge));
+        // у выреза верхние углы уходят за край экрана
+        let (own, tall) = (a, (round + 4.0) * edge);
+        let a = r(a.x, a.y - tall, a.w, a.h + tall);
         shell(p, a, round, self.look.bg);
+        let ears = Ears::new(a, up, (6.0 + h * 0.07) * self.look.round * ((edge - 0.4) / 0.6).max(0.0));
+        if let Some(g) = ears.as_ref().and_then(|e| p.path(&e.body())) {
+            p.cover(&g, self.look.bg);
+        }
         let lit = self.lit.x(now);
         if lit > 0.0 && self.look.light & 255 > 0 && !p.plain {
             p.alpha = lit;
@@ -124,15 +167,19 @@ impl Isle {
         }
         if busy {
             // пока всё движется, содержимое может выйти за край капсулы
-            p.within(a, round, |p| self.inner(p, a));
+            p.within(a, round, |p| self.inner(p, own));
         } else {
-            self.inner(p, a);
+            self.inner(p, own);
         }
-        p.border(a, round, 1.0, 0xffffff17);
+        match ears.and_then(|e| p.path(&e.rim(round))) {
+            Some(g) => p.stroke(&g, 0xffffff17, 1.0),
+            None => p.border(a, round, 1.0, 0xffffff17),
+        }
         p.pop();
         self.beside_over(p, mid + w / 2.0);
         // обложка летит и снаружи капсулы: она быстрее, чем растёт островок, а из кружка начинает сбоку
         self.tune_over(p);
+        p.pop();
         // кнопки могли переехать из-под курсора или, наоборот, под него
         let over = if self.hover || self.grab.is_some() { self.ui.at(self.point(), false).map(|h| h.1) } else { None };
         if over != self.ui.over {

@@ -184,7 +184,7 @@ impl Isle {
                 self.ask(json!({"t": k.1}));
                 self.shut();
             }
-            "bg" | "acc" | "size" | "round" | "light" | "move" => self.reskin(k.1, n),
+            "bg" | "acc" | "size" | "form" | "round" | "light" | "move" => self.reskin(k.1, n),
             "wall" => {
                 let id = WALLS[n.min(WALLS.len() - 1)].0;
                 if self.whole("wall")["id"] != id {
@@ -394,7 +394,7 @@ impl Isle {
 
     pub(super) fn look_page(&mut self, p: &mut Paint, a: R) {
         let look = self.whole("look");
-        let row = |n: f32| r(a.x, a.y + 30.0 * n, a.w, 30.0);
+        let row = |n: f32| r(a.x, a.y + 28.0 * n, a.w, 28.0);
         // последняя точка: цвет от обоев
         let own = self.paints();
         let (mut bg, mut acc) = (BG.to_vec(), ACC.to_vec());
@@ -403,9 +403,10 @@ impl Isle {
         self.colors(p, row(0.0), "bg", "Цвет островка", &bg, Isle::chosen(&look, "bg", AUTO + 1, 0));
         self.colors(p, row(1.0), "acc", "Цвет кнопок", &acc, Isle::chosen(&look, "acc", AUTO + 1, 0));
         self.choice(p, row(2.0), "size", "Размер", &["Обычный", "Больше", "Большой"], Isle::chosen(&look, "size", 3, 0));
-        self.choice(p, row(3.0), "round", "Углы", &["Круглые", "Мягкие"], Isle::chosen(&look, "round", 2, 0));
-        self.choice(p, row(4.0), "light", "Свет под мышкой", &["Нет", "Слабый", "Яркий"], Isle::chosen(&look, "light", 3, 1));
-        self.choice(p, row(5.0), "move", "Движение", &["Ровное", "Живое", "Упругое"], Isle::chosen(&look, "move", 3, 1));
+        self.choice(p, row(3.0), "form", "Форма", &["Капсула", "Вырез"], Isle::chosen(&look, "form", 2, 0));
+        self.choice(p, row(4.0), "round", "Углы", &["Круглые", "Мягкие"], Isle::chosen(&look, "round", 2, 0));
+        self.choice(p, row(5.0), "light", "Свет под мышкой", &["Нет", "Слабый", "Яркий"], Isle::chosen(&look, "light", 3, 1));
+        self.choice(p, row(6.0), "move", "Движение", &["Ровное", "Живое", "Упругое"], Isle::chosen(&look, "move", 3, 1));
     }
 
     pub(super) fn wall_page(&mut self, p: &mut Paint, a: R) {

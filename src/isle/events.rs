@@ -521,7 +521,7 @@ impl Isle {
     /// Место кружка: отступ от правого края островка растёт вместе с `sat`.
     fn sat_place(&self, right: f32) -> (R, f32) {
         let out = self.sat.x / 100.0;
-        (r(right - 38.0 + 46.0 * out, TOP + sat_low(self.tall.x), 34.0, 34.0), 0.45 + 0.55 * out.min(1.0))
+        (r(right - 38.0 + 46.0 * out, TOP + sat_low(self.tall.x, self.edge.x(self.now)), 34.0, 34.0), 0.45 + 0.55 * out.min(1.0))
     }
 
     /// Сам кружок, под островком.
@@ -557,10 +557,18 @@ impl Isle {
                 if let Some(g) = p.path(&body) {
                     p.cover(&g, self.look.bg);
                 }
+                // бок выреза прямой, а перемычка считает его круглым: внутрь островка её край не пускаем
+                let cut = self.edge.b > 0.0;
+                if cut {
+                    p.clip(r(right - 0.5, 0.0, 90.0, 90.0));
+                }
                 for side in [over, under] {
                     if let Some(g) = p.path(&side) {
                         p.stroke(&g, 0xffffff17, 1.0);
                     }
+                }
+                if cut {
+                    p.unclip();
                 }
             }
         }
@@ -791,8 +799,9 @@ impl One {
 }
 
 /// На сколько кружок опущен, чтобы стоять против середины островка высотой `tall`.
-pub(super) fn sat_low(tall: f32) -> f32 {
-    ((tall - 34.0) / 2.0).clamp(-3.0, 12.0)
+/// `edge`: у выреза кружок не прижат к краю экрана, а висит чуть ниже.
+pub(super) fn sat_low(tall: f32, edge: f32) -> f32 {
+    ((tall - 34.0) / 2.0).clamp(-3.0, 12.0) + 5.0 * edge
 }
 
 /// Просвет между островком и кружком, когда тот вышел на долю `out`. Меньше нуля: они ещё слиты.

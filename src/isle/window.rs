@@ -265,7 +265,8 @@ impl Isle {
         let idle = !self.live;
         self.now = self.born.elapsed().as_secs_f64();
         while let Some(e) = EVENTS.with(|q| q.borrow_mut().pop_front()) {
-            let at = |x: f32, y: f32| (x / self.spot.scale - STAGE.0 / 2.0, y / self.spot.scale - TOP);
+            let up = TOP - self.lift();
+            let at = |x: f32, y: f32| (x / self.spot.scale - STAGE.0 / 2.0, y / self.spot.scale - up);
             match e {
                 Ev::Move(x, y) => {
                     let (x, y) = at(x, y);
@@ -445,7 +446,7 @@ impl Isle {
             GetWindowRect(self.h, &mut a).ok()?;
         }
         let k = self.spot.scale;
-        Some(((c.x - a.left) as f32 / k - STAGE.0 / 2.0, (c.y - a.top) as f32 / k - TOP))
+        Some(((c.x - a.left) as f32 / k - STAGE.0 / 2.0, (c.y - a.top) as f32 / k - TOP + self.lift()))
     }
 
     pub(super) fn free_mouse(&self) {
@@ -632,6 +633,7 @@ impl Isle {
         all["yard"] = self.yard_report();
         all["events"] = self.events_report();
         all["sky"] = self.sky_report();
+        all["edge"] = json!([self.edge.x(now), self.edge.b, self.lift()]);
         let _ = std::fs::write(to, all.to_string());
     }
 }
