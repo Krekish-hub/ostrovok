@@ -20,12 +20,11 @@ const MOVED: Duration = Duration::from_secs(6 * 3600);
 /// Нет сети: через сколько пробовать снова.
 const AGAIN: [u64; 4] = [20, 60, 300, 900];
 
-/// Дождаться, пока человек ответит на вопрос Windows о месте.
-type Answer = Box<dyn FnOnce() + Send>;
-
 enum Cmd {
-    /// Настройка погоды; вместе с ней ожидание ответа, если Windows спрашивает человека.
-    Set(Value, Option<Answer>),
+    /// Настройка погоды. true: Windows сейчас спрашивает человека о месте, ответ придёт как `Told`.
+    Set(Value, bool),
+    /// Человек ответил Windows. Что именно, узнаем, спросив место.
+    Told,
     Find(String),
     /// Страницу открыли: освежить, если пора.
     Look,
@@ -68,11 +67,13 @@ pub fn asked(v: &Value) {
         "source" => return sys::open("https://open-meteo.com/"),
         _ => {}
     }
+    let mut asks = None;
     let cmd = match v["do"].as_str().unwrap_or("") {
         "set" => {
-            let ask = v["ask"] == true && v["on"] == true && v["auto"] == true && fake("geo").is_none();
-            let wait = ask.then(|| Geolocator::RequestAccessAsync().ok()).flatten().map(|op| Box::new(move || drop(op.join())) as Answer);
-            Cmd::Set(v.clone(), wait)
+            if v["ask"] == true && v["on"] == true && v["auto"] == true && fake("geo").is_none() {
+                asks = Geolocator::RequestAccessAsync().ok();
+            }
+            Cmd::Set(v.clone(), asks.is_some())
         }
         "find" => Cmd::Find(v["text"].as_str().unwrap_or("").trim().chars().take(60).collect()),
         "look" => Cmd::Look,
@@ -84,8 +85,14 @@ pub fn asked(v: &Value) {
             let _ = std::thread::Builder::new().name("погода".into()).spawn(move || serve(rx));
         }
     }
-    if let Some(l) = LINE.get() {
-        let _ = l.lock().unwrap().send(cmd);
+    let Some(line) = LINE.get().map(|l| l.lock().unwrap().clone()) else { return };
+    let _ = line.send(cmd);
+    if let Some(op) = asks {
+        // думает человек сколько хочет, а вписать место руками можно и в это время
+        let _ = std::thread::Builder::new().name("вопрос о месте".into()).spawn(move || {
+            let _ = op.join();
+            let _ = line.send(Cmd::Told);
+        });
     }
 }
 
@@ -105,11 +112,12 @@ fn serve(rx: Receiver<Cmd>) {
                     continue;
                 }
                 tell(json!({"t": "sky", "state": "wait"}));
-                // человек думает над вопросом Windows сколько хочет
-                if let Some(ask) = ask {
-                    ask();
+                due = (!ask).then(Instant::now);
+            }
+            Ok(Cmd::Told) => {
+                if set["auto"] == true && got.is_none() {
+                    due = Some(Instant::now());
                 }
-                due = Some(Instant::now());
             }
             Ok(Cmd::Find(t)) => finds = Some(t),
             Ok(Cmd::Look) => {
@@ -120,24 +128,9 @@ fn serve(rx: Receiver<Cmd>) {
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return,
         }
-        if let Some(mut t) = finds {
-            // набрали ещё, пока искали: старое уже не нужно
-            let mut rest = Vec::new();
-            while let Ok(c) = rx.try_recv() {
-                match c {
-                    Cmd::Find(new) => t = new,
-                    c => rest.push(c),
-                }
-            }
+        // набранное устарело или нет, решает островок: ответ приходит вместе с буквами
+        if let Some(t) = finds {
             tell(find(&t));
-            for c in rest {
-                if let Cmd::Set(v, ask) = c {
-                    if let Some(ask) = ask {
-                        ask();
-                    }
-                    (set, spot, got, fails, due, said) = (v, None, None, 0, Some(Instant::now()), None);
-                }
-            }
         }
         if due.is_none_or(|t| t > Instant::now()) || set["on"] != true {
             continue;
