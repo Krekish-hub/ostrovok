@@ -1,7 +1,8 @@
 //! Настройки, вид островка, живые обои, нижняя панель, кружки.
 use super::ui::{fade, gauge_name, say, Key, Kind, Part, Skin, NEW, PLAIN};
 use super::*;
-use crate::paint::{r, Align, R, S, TEXT};
+use crate::paint::{mix, r, Align, R, S, TEXT};
+use crate::wall::sun::DAY;
 
 const SMALL: S = TEXT.size(120);
 /// Фон выбранного: такой же, как у движка в `seg`.
@@ -50,7 +51,8 @@ const WALLS: [(&str, &str, Art); 6] = [
 const TONES: [C; 5] = [0x3f64c8ff, 0x8455c9ff, 0x2f9478ff, 0xc2584fff, 0x7a8194ff];
 
 /// Главный цвет живых обоев. None: стоят обычные обои Windows.
-pub(super) fn wall_color(wall: &Value) -> Option<C> {
+pub(super) fn wall_color(wall: &Value, sky: C) -> Option<C> {
+    let tone = Isle::chosen(wall, "tone", DAY + 1, 0);
     let c = match wall["id"].as_str()? {
         "peaks" => 0x35539fff,
         "forest" => 0x2f4f9eff,
@@ -59,7 +61,7 @@ pub(super) fn wall_color(wall: &Value) -> Option<C> {
         "waves" => 0x5849dfff,
         _ => return None,
     };
-    Some(tinted(c, Isle::chosen(wall, "tone", TONES.len(), 0)))
+    Some(if tone == DAY { sky } else { tinted(c, tone) })
 }
 
 /// Тот же цвет в другом оттенке обоев, как hue-rotate и saturate в CSS.
@@ -408,13 +410,16 @@ impl Isle {
     pub(super) fn wall_page(&mut self, p: &mut Paint, a: R) {
         let wall = self.whole("wall");
         let at = WALLS.iter().position(|w| wall["id"] == w.0).unwrap_or(0);
-        let tone = Isle::chosen(&wall, "tone", TONES.len(), 0);
+        let tone = Isle::chosen(&wall, "tone", DAY + 1, 0);
         let one = (a.w - 14.0) / 3.0;
         for n in 0..WALLS.len() {
             let b = r(a.x + (one + 7.0) * (n % 3) as f32, a.y + 71.0 * (n / 3) as f32, one, 64.0);
             self.wall_card(p, b, n, tone, n == at);
         }
-        self.colors(p, r(a.x, a.y + 144.0, a.w, 30.0), "tone", "Оттенок", &TONES, tone);
+        // последняя точка: небо по часам
+        let mut tones = TONES.to_vec();
+        tones.push(self.sky());
+        self.colors(p, r(a.x, a.y + 144.0, a.w, 30.0), "tone", "Оттенок", &tones, tone);
         self.choice(p, r(a.x, a.y + 174.0, a.w, 30.0), "calm", "Движение", &["Тихо", "Живо"], (wall["calm"] != true) as usize);
     }
 
@@ -428,14 +433,17 @@ impl Isle {
         // обои Windows оттенка не меняют
         let tone = if id == "none" { 0 } else { tone };
         let size = (a.w, a.h);
-        let pic = p.sketch(("wall", n * TONES.len() + tone), size, |p| {
-            p.fill(r(0.0, 0.0, size.0, size.1), 0.0, 0x0a0d18ff);
+        let day = tone == DAY;
+        // по часам: показываем днём
+        let paint = |c: C| if day { mix(c, 0xc4def2ff, 0.55) } else { tinted(c, tone) };
+        let pic = p.sketch(("wall", n * (DAY + 1) + tone), size, |p| {
+            p.fill(r(0.0, 0.0, size.0, size.1), 0.0, if day { 0x4682bfff } else { 0x0a0d18ff });
             p.push((0.0, 0.0), (1.0, 1.0), (size.0 / 2.0 - 60.0, 0.0));
             for (d, c, bold) in art {
                 if *bold > 0.0 {
-                    p.icon(d, r(0.0, 0.0, 24.0, 24.0), tinted(*c, tone), *bold);
+                    p.icon(d, r(0.0, 0.0, 24.0, 24.0), paint(*c), *bold);
                 } else {
-                    p.figure(d, tinted(*c, tone));
+                    p.figure(d, paint(*c));
                 }
             }
             p.pop();
@@ -457,7 +465,7 @@ impl Isle {
         self.toggle_row(p, row(0.0), Isle::own("hide"), "Прятать панель", hide);
         self.choice(p, row(1.0), "tall", "Размер", &["Малый", "Средний", "Большой"], Isle::chosen(&dock, "size", 3, 1));
         self.choice(p, row(2.0), "grow", "Увеличение", &["Нет", "Немного", "Сильное"], Isle::chosen(&dock, "grow", 3, 2));
-        self.choice(p, row(3.0), "shape", "Форма значков", &["Своя", "Одинаковая"], (dock["shape"] == "even") as usize);
+        self.choice(p, row(3.0), "shape", "Форма значков", &["Своя", "Плитка"], (dock["shape"] == "even") as usize);
         self.choice(p, row(4.0), "tray", "Программы в фоне", &["Стрелка", "В доке"], beside as usize);
         let last = row(5.0);
         self.label(p, last, "Показывать");

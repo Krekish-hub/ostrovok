@@ -11,21 +11,35 @@ pub const TALL: f32 = 1080.0;
 const EDGE: f32 = 48.0;
 
 /// Цвета сцены.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Tone {
-    top: C,
-    low: C,
-    haze: C,
-    ink: C,
-    light: C,
+    pub top: C,
+    pub low: C,
+    pub haze: C,
+    pub ink: C,
+    pub light: C,
+    /// Насколько светло: 0 ночь, 1 день. Днём нет ни звёзд, ни луны, ни огней.
+    pub day: f32,
+    /// Место солнца от восхода (-1) до заката (1).
+    pub sun: Option<f32>,
+}
+
+impl Tone {
+    const fn dark(top: C, low: C, haze: C, ink: C, light: C) -> Tone {
+        Tone { top, low, haze, ink, light, day: 0.0, sun: None }
+    }
+    /// Ночные огни: чем светлее, тем слабее.
+    fn lamp(&self) -> f32 {
+        1.0 - self.day
+    }
 }
 
 pub const TONES: [Tone; 5] = [
-    Tone { top: 0x05070fff, low: 0x182750ff, haze: 0x3a55a8ff, ink: 0x04060dff, light: 0xb4c7ffff },
-    Tone { top: 0x0a0612ff, low: 0x30204fff, haze: 0x7448aeff, ink: 0x06030cff, light: 0xdcc0ffff },
-    Tone { top: 0x030a0aff, low: 0x0e332eff, haze: 0x2c8571ff, ink: 0x020807ff, light: 0xaef2d8ff },
-    Tone { top: 0x10070aff, low: 0x431c2dff, haze: 0xb3524bff, ink: 0x090306ff, light: 0xffcba8ff },
-    Tone { top: 0x07080aff, low: 0x22262cff, haze: 0x555c67ff, ink: 0x040506ff, light: 0xe2e7efff },
+    Tone::dark(0x05070fff, 0x182750ff, 0x3a55a8ff, 0x04060dff, 0xb4c7ffff),
+    Tone::dark(0x0a0612ff, 0x30204fff, 0x7448aeff, 0x06030cff, 0xdcc0ffff),
+    Tone::dark(0x030a0aff, 0x0e332eff, 0x2c8571ff, 0x020807ff, 0xaef2d8ff),
+    Tone::dark(0x10070aff, 0x431c2dff, 0xb3524bff, 0x090306ff, 0xffcba8ff),
+    Tone::dark(0x07080aff, 0x22262cff, 0x555c67ff, 0x040506ff, 0xe2e7efff),
 ];
 
 fn see(c: C, k: f32) -> C {
@@ -235,13 +249,25 @@ fn night(kit: &Kit, p: &Paint, wide: f32, k: f32, t: Tone, moon: (f32, f32, f32)
         c = blend(c, haze, 0.42 * (1.0 - ((y - line) / 300.0).abs()).clamp(0.0, 1.0).powi(2));
         let cloud = wave(11, x / 420.0 + y / 900.0) + 0.5 * wave(23, x / 170.0) + wave(31, y / 90.0 + x / 1300.0);
         c = blend(c, haze, 0.05 * cloud.max(0.0) * soft(y / 260.0));
+        if let Some(u) = t.sun {
+            // солнце поднимается слева, садится справа и у горизонта краснеет
+            let low = u * u;
+            let far = (x - wide * (0.5 + 0.36 * u)).hypot(y - (150.0 + (line - 130.0) * low));
+            c = blend(c, light, 0.55 * (1.0 - far / 620.0).clamp(0.0, 1.0).powi(3));
+            let face = blend([255.0, 250.0, 236.0], [255.0, 206.0, 150.0], low);
+            c = blend(c, face, 0.5 * (1.0 - far / 130.0).clamp(0.0, 1.0).powi(2));
+            c = blend(c, face, (46.7 - far) / 1.4);
+        }
+        if t.day > 0.98 {
+            return c;
+        }
         let far = (x - moon.0).hypot(y - moon.1);
-        c = blend(c, light, 0.30 * (1.0 - far / (moon.2 * 9.0)).clamp(0.0, 1.0).powi(3));
+        c = blend(c, light, 0.30 * (1.0 - t.day) * (1.0 - far / (moon.2 * 9.0)).clamp(0.0, 1.0).powi(3));
         if far < moon.2 + 1.5 {
             // пятна на луне
             let spot = [(-0.32, -0.2, 0.30), (0.25, 0.12, 0.22), (-0.05, 0.45, 0.18), (0.38, -0.38, 0.14)].iter().map(|(a, b, s)| soft(1.3 - (x - moon.0 - a * moon.2).hypot(y - moon.1 - b * moon.2) / (s * moon.2))).fold(0.0, f32::max);
             let face = blend(blend(light, [255.0; 3], 0.45), haze, 0.16 * spot + 0.10 * soft((x - moon.0 + y - moon.1) / moon.2 * 0.5 + 0.4));
-            c = blend(c, face, (moon.2 + 0.7 - far) / 1.4);
+            c = blend(c, face, ((moon.2 + 0.7 - far) / 1.4).clamp(0.0, 1.0) * (1.0 - t.day).powi(2));
         }
         c
     })
@@ -260,6 +286,9 @@ fn starry(dice: &mut Dice, n: usize, wide: f32, low: f32) -> Vec<Star> {
 }
 
 fn twinkle(kit: &Kit, p: &Paint, stars: &[Star], c: C, t: f32, by: f32, m: &Mouse) {
+    if c & 255 < 6 {
+        return;
+    }
     for s in stars {
         let (x, y) = (s.x + by, s.y);
         // под курсором звёзды разгораются
@@ -287,10 +316,49 @@ fn meteors(kit: &Kit, p: &Paint, wide: f32, t: f32, m: &Mouse, c: C) {
     for &(x, y, age) in &m.taps {
         meteor(kit, p, x, y, age, c);
     }
+    if c & 255 < 6 {
+        return;
+    }
     let n = (t / 17.0).floor();
     let mut d = Dice::new(n as u32 + 900);
     let (x, y, wait) = (d.between(0.05, 0.7) * wide, d.between(40.0, 260.0), d.between(3.0, 13.0));
     meteor(kit, p, x, y, t - n * 17.0 - wait, see(c, 0.8));
+}
+
+/// Стайка: вспархивает от щелчка и изредка пролетает сама. Днём вместо падающих звёзд.
+fn flock(kit: &Kit, p: &Paint, x: f32, y: f32, t: f32, long: f32, (vx, vy): (f32, f32), c: C, seed: u32) {
+    if !(0.0..long).contains(&t) {
+        return;
+    }
+    let mut d = Dice::new(seed);
+    let k = soft(t / 0.25) * soft((long - t) / (long * 0.4));
+    for _ in 0..7 {
+        let (ax, ay, own, beat, size) = (d.between(-70.0, 70.0), d.between(-34.0, 34.0), d.between(0.8, 1.2), d.between(0.0, 6.3), d.between(4.5, 7.5));
+        // разлетаются из одной точки
+        let out = soft(t / 0.9);
+        let (cx, cy) = (x + ax * out + vx * own * t, y + ay * out + vy * own * t + 5.0 * (t * 2.0 + beat).sin());
+        let wing = (t * 11.0 * own + beat).sin();
+        for side in [-1.0, 1.0] {
+            let elbow = (cx + side * size * 0.55, cy - size * (0.28 + 0.34 * wing));
+            kit.line(p, (cx, cy), elbow, 1.5, see(c, 0.75 * k));
+            kit.line(p, elbow, (cx + side * size * 1.25, cy - size * 0.55 * wing), 1.2, see(c, 0.75 * k));
+        }
+    }
+}
+
+fn birds(kit: &Kit, p: &Paint, wide: f32, t: f32, m: &Mouse, tone: &Tone) {
+    let c = see(tone.ink, soft((tone.day - 0.45) / 0.3));
+    if c & 255 < 6 {
+        return;
+    }
+    for &(x, y, age) in &m.taps {
+        let away = if x > wide / 2.0 { -1.0 } else { 1.0 };
+        flock(kit, p, x, y, age, 2.4, (170.0 * away, -120.0), c, x as u32 ^ y as u32);
+    }
+    let n = (t / 47.0).floor();
+    let mut d = Dice::new(n as u32 + 70);
+    let (y, wait) = (d.between(130.0, 330.0), d.between(4.0, 20.0));
+    flock(kit, p, -60.0, y, t - n * 47.0 - wait, 26.0, ((wide + 160.0) / 26.0, -1.5), c, n as u32 + 5);
 }
 
 pub enum Scene {
@@ -304,8 +372,7 @@ pub enum Scene {
 }
 
 impl Scene {
-    pub fn new(kit: &Kit, p: &Paint, id: &str, tone: usize, wide: f32, k: f32) -> Result<Scene> {
-        let t = TONES[tone.min(TONES.len() - 1)];
+    pub fn new(kit: &Kit, p: &Paint, id: &str, t: Tone, wide: f32, k: f32) -> Result<Scene> {
         Ok(match id {
             "forest" => Scene::Forest(Forest::new(kit, p, t, wide, k)?),
             "city" => Scene::City(City::new(kit, p, t, wide, k)?),
@@ -378,8 +445,10 @@ impl Peaks {
     fn draw(&self, kit: &Kit, p: &Paint, t: f32, m: &Mouse) {
         let rise = -(m.sy.x / TALL - 0.5) * 2.0;
         kit.put(p, &self.sky, self.k, drift(m, self.wide, 4.0), 0.0);
-        twinkle(kit, p, &self.stars, self.tone.light, t, drift(m, self.wide, 6.0), m);
-        meteors(kit, p, self.wide, t, m, self.tone.light);
+        let night = see(self.tone.light, self.tone.lamp().powi(2));
+        twinkle(kit, p, &self.stars, night, t, drift(m, self.wide, 6.0), m);
+        meteors(kit, p, self.wide, t, m, night);
+        birds(kit, p, self.wide, t, m, &self.tone);
         for (n, row) in self.rows.iter().enumerate() {
             let far = n as f32 / 4.0;
             kit.put(p, &row.b, self.k, drift(m, self.wide, 7.0 + 36.0 * far), row.top + rise * (1.0 + 7.0 * far) + 8.0 * far);
@@ -486,7 +555,8 @@ impl Forest {
 
     fn draw(&mut self, kit: &Kit, p: &Paint, t: f32, dt: f32, m: &Mouse) -> bool {
         kit.put(p, &self.sky, self.k, drift(m, self.wide, 4.0), 0.0);
-        twinkle(kit, p, &self.stars, self.tone.light, t, drift(m, self.wide, 6.0), m);
+        twinkle(kit, p, &self.stars, see(self.tone.light, self.tone.lamp().powi(2)), t, drift(m, self.wide, 6.0), m);
+        birds(kit, p, self.wide, t, m, &self.tone);
         self.boom += dt;
         let tap = m.taps.last().filter(|q| q.2 < dt * 1.5 + 0.001).copied();
         if tap.is_some() {
@@ -504,6 +574,8 @@ impl Forest {
             }
         }
         let warm = mix(0xffdf8aff, self.tone.light, 0.22);
+        // днём светлячков почти не видно: остаётся лёгкая пыльца
+        let lamp = 0.15 + 0.85 * self.tone.lamp();
         for (n, f) in self.flies.iter_mut().enumerate() {
             // бродят сами по себе, а к курсору слетаются и кружат вокруг
             let (a, b) = (t * f.pace * 0.55 + f.shift, t * f.pace * 0.43 + f.shift * 2.1);
@@ -529,8 +601,8 @@ impl Forest {
             if f.x < -40.0 { f.x = self.wide + 30.0 } else if f.x > self.wide + 40.0 { f.x = -30.0 }
             let k = (0.50 + 0.50 * (t * f.pace * 1.5 + f.shift * 4.0).sin()).powf(1.5) * 0.8 + 0.2 * pull + 0.5 * soft(1.0 - self.boom);
             let s = 0.75 + 0.5 * (n % 3) as f32 / 2.0;
-            kit.glow(p, f.x, f.y, 30.0 * s, 30.0 * s, see(warm, 0.42 * k));
-            kit.dot(p, f.x, f.y, 1.9 * s, see(0xfff6d8ff, k));
+            kit.glow(p, f.x, f.y, 30.0 * s, 30.0 * s, see(warm, 0.42 * k * lamp));
+            kit.dot(p, f.x, f.y, 1.9 * s, see(0xfff6d8ff, k * lamp.sqrt()));
         }
         kit.glow(p, m.sx.x, m.sy.x, 260.0, 260.0, see(self.tone.light, 0.06 * m.here.x));
         self.boom < 2.0
@@ -632,7 +704,8 @@ impl City {
 
     fn draw(&mut self, kit: &Kit, p: &Paint, t: f32, dt: f32, m: &Mouse) -> bool {
         kit.put(p, &self.sky, self.k, drift(m, self.wide, 4.0), 0.0);
-        twinkle(kit, p, &self.stars, self.tone.light, t, drift(m, self.wide, 5.0), m);
+        let lamp = self.tone.lamp();
+        twinkle(kit, p, &self.stars, see(self.tone.light, lamp * lamp), t, drift(m, self.wide, 5.0), m);
         let warm = [0xffd38aff, 0xffe3b0ff, 0xffbe73ff, mix(0xcfe0ffff, self.tone.light, 0.5)];
         let mut busy = false;
         let mut n = 0;
@@ -646,7 +719,7 @@ impl City {
                 let (cx, cy) = (q.x + by, q.y);
                 // люди включают и гасят свет сами
                 let turn = ((t / (26.0 + 40.0 * q.seed) + q.seed * 9.0).sin() > 0.93) as u8 as f32;
-                let mut to = if q.own { 0.85 - turn } else { turn * 0.7 }.max(0.0);
+                let mut to = if q.own { 0.85 - turn } else { turn * 0.7 }.max(0.0) * lamp;
                 let d = (cx - m.sx.x).hypot(cy - m.sy.x);
                 to = to.max(m.here.x * (1.35 - d / (125.0 + 90.0 * q.seed)).clamp(0.0, 1.0));
                 for &(tx, ty, age) in &m.taps {
@@ -683,7 +756,7 @@ impl City {
             let span = self.wide + 300.0;
             let u = (t * v + i as f32 * 377.0).rem_euclid(span) - 150.0;
             let (x, y, c) = if right { (u, TALL - 34.0, 0xfff0ccff) } else { (self.wide - u, TALL - 44.0, 0xff5a4aff) };
-            kit.glow(p, x + by, y, 22.0, 6.0, see(c, 0.55));
+            kit.glow(p, x + by, y, 22.0, 6.0, see(c, 0.55 * (0.25 + 0.75 * lamp)));
             kit.dot(p, x + by, y, 1.6, see(c, 0.95));
         }
         kit.glow(p, m.sx.x, m.sy.x, 240.0, 240.0, see(0xffd9a0ff, 0.055 * m.here.x));
@@ -735,7 +808,7 @@ impl Links {
 
     fn draw(&mut self, kit: &Kit, p: &Paint, t: f32, dt: f32, m: &Mouse) -> bool {
         kit.put(p, &self.sky, self.k, drift(m, self.wide, 9.0), 0.0);
-        twinkle(kit, p, &self.stars, see(self.tone.light, 0.55), t, drift(m, self.wide, 14.0), m);
+        twinkle(kit, p, &self.stars, see(self.tone.light, 0.55 * self.tone.lamp()), t, drift(m, self.wide, 14.0), m);
         let tap = m.taps.last().filter(|q| q.2 < dt * 1.5 + 0.001).copied();
         let mut busy = false;
         for a in &mut self.nodes {

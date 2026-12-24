@@ -2,10 +2,11 @@
 //! поэтому выключить их значит просто закрыть окно. Рисует отдельный процесс `--wall`: видеодрайвер
 //! занимает память там, где его открыли, а сбой рисунка не заденет островок.
 mod scenes;
+pub mod sun;
 
 use crate::log;
 use crate::paint::{ease, Card, Paint};
-use scenes::{Kit, Mouse, Scene, TALL};
+use scenes::{Kit, Mouse, Scene, Tone, TALL, TONES};
 use serde_json::{json, Value};
 use std::io::Write;
 use std::os::windows::process::CommandExt;
@@ -176,6 +177,9 @@ struct Show {
     shown: f32,
     /// Картинки отданы, пока рабочего стола не видно.
     bare: bool,
+    /// Краски на экране и за сколько секунд проявляется новая сцена.
+    tone: Tone,
+    slow: f32,
 }
 
 #[derive(Clone, PartialEq)]
@@ -185,11 +189,22 @@ struct Want {
     calm: bool,
 }
 
+impl Want {
+    fn paints(&self) -> Tone {
+        if self.tone == sun::DAY {
+            let (hour, day) = sun::now();
+            return sun::at(hour, day).0;
+        }
+        TONES[self.tone.min(TONES.len() - 1)]
+    }
+}
+
 impl Show {
     fn new(h: HWND, whole: RECT, all: &[RECT], want: &Want) -> Result<Show> {
         let size = ((whole.right - whole.left) as u32, (whole.bottom - whole.top) as u32);
         let p = Paint::new(h, size, 1.0, Card::wake()?)?;
         let kit = Kit::new(&p)?;
+        let tone = want.paints();
         let mut views = Vec::new();
         for a in all {
             let k = (a.bottom - a.top) as f32 / TALL;
@@ -197,9 +212,9 @@ impl Show {
             let at = RECT { left: a.left - whole.left, top: a.top - whole.top, right: a.right - whole.left, bottom: a.bottom - whole.top };
             let mut mouse = Mouse { x: wide / 2.0, y: TALL / 2.0, ..Default::default() };
             (mouse.sx.x, mouse.sy.x) = (mouse.x, mouse.y);
-            views.push(View { at, k, wide, scene: Scene::new(&kit, &p, &want.id, want.tone, wide, k)?, old: None, mouse });
+            views.push(View { at, k, wide, scene: Scene::new(&kit, &p, &want.id, tone, wide, k)?, old: None, mouse });
         }
-        Ok(Show { p, kit, views, since: Instant::now() - Duration::from_secs(9), shown: 0.0, bare: false })
+        Ok(Show { p, kit, views, since: Instant::now() - Duration::from_secs(9), shown: 0.0, bare: false, tone, slow: 0.8 })
     }
 
     fn rest(&mut self) {
@@ -211,25 +226,28 @@ impl Show {
     }
 
     fn wake(&mut self, want: &Want) -> Result<()> {
+        self.tone = want.paints();
         for v in &mut self.views {
-            v.scene = Scene::new(&self.kit, &self.p, &want.id, want.tone, v.wide, v.k)?;
+            v.scene = Scene::new(&self.kit, &self.p, &want.id, self.tone, v.wide, v.k)?;
         }
         self.bare = false;
         Ok(())
     }
 
-    fn change(&mut self, want: &Want) -> Result<()> {
+    /// Новая сцена проявляется поверх прежней за `slow` секунд.
+    fn change(&mut self, want: &Want, slow: f32) -> Result<()> {
+        self.tone = want.paints();
         for v in &mut self.views {
-            let new = Scene::new(&self.kit, &self.p, &want.id, want.tone, v.wide, v.k)?;
+            let new = Scene::new(&self.kit, &self.p, &want.id, self.tone, v.wide, v.k)?;
             v.old = Some(std::mem::replace(&mut v.scene, new));
         }
-        self.since = Instant::now();
+        (self.since, self.slow) = (Instant::now(), slow);
         Ok(())
     }
 
     /// Кадр. true: ещё есть чему двигаться, даже если само время сцены стоит.
     fn draw(&mut self, t: f32, dt: f32, fade: f32) -> Result<bool> {
-        let turn = self.since.elapsed().as_secs_f32() / 0.8;
+        let turn = self.since.elapsed().as_secs_f32() / self.slow;
         let mut busy = turn < 1.0;
         self.p.begin();
         let dc = self.p.dc.clone();
@@ -362,12 +380,23 @@ unsafe fn run(h: HWND, desk: HWND, icons: Option<HWND>, whole: RECT, all: &[RECT
                         fake = Some((a[0].as_f64().unwrap_or(0.0) as f32, a[1].as_f64().unwrap_or(0.0) as f32, v["tap"] == true));
                         continue;
                     }
+                    // проверка: будто сменилось разрешение экрана
+                    #[cfg(debug_assertions)]
+                    if v["again"] == true {
+                        return Err(E_FAIL.into());
+                    }
+                    #[cfg(debug_assertions)]
+                    if let Some(a) = v["hour"].as_array() {
+                        *sun::FAKE.lock().unwrap() = Some((a[0].as_f64().unwrap_or(0.0) as f32, a[1].as_f64().unwrap_or(1.0) as f32));
+                        powered = Instant::now() - Duration::from_secs(60);
+                        continue;
+                    }
                     let mut new = want.clone();
                     read(&v, &mut new);
                     leaving = new.id == "none";
                     if !leaving {
                         if (&new.id, new.tone) != (&want.id, want.tone) && !show.bare {
-                            show.change(&new)?;
+                            show.change(&new, 0.8)?;
                         }
                         *want = new;
                     }
@@ -382,6 +411,11 @@ unsafe fn run(h: HWND, desk: HWND, icons: Option<HWND>, whole: RECT, all: &[RECT
             powered = now;
             let mut s = SYSTEM_POWER_STATUS::default();
             thrifty = GetSystemPowerStatus(&mut s).is_ok() && (s.ACLineStatus == 0 || s.SystemStatusFlag == 1);
+            // время идёт: небо светлеет и темнеет
+            if want.tone == sun::DAY && !leaving && !show.bare && want.paints() != show.tone {
+                show.change(want, if quiet() { 0.5 } else { 6.0 })?;
+                busy = true;
+            }
         }
         if now - looked > Duration::from_millis(250) {
             looked = now;

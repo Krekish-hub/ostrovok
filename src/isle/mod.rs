@@ -3,6 +3,7 @@
 #![allow(dead_code)]
 use crate::bar::when::Moment;
 use crate::paint::{mix, Glide, Paint, C};
+use crate::wall::sun::{self, DAY};
 use crate::tint::{self, Tint};
 use anim::*;
 use pet::Pet;
@@ -757,7 +758,14 @@ impl Isle {
     /// Краски от того, что сейчас на столе: от живых обоев или от картинки Windows.
     fn paints(&self) -> Tint {
         let wall = self.whole("wall");
-        options::wall_color(&wall).map_or(self.tint, Tint::of)
+        options::wall_color(&wall, self.sky()).map_or(self.tint, Tint::of)
+    }
+
+    /// Главный цвет неба, когда обои идут по часам.
+    fn sky(&self) -> C {
+        let t = self.time();
+        let (hour, day) = sun::when(t.month, t.day, t.hour, t.min);
+        sun::at(hour, day).1
     }
 
     /// Вид из настроек вступает в силу. `slow`: цвета перетекают, а не меняются разом.
@@ -982,6 +990,11 @@ impl Isle {
         self.date = t.brief();
         self.later(Due::Clock, 60.015 - t.sec as f64 - t.ms as f64 / 1000.0);
         self.live = true;
+        // обои по часам: вслед за небом меняется и цвет, взятый от обоев
+        let wall = self.whole("wall");
+        if wall["tone"] == DAY && wall["id"] != "none" && *self.pref("tint") != self.paints().json() {
+            self.repaint();
+        }
     }
 
     fn count(&mut self) {
