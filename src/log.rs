@@ -55,7 +55,7 @@ fn file(name: &str) -> PathBuf {
 }
 
 /// Время, пока компьютер не спал: сон не должен выглядеть зависанием.
-fn awake() -> u64 {
+pub fn awake() -> u64 {
     let mut t = 0;
     unsafe {
         let _ = QueryUnbiasedInterruptTime(&mut t);

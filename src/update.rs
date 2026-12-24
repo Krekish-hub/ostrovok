@@ -1,5 +1,5 @@
 //! Обновления из выпусков на GitHub. В каждом выпуске лежит `update.json`: { version, sha256, notes }.
-//! Ставим сами, когда за компьютером никого нет, или сразу по кнопке. Автоматику можно выключить в настройках.
+//! Ставим сами: сразу после включения компьютера и выхода из сна, позже когда за ним никого нет. Или по кнопке. Автоматику можно выключить в настройках.
 use crate::{sys, Msg};
 use serde_json::{json, Value};
 use std::os::windows::process::CommandExt;
@@ -15,10 +15,17 @@ use windows::Security::Cryptography::CryptographicBuffer;
 use windows::Storage::Streams::{DataReader, IBuffer};
 use windows::Web::Http::Filters::{HttpBaseProtocolFilter, HttpCacheReadBehavior, HttpCacheWriteBehavior};
 use windows::Web::Http::HttpClient;
-use windows::Win32::System::SystemInformation::GetTickCount;
+use windows::Win32::Foundation::POINT;
+use windows::Win32::System::SystemInformation::{GetTickCount, GetTickCount64};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
+use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
 
 const RELEASES: &str = "https://github.com/Krekish-hub/ostrovok/releases";
+
+/// Откуда берём выпуски. Проверка подставляет свой адрес.
+fn releases() -> String {
+    std::env::var("OSTROVOK_RELEASES").ok().filter(|_| cfg!(debug_assertions)).unwrap_or(RELEASES.into())
+}
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub enum Cmd {
@@ -29,11 +36,35 @@ pub enum Cmd {
 /// Обновляться самому. Включает интерфейс: выбор человека хранится у него.
 pub static AUTO: AtomicBool = AtomicBool::new(false);
 
-/// К компьютеру не прикасались три минуты, и на весь экран ничего не открыто: никому не помешаем.
-/// Открытые окна проводника и диспетчера пришлось бы закрыть, поэтому при них тоже ждём.
-fn quiet() -> bool {
+/// Сколько после включения компьютера, выхода из сна и запуска островка обновление ставится сразу.
+const FRESH: Duration = Duration::from_secs(300);
+
+/// Можно ли поставить обновление сейчас. `idle`: сколько не было ввода по мнению Windows, `still`: сколько стоит курсор.
+/// Одного `idle` мало: некоторые мыши и клавиатуры шлют пустой сигнал каждую секунду, и для Windows человек никогда не уходит.
+fn may(fresh: bool, idle: Duration, still: Duration) -> bool {
+    fresh || idle > Duration::from_secs(180) || still > Duration::from_secs(900)
+}
+
+/// На весь экран что-то открыто, или пришлось бы закрыть окно проводника либо диспетчера.
+fn busy() -> bool {
+    sys::fullscreen() || crate::view::here() || crate::manage::here()
+}
+
+fn idle() -> Duration {
     let mut i = LASTINPUTINFO { cbSize: size_of::<LASTINPUTINFO>() as u32, ..Default::default() };
-    unsafe { GetLastInputInfo(&mut i) }.as_bool() && unsafe { GetTickCount() }.wrapping_sub(i.dwTime) > 180_000 && !sys::fullscreen() && !crate::view::here() && !crate::manage::here()
+    let ok = unsafe { GetLastInputInfo(&mut i) }.as_bool();
+    Duration::from_millis(if ok { unsafe { GetTickCount() }.wrapping_sub(i.dwTime) as u64 } else { 0 })
+}
+
+fn cursor() -> (i32, i32) {
+    let mut p = POINT::default();
+    let _ = unsafe { GetCursorPos(&mut p) };
+    (p.x, p.y)
+}
+
+/// Сколько всего компьютер спал с тех пор, как его включили, миллисекунды.
+fn slept() -> u64 {
+    unsafe { GetTickCount64() }.saturating_sub(crate::log::awake())
 }
 
 fn tried() -> std::path::PathBuf {
@@ -74,7 +105,7 @@ fn parse(v: &str) -> Option<[u32; 3]> {
 
 /// `Ok(None)`: стоит последняя версия.
 fn look() -> std::result::Result<Option<Found>, ()> {
-    let raw = fetch(&format!("{RELEASES}/latest/download/update.json")).and_then(|b| bytes(&b)).map_err(|_| ())?;
+    let raw = fetch(&format!("{}/latest/download/update.json", releases())).and_then(|b| bytes(&b)).map_err(|_| ())?;
     let v: Value = serde_json::from_slice(&raw).map_err(|_| ())?;
     let text = |k: &str| v[k].as_str().unwrap_or("").to_string();
     let there = parse(&text("version")).ok_or(())?;
@@ -88,7 +119,7 @@ fn look() -> std::result::Result<Option<Found>, ()> {
 /// Скачивает установщик, сверяет его и запускает. Дальше островок закрывается, а установщик откроет новый.
 fn install(f: &Found) -> Option<()> {
     let name = format!("ostrovok-setup-{}.exe", f.version);
-    let file = fetch(&format!("{RELEASES}/download/v{}/{name}", f.version)).ok()?;
+    let file = fetch(&format!("{}/download/v{}/{name}", releases(), f.version)).ok()?;
     let hash = HashAlgorithmProvider::OpenAlgorithm(&HashAlgorithmNames::Sha256().ok()?).ok()?.HashData(&file).ok()?;
     if CryptographicBuffer::EncodeToHexString(&hash).ok()?.to_string().to_lowercase() != f.sha256 {
         return None;
@@ -107,95 +138,116 @@ pub fn watch(p: EventLoopProxy<Msg>, commands: Receiver<Cmd>) {
     let say = |v: Value| p.send_event(Msg::ToUi(v)).is_ok();
     // установщик прошлого обновления больше не нужен
     let _ = std::fs::remove_dir_all(sys::data_dir().join("update"));
-    let mut found: Option<Found> = None;
     const EVERY: Duration = Duration::from_secs(6 * 3600);
-    let mut checked = Instant::now();
-    let mut wait = Duration::from_secs(20);
+    const AGAIN: Duration = Duration::from_secs(1800);
+    let secs = Duration::from_secs;
+    let start = Instant::now();
+    let (mut found, mut next, mut retry, mut fresh): (Option<Found>, _, _, _) = (None, start + secs(5), start, start + FRESH);
+    let (mut nap, mut at, mut moved) = (slept(), cursor(), start);
     loop {
+        let wait = next.saturating_duration_since(Instant::now()).min(secs(if found.is_some() { 20 } else { 60 }));
         let cmd = match commands.recv_timeout(wait) {
             Ok(c) => Some(c),
             Err(RecvTimeoutError::Timeout) => None,
             Err(RecvTimeoutError::Disconnected) => return,
         };
-        let own = cmd.is_none() && AUTO.load(Ordering::Relaxed) && found.as_ref().is_some_and(|f| !stuck(&f.version));
-        if own && checked.elapsed() < EVERY {
-            wait = Duration::from_secs(20);
-            if !quiet() {
-                continue;
-            }
-            // пока ждали, могла выйти ещё более новая
-            match look() {
-                Ok(Some(f)) => found = Some(f),
-                Ok(None) => {
-                    found = None;
-                    continue;
-                }
-                Err(()) => {
-                    wait = Duration::from_secs(1800);
-                    continue;
-                }
-            }
-            let Some(f) = &found else { continue };
-            let _ = std::fs::write(tried(), &f.version);
-            if install(f).is_some() {
-                let _ = p.send_event(Msg::Ipc(json!({"t": "quit"})));
-                return;
-            }
-            let _ = std::fs::remove_file(tried()); // не скачалось: попробуем позже
-            wait = Duration::from_secs(1800);
-            continue;
+        let now = Instant::now();
+        // проснулись: всё равно что включили заново
+        let total = slept();
+        if total > nap + 60_000 {
+            (next, retry, fresh) = (now + secs(5), now, now + FRESH);
         }
-        if cmd.is_none() && found.is_some() && checked.elapsed() < EVERY {
-            wait = Duration::from_secs(60); // автоматику могут включить в любой момент
-            continue;
+        nap = total;
+        if cursor() != at {
+            (at, moved) = (cursor(), now);
         }
-        wait = EVERY;
+
         if let (Some(Cmd::Install), Some(f)) = (&cmd, &found) {
             // установщик не дождётся проводника и уйдёт ни с чем, а островок уже закроется
             if crate::files::copying() {
                 say(json!({"t": "update", "state": "busy"}));
-                wait = Duration::from_secs(60);
-                continue;
-            }
-            if install(f).is_some() {
+            } else if install(f).is_some() {
                 let _ = p.send_event(Msg::Ipc(json!({"t": "quit"})));
                 return;
+            } else {
+                say(json!({"t": "update", "state": "failed"}));
             }
-            say(json!({"t": "update", "state": "failed"}));
             continue;
         }
+
         let asked = cmd.is_some();
-        let v = match look() {
-            Ok(Some(f)) => {
-                let own = AUTO.load(Ordering::Relaxed) && !stuck(&f.version);
-                let v = json!({"t": "update", "state": "found", "v": f.version, "notes": f.notes, "asked": asked, "own": own});
-                found = Some(f);
-                wait = Duration::from_secs(20);
-                v
+        if asked || now >= next {
+            next = now + EVERY;
+            let v = match look() {
+                Ok(Some(f)) => {
+                    let own = AUTO.load(Ordering::Relaxed) && !stuck(&f.version);
+                    let v = json!({"t": "update", "state": "found", "v": f.version, "notes": f.notes, "asked": asked, "own": own});
+                    found = Some(f);
+                    v
+                }
+                Ok(None) => {
+                    found = None;
+                    json!({"t": "update", "state": "none"})
+                }
+                Err(()) => {
+                    // после включения сеть появляется не сразу
+                    next = now + if now < fresh { secs(10) } else { AGAIN };
+                    json!({"t": "update", "state": "offline"})
+                }
+            };
+            // в игре на весь экран островок спрятан, сообщим после неё
+            while !asked && sys::fullscreen() {
+                std::thread::sleep(secs(10));
             }
-            Ok(None) => {
-                found = None;
-                json!({"t": "update", "state": "none"})
+            if (asked || v["state"] != "offline") && !say(v) {
+                return;
             }
-            Err(()) => {
-                wait = Duration::from_secs(1800); // нет связи: попробуем раньше
-                json!({"t": "update", "state": "offline"})
-            }
-        };
-        checked = Instant::now();
-        // в игре на весь экран островок спрятан, сообщим после неё
-        while !asked && sys::fullscreen() {
-            std::thread::sleep(Duration::from_secs(10));
         }
-        if !say(v) {
+
+        // сам: сразу после включения или когда за компьютером никого нет
+        let own = AUTO.load(Ordering::Relaxed) && now >= retry && found.as_ref().is_some_and(|f| !stuck(&f.version));
+        if !own || asked || !may(now < fresh, idle(), now - moved) || busy() {
+            continue;
+        }
+        // пока ждали, могла выйти ещё более новая
+        if now >= fresh {
+            match look() {
+                Ok(f) => found = f,
+                Err(()) => {
+                    retry = now + AGAIN;
+                    continue;
+                }
+            }
+        }
+        let Some(f) = &found else { continue };
+        if now < fresh {
+            say(json!({"t": "update", "state": "self"}));
+        }
+        let _ = std::fs::write(tried(), &f.version);
+        if install(f).is_some() {
+            let _ = p.send_event(Msg::Ipc(json!({"t": "quit"})));
             return;
+        }
+        let _ = std::fs::remove_file(tried()); // не скачалось: попробуем позже
+        retry = now + AGAIN;
+        if now < fresh {
+            say(json!({"t": "update", "state": "failed"}));
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::parse;
+    use super::*;
+
+    #[test]
+    fn moments() {
+        let s = Duration::from_secs;
+        assert!(may(true, s(0), s(0))); // только что включили
+        assert!(!may(false, s(100), s(500)));
+        assert!(may(false, s(181), s(181)));
+        assert!(may(false, s(1), s(901))); // устройство шлёт пустые сигналы, а курсор давно стоит
+    }
 
     #[test]
     fn versions() {
