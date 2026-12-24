@@ -389,6 +389,11 @@ impl Isle {
     fn place(&mut self, spot: Spot) {
         let new = self.spot != spot;
         self.spot = spot;
+        // прозрачность выключают в настройках Windows, пока островок работает
+        if self.look.bg & 255 < 255 && self.clear == frost::allowed() {
+            self.clear = !self.clear;
+            self.live = true;
+        }
         self.seat();
         if new {
             self.live = true;
@@ -593,6 +598,11 @@ impl Isle {
                 let spot = Spot { scale: n("k"), ..self.spot };
                 self.place(spot);
             }
+            // на минуту на настоящий экран: стекло за его краем не увидеть
+            "at" => {
+                let spot = Spot { x: n("x") as i32, y: n("y") as i32, ..self.spot };
+                self.place(spot);
+            }
             "cover" => {
                 let spot = Spot { covered: v["on"] == true, ..self.spot };
                 self.place(spot);
@@ -634,6 +644,8 @@ impl Isle {
         all["events"] = self.events_report();
         all["sky"] = self.sky_report();
         all["edge"] = json!([self.edge.x(now), self.edge.b, self.lift()]);
+        all["skin"] = json!(self.skin());
+        all["frost"] = self.frost.as_ref().map_or(Value::Null, |f| f.report());
         let _ = std::fs::write(to, all.to_string());
     }
 }

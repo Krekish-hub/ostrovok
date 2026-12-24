@@ -16,6 +16,7 @@ mod anim;
 mod cover;
 mod draw;
 mod events;
+mod frost;
 mod gear;
 mod home;
 mod launch;
@@ -77,6 +78,9 @@ struct Look {
 /// Цвета островка и кнопок, между которыми выбирают в настройках. Первый цвет кнопок значит «как есть».
 const BG: [C; 6] = [0x000000ff, 0x18191eff, 0x0c1533ff, 0x20112fff, 0x0a2019ff, 0x0b0b0fbd];
 const ACC: [C; 6] = [GOOD, 0x5b9dffff, 0xa98bffff, 0xff7eb6ff, 0xffa04dff, 0x3fcfc0ff];
+
+/// Стекло в `BG`.
+const GLASS: usize = 5;
 
 /// Выбран цвет от обоев: в обоих списках он идёт за готовыми.
 const AUTO: usize = 6;
@@ -412,6 +416,10 @@ pub struct Isle {
     dye: (Look, Look, Tw),
     /// Насколько островок прирос к краю экрана: 0 капсула, 1 вырез.
     edge: Tw,
+    /// Размытый фон под прозрачным островком.
+    frost: Option<frost::Frost>,
+    /// Стекла не будет: старая Windows или прозрачность выключена.
+    clear: bool,
     w: Spring,
     tall: Spring,
     round: Spring,
@@ -497,7 +505,7 @@ impl Isle {
     fn new(h: HWND, spot: Spot, keep: &Map<String, Value>, act: Box<dyn Fn(Value) + Send>, still: bool) -> Isle {
         let mut me = Isle {
             h, spot, act, still, born: Instant::now(), now: 0.0, last: 0.0, p: None, live: true, easy: 1, calm: 1, shown: false, solid: false, due: Vec::new(),
-            look: Look::read(&Value::Null, tint::GRAY), tint: tint::GRAY, dye: (Look::read(&Value::Null, tint::GRAY), Look::read(&Value::Null, tint::GRAY), Tw::at(1.0)), edge: Tw::at(0.0), w: Spring::at(140.0), tall: Spring::at(34.0), round: Spring::at(17.0), sat: Spring::at(0.0), force: (260.0, 23.0),
+            look: Look::read(&Value::Null, tint::GRAY), tint: tint::GRAY, dye: (Look::read(&Value::Null, tint::GRAY), Look::read(&Value::Null, tint::GRAY), Tw::at(1.0)), edge: Tw::at(0.0), frost: None, clear: !frost::allowed(), w: Spring::at(140.0), tall: Spring::at(34.0), round: Spring::at(17.0), sat: Spring::at(0.0), force: (260.0, 23.0),
             scene: Idle, tab: Tab::Home, from: Tab::Settings, open: false, pop: None, near: false, over: false, views: SCENES.map(|s| View::new(s == Idle)), pages: TABS.map(|t| Page::new(t == Tab::Home)),
             ui: Ui::default(), pics: Default::default(), grab: None, glow: (0, Tw::at(0.0)), sensing: false, keep: keep.clone(), lite: false, slow: (0, 0, 0.0), hover: false, press: Tw::at(1.0), down: None, lit: Tw::at(0.0), mouse: (0.0, 0.0),
             clock: Roll::default(), left: Roll::default(), date: String::new(), vals: Vec::new(), rings: None, sys: Value::Null, ring: (Tw::at(0.0), GOOD), timer: None, hand: Tw::at(100.0),

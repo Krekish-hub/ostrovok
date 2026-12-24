@@ -524,19 +524,26 @@ impl Isle {
         (r(right - 38.0 + 46.0 * out, TOP + sat_low(self.tall.x, self.edge.x(self.now)), 34.0, 34.0), 0.45 + 0.55 * out.min(1.0))
     }
 
+    /// Кружок целиком: середина, величина, вытянут ли на ходу и насколько виден.
+    pub(super) fn sat_shape(&self, right: f32) -> ((f32, f32), f32, f32, f32) {
+        let out = self.sat.x / 100.0;
+        let (a, k) = self.sat_place(right);
+        let long = if self.still { 0.0 } else { (self.sat.v.abs() * 0.0003).min(0.12) };
+        (a.mid(), k, long, if out <= 0.02 { 0.0 } else { (out * 2.5).min(1.0) })
+    }
+
     /// Сам кружок, под островком.
     pub(super) fn beside(&mut self, p: &mut Paint, right: f32) {
-        let out = self.sat.x / 100.0;
-        if out <= 0.02 {
+        let (mid, k, long, seen) = self.sat_shape(right);
+        if seen <= 0.0 {
             return;
         }
-        let (a, k) = self.sat_place(right);
+        let a = r(mid.0 - 17.0, mid.1 - 17.0, 34.0, 34.0);
+        p.alpha = seen;
         // на ходу капля вытянута
-        let long = if self.still { 0.0 } else { (self.sat.v.abs() * 0.0003).min(0.12) };
-        p.alpha = (out * 2.5).min(1.0);
-        p.push(a.mid(), (k * (1.0 + long), k * (1.0 - long)), (0.0, 0.0));
-        draw::shell(p, a, 17.0, self.look.bg);
-        p.border(a, 17.0, 1.0, 0xffffff17);
+        p.push(mid, (k * (1.0 + long), k * (1.0 - long)), (0.0, 0.0));
+        draw::shell(p, a, 17.0, self.skin());
+        p.border(a, 17.0, 1.0, self.rim());
         p.pop();
         p.alpha = 1.0;
     }
@@ -564,7 +571,7 @@ impl Isle {
                 }
                 for side in [over, under] {
                     if let Some(g) = p.path(&side) {
-                        p.stroke(&g, 0xffffff17, 1.0);
+                        p.stroke(&g, self.rim(), 1.0);
                     }
                 }
                 if cut {

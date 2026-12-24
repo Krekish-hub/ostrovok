@@ -28,7 +28,7 @@ pub fn shell(p: &mut Paint, a: R, round: f32, bg: C) {
 }
 
 /// Плавный переход выреза в край экрана: две вогнутые дужки по бокам.
-struct Ears {
+pub(super) struct Ears {
     a: R,
     /// Край экрана.
     top: f32,
@@ -41,6 +41,12 @@ impl Ears {
 
     fn new(a: R, top: f32, s: f32) -> Option<Ears> {
         (s > 0.5).then_some(Ears { a, top, s })
+    }
+
+    /// Одна дужка в квадрате со стороной `s`: левая или правая.
+    pub(super) fn unit(s: f32, right: bool) -> String {
+        let (x, k) = (|v: f32| if right { s - v } else { v }, s * Ears::K);
+        format!("M{} 0C{} 0 {} {k} {} {s}L{} 0Z", x(0.0), x(s - k), x(s), x(s), x(s))
     }
 
     fn body(&self) -> String {
@@ -148,10 +154,12 @@ impl Isle {
         // у выреза верхние углы уходят за край экрана
         let (own, tall) = (a, (round + 4.0) * edge);
         let a = r(a.x, a.y - tall, a.w, a.h + tall);
-        shell(p, a, round, self.look.bg);
-        let ears = Ears::new(a, up, (6.0 + h * 0.07) * self.look.round * ((edge - 0.4) / 0.6).max(0.0));
+        let ear = (6.0 + h * 0.07) * self.look.round * ((edge - 0.4) / 0.6).max(0.0);
+        self.frosted(p, a, round, ear, k, up);
+        shell(p, a, round, self.skin());
+        let ears = Ears::new(a, up, ear);
         if let Some(g) = ears.as_ref().and_then(|e| p.path(&e.body())) {
-            p.cover(&g, self.look.bg);
+            p.cover(&g, self.skin());
         }
         let lit = self.lit.x(now);
         if lit > 0.0 && self.look.light & 255 > 0 && !p.plain {
@@ -172,8 +180,8 @@ impl Isle {
             self.inner(p, own);
         }
         match ears.and_then(|e| p.path(&e.rim(round))) {
-            Some(g) => p.stroke(&g, 0xffffff17, 1.0),
-            None => p.border(a, round, 1.0, 0xffffff17),
+            Some(g) => p.stroke(&g, self.rim(), 1.0),
+            None => p.border(a, round, 1.0, self.rim()),
         }
         p.pop();
         self.beside_over(p, mid + w / 2.0);
