@@ -772,6 +772,10 @@ impl View {
                 self.fixed = v["at"].as_str().and_then(Moment::of);
                 self.live = true;
             }
+            "feasts" => {
+                self.feasts = v["on"] == true;
+                self.live = true;
+            }
             "stuck" => {
                 if let Some(p) = &mut self.p {
                     p.stuck = v["ms"].as_u64().unwrap_or(700);
@@ -814,7 +818,7 @@ impl View {
             "leaf": self.open().map(|p| json!([self.at_x[p as usize], self.leaf(p).w, self.leaf(p).h])), "cap": self.cap.0,
             "level": {"vol": self.q.level[0], "bright": self.q.level[1], "mute": self.q.mute}, "note": self.q.note, "peek": self.peek, "panes": self.panes.len(),
             "tip": self.tip.on.then(|| json!({"text": self.tip.text, "x": self.tip.x})), "hits": hits, "area": self.area,
-            "cal": {"title": t.title(self.month), "days": t.grid(self.month).iter().map(|c| json!([c.day, format!("{}{}{}", if c.off { "off " } else { "" }, if c.free { "free " } else { "" }, if c.today { "today" } else { "" }).trim()])).collect::<Vec<_>>()},
+            "cal": {"feasts": self.feasts, "line": self.feast[0], "odd": t.grid(self.month).iter().filter(|c| !c.off && days::of(c.n).odd).map(|c| c.day).collect::<Vec<_>>(), "title": t.title(self.month), "days": t.grid(self.month).iter().map(|c| json!([c.day, format!("{}{}{}", if c.off { "off " } else { "" }, if c.free { "free " } else { "" }, if c.today { "today" } else { "" }).trim()])).collect::<Vec<_>>()},
             "stacks": self.stacks, "groups": self.groups, "packed": self.packed(), "into": self.into, "festive": self.festive(), "snow": self.snow_report(), "blink": self.blink().is_some(), "walk": self.walk_report(),
             "sent": *self.sent.borrow(), "live": self.live, "paces": self.paces,
         })

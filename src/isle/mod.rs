@@ -2,6 +2,7 @@
 //! общие кнопки в `ui.rs`, а каждая вкладка и плашка в своём файле.
 #![allow(dead_code)]
 use crate::bar::when::Moment;
+use crate::days;
 use crate::paint::{mix, Glide, Paint, C};
 use crate::wall::sun::{self, DAY};
 use crate::tint::{self, Tint};
@@ -498,6 +499,8 @@ pub struct Isle {
     clock: Roll,
     left: Roll,
     date: String,
+    /// Сегодня праздник.
+    feast: Option<&'static str>,
     vals: Vec<(&'static str, Gauge)>,
     /// Какие вещи сейчас на зарядке и как называется каждая.
     charging: Vec<&'static str>,
@@ -558,7 +561,7 @@ impl Isle {
             look: Look::read(&Value::Null, tint::GRAY), tint: tint::GRAY, dye: (Look::read(&Value::Null, tint::GRAY), Look::read(&Value::Null, tint::GRAY), Tw::at(1.0)), edge: Tw::at(0.0), frost: None, clear: !frost::allowed(), w: Spring::at(140.0), tall: Spring::at(34.0), round: Spring::at(17.0), sat: Spring::at(0.0), force: (260.0, 23.0),
             scene: Idle, tab: Tab::Home, from: Tab::Settings, open: false, pop: None, near: false, over: false, views: SCENES.map(|s| View::new(s == Idle)), pages: TABS.map(|t| Page::new(t == Tab::Home)),
             ui: Ui::default(), pics: Default::default(), grab: None, glow: (0, Tw::at(0.0)), sensing: false, keep: keep.clone(), lite: false, strain: Default::default(), hover: false, press: Tw::at(1.0), down: None, lit: Tw::at(0.0), veil: Tw::at(1.0), mouse: (0.0, 0.0),
-            clock: Roll::default(), left: Roll::default(), date: String::new(), vals: Vec::new(), charging: Vec::new(), names: HashMap::new(), rings: None, sys: Value::Null, ring: (Tw::at(0.0), GOOD), timer: None, hand: Tw::at(100.0),
+            clock: Roll::default(), left: Roll::default(), date: String::new(), feast: None, vals: Vec::new(), charging: Vec::new(), names: HashMap::new(), rings: None, sys: Value::Null, ring: (Tw::at(0.0), GOOD), timer: None, hand: Tw::at(100.0),
             media: false, playing: false, alive: false, cover: None, bars: [0.2; 4], peak: 1.0, hearing: false,
             pops: Default::default(), tune: Default::default(), house: Default::default(), loud: Default::default(), launch: Default::default(), shelf: Default::default(), opts: Default::default(), yard: Default::default(), events: Default::default(), sky: Default::default(), games: Default::default(), hours: Default::default(), mods: Default::default(), focus: Default::default(), clip: Default::default(), jot: Default::default(), shot: Default::default(),
             pet: Pet::new("cloud", "none"), pet_on: true, out: false, love: Map::new(), stroked: (0.0, 0.0), played: -9.0, tapped: -9.0, luck: 0x9e3779b9 ^ std::process::id(),
@@ -1141,6 +1144,7 @@ impl Isle {
         let slow = !self.still;
         self.clock.set(self.now, &t.clock(), slow);
         self.date = t.brief();
+        self.feast = days::of(t.number()).name;
         self.later(Due::Clock, 60.015 - t.sec as f64 - t.ms as f64 / 1000.0);
         self.live = true;
         self.jot_count();

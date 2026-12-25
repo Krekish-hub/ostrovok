@@ -1,7 +1,7 @@
 //! Заметки и напоминания на диске. Лежат только на этом компьютере: ни текст, ни число заметок в журнал и отчёты не попадают.
 //! Список живёт в самом островке (`isle/jot.rs`), здесь чтение и запись.
 use crate::bar::when::Moment;
-use crate::sys;
+use crate::{days, sys};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -24,6 +24,9 @@ pub enum Again {
     Every(i32),
 }
 
+/// С понедельника по пятницу.
+pub const WORK: u8 = 0b1_1111;
+
 impl Again {
     /// Чаще и реже этого не напоминаем.
     pub const EVERY: std::ops::RangeInclusive<i32> = 10..=1440;
@@ -34,6 +37,8 @@ impl Again {
         let at = |day: i32, min: i32| day as i64 * DAY + min as i64 * 60;
         let next = match self {
             Again::Every(m) => Some(now + m as i64 * 60),
+            // «по будням» это рабочие дни: в праздники молчим, а в рабочую субботу напомним
+            Again::Week(WORK, min) => (0..16).filter(|n| !days::of(today + n).free).map(|n| at(today + n, min)).find(|t| *t > now),
             // 1.1.1970 был четверг
             Again::Week(days, min) => (0..8).filter(|n| days >> (today + n + 3).rem_euclid(7) & 1 == 1).map(|n| at(today + n, min)).find(|t| *t > now),
             Again::Month(d, min) => {
@@ -250,6 +255,10 @@ mod tests {
             (Again::Week(127, 1439), "2026-12-24T23:59:30", "2026-12-25 23:59"),
             (Again::Week(0b1000, 540), "2026-12-24T09:00:01", "2026-12-31 9:00"),
             (Again::Week(0b1_1111, 510), "2026-12-25T12:00:00", "2026-12-28 8:30"),
+            // каникулы, рабочая суббота и длинные выходные в феврале
+            (Again::Week(WORK, 510), "2026-12-30T09:00:00", "2027-01-11 8:30"),
+            (Again::Week(WORK, 510), "2027-02-19T09:00:00", "2027-02-20 8:30"),
+            (Again::Week(WORK, 510), "2027-02-20T09:00:00", "2027-02-24 8:30"),
             (Again::Week(0b110_0000, 660), "2026-12-27T11:00:00", "2027-01-02 11:00"),
             // короткий месяц: последний его день, и в високосный год тоже
             (Again::Month(31, 600), "2027-01-31T10:00:00", "2027-02-28 10:00"),

@@ -7,6 +7,7 @@ const INK: C = 0xf5f5f7ff;
 const DIM: C = 0x98989fff;
 const FILL: C = 0xffffff1c;
 const WARN: C = 0xff5d55ff;
+const FEAST: C = 0xff7a70ff;
 /// Шаг значков у часов и самый высокий список в быстрых настройках.
 const CELL: f32 = 3.4;
 const LIST: f32 = 11.5;
@@ -256,7 +257,7 @@ impl View {
                 let rows = self.marks.len().div_ceil(n).max(1) as f32;
                 ((cols as f32 * CELL + 1.54) * e, (1.84 + 1.95 + rows * CELL - 0.3 + 2.5) * e)
             }
-            Pop::Cal => (22.0 * e, 25.715 * e),
+            Pop::Cal => (22.0 * e, (25.715 + if self.feasts { 2.3 } else { 0.0 }) * e),
             Pop::Fan => self.fan_size(),
             Pop::Group => self.group_size(),
             Pop::Peek => {
@@ -547,7 +548,10 @@ impl View {
         let e = self.em(1.0);
         let (x, w, mut y) = (a.x + 0.92 * e, a.w - 1.84 * e, a.y + 0.92 * e);
         p.text(&t.full(), self.font(2.3).bold().num(), r(x + 0.5 * e, y, w * 0.6, 2.99 * e), INK);
-        p.text(&t.long(), self.font(1.0).right(), r(x + w * 0.4, y + 1.05 * e, w * 0.6 - 0.5 * e, 1.3 * e), DIM);
+        // «понедельник, 11 января» рядом с часами не помещается
+        let (room, date) = (w - 1.8 * e - p.wide("00:00:00", self.font(2.3).bold().num()), t.long());
+        let date = if p.wide(&date, self.font(1.0)) > room { t.middle() } else { date };
+        p.text(&date, self.font(1.0).right(), r(x + w * 0.4, y + 1.05 * e, w * 0.6 - 0.5 * e, 1.3 * e), DIM);
         y += 3.59 * e;
         p.text(&t.title(self.month), self.font(1.0).bold(), r(x + 0.5 * e, y, w - 7.5 * e, 2.2 * e), INK);
         for (n, (by, shape)) in [(-1, "M14.5 6 8.5 12l6 6"), (0, "O 12 12 3.5"), (1, "m9.5 6 6 6-6 6")].into_iter().enumerate() {
@@ -574,11 +578,39 @@ impl View {
                 let (cx, cy) = b.mid();
                 p.fill(r(cx - 1.075 * e, cy - 1.075 * e, 2.15 * e, 2.15 * e), 1.075 * e, self.fill);
             }
-            let ink = if c.today { 0xffffffff } else if c.off { 0xffffff45 } else if c.free { 0xff9d97ff } else { INK };
+            let day = Some(days::of(c.n)).filter(|_| self.feasts);
+            let free = day.map_or(c.free, |d| d.free);
+            let ink = if c.today { 0xffffffff } else if c.off { if free && day.is_some() { 0xff9d9760 } else { 0xffffff45 } } else if free { 0xff9d97ff } else { INK };
+            if let Some(d) = day.filter(|d| d.odd) {
+                let ((cx, cy), id) = (b.mid(), Id::CalDay(c.n));
+                let k = self.glow(id);
+                if k > 0.0 && !c.today {
+                    p.fill(r(cx - 1.075 * e, cy - 1.075 * e, 2.15 * e, 2.15 * e), 1.075 * e, mix(FILL & !255, FILL, k));
+                }
+                // под праздником точка, у перенесённого выходного только цвет
+                if d.name.is_some() {
+                    p.fill(r(cx - 0.13 * e, cy + 0.66 * e, 0.26 * e, 0.26 * e), 0.13 * e, if c.today { 0xffffffff } else { mix(FEAST & !255, FEAST, if c.off { 0.45 } else { 1.0 }) });
+                }
+                self.catch(on, b, id);
+            }
             p.text(&c.day.to_string(), self.font(1.0).mid().num(), b, ink);
         }
         p.alpha = was;
         p.pop();
+        if self.feasts {
+            let (all, y, k) = (w, y + 6.0 * 2.3 * e + 0.25 * e, self.feast_k.x.clamp(0.0, 1.0));
+            p.fill(r(x + 0.5 * e, y + 0.8 * e, 0.4 * e, 0.4 * e), 0.2 * e, FEAST);
+            // прежние слова уходят вверх, и только потом снизу приходят новые
+            for ((name, when), seen, by) in [(&self.feast[1], 1.0 - k / 0.4, -0.5 * (k / 0.4).min(1.0)), (&self.feast[0], (k - 0.35) / 0.65, 0.5 * (1.0 - ((k - 0.35) / 0.65).clamp(0.0, 1.0)))] {
+                if seen > 0.0 {
+                    p.alpha = was * seen.min(1.0);
+                    let w = p.wide(when, self.font(1.0));
+                    p.text(name, self.font(1.0), r(x + 1.4 * e, y + by * e, all - w - 2.1 * e, 2.0 * e), INK);
+                    p.text(when, self.font(1.0).right(), r(x + all - w - 1.0 * e, y + by * e, w + 0.5 * e, 2.0 * e), DIM);
+                }
+            }
+            p.alpha = was;
+        }
         self.foot(p, "Уведомления Windows", x + w, a.bottom() - 2.92 * e, Id::CalNote, on, false);
     }
 

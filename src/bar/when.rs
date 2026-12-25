@@ -43,9 +43,11 @@ fn long(y: i32, m: i32) -> i32 {
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Cell {
     pub day: i32,
+    /// Номер дня от 1.1.1970.
+    pub n: i32,
     /// Соседний месяц.
     pub off: bool,
-    /// Выходной.
+    /// Суббота или воскресенье. Праздники и переносы знает `days.rs`.
     pub free: bool,
     pub today: bool,
 }
@@ -103,6 +105,10 @@ impl Moment {
     pub fn long(&self) -> String {
         format!("{}, {} {}", WEEK[week(days(self.year, self.month, self.day))], self.day, OF[self.month as usize - 1])
     }
+    /// чт, 24 декабря
+    pub fn middle(&self) -> String {
+        format!("{}, {}", WEEKDAY[week(self.number())], self.plain())
+    }
     /// Год и месяц через `by` месяцев.
     fn turned(&self, by: i32) -> (i32, i32) {
         let n = self.year * 12 + self.month - 1 + by;
@@ -122,7 +128,7 @@ impl Moment {
         std::array::from_fn(|n| {
             let n = n as i32 - lead;
             let day = if n < 0 { before + n + 1 } else if n >= many { n - many + 1 } else { n + 1 };
-            Cell { day, off: n < 0 || n >= many, free: week(first + n) > 4, today: first + n == today }
+            Cell { day, n: first + n, off: n < 0 || n >= many, free: week(first + n) > 4, today: first + n == today }
         })
     }
 }
@@ -151,6 +157,6 @@ mod tests {
         }
         assert_eq!((t.plain(), t.moon(0), t.moon(-11).1), ("24 декабря".into(), (t.number() - 23, "Декабрь"), "Январь"));
         // месяц, который начинается с воскресенья: ноябрь 2026
-        assert_eq!(t.grid(-1)[6], Cell { day: 1, off: false, free: true, today: false });
+        assert_eq!(t.grid(-1)[6], Cell { day: 1, n: t.number() - 53, off: false, free: true, today: false });
     }
 }

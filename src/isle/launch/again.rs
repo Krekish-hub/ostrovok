@@ -4,10 +4,9 @@ use super::units::plural;
 use super::wait::long;
 use super::when::{hours, moment, number, say as once, weekday, MONTHS, WEEK};
 use crate::bar::when::Moment;
-use crate::jot::Again;
+use crate::jot::{Again, WORK};
 
 const ALL: u8 = 0b111_1111;
-const WORK: u8 = 0b001_1111;
 const REST: u8 = 0b110_0000;
 
 const BY: [&str; 7] = ["понедельникам", "вторникам", "средам", "четвергам", "пятницам", "субботам", "воскресеньям"];

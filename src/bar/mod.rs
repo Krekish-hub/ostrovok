@@ -1,6 +1,8 @@
 //! Док без веб-страницы: своё прозрачное окно внизу экрана, рисует Direct2D (src/paint.rs), живёт в своём потоке.
 //! Здесь что происходит: из чего состоит панель, увеличение, мышь, меню и карточки. Как выглядит: draw.rs, окно: window.rs.
 //! Размеры в точках страницы, как были у страницы: масштаб экрана и размер панели уже внутри `Paint::scale`.
+use crate::days;
+use crate::isle::many;
 use crate::paint::{r, Glide, Paint, C, R};
 use crate::tint::{self, Tint};
 use serde_json::{json, Value};
@@ -233,6 +235,8 @@ enum Id {
     TrayWin,
     CalGo(i32),
     CalNote,
+    /// Особенный день в календаре: его номер.
+    CalDay(i32),
     Shot(usize),
     ShotX(usize),
     /// Файл в веере; последний: вся папка.
@@ -509,6 +513,10 @@ struct View {
     month: i32,
     month_k: Glide,
     month_at: Option<Instant>,
+    /// Отмечать праздники; строка о ближайшем, прежняя строка и их смена.
+    feasts: bool,
+    feast: [(String, String); 2],
+    feast_k: Glide,
     q: Quick,
     tip: Tip,
 
@@ -555,7 +563,7 @@ impl View {
             #[cfg(debug_assertions)]
             out_test: false,
             cap: Default::default(), cap_k: Glide::at(0.0), clicks: (0, 0, None),
-            peek: None, peek_was: String::new(), want: None, was: None, day: 0, shots: Vec::new(), thumbs: None, month: 0, month_k: Glide::at(0.0), month_at: None, q: Quick::default(), tip: Default::default(),
+            peek: None, peek_was: String::new(), want: None, was: None, day: 0, shots: Vec::new(), thumbs: None, month: 0, month_k: Glide::at(0.0), month_at: None, feasts: days::here(), feast: Default::default(), feast_k: Glide::at(1.0), q: Quick::default(), tip: Default::default(),
             later: Later::default(), last: now, live: true, refit: true, next: None, soon: None, fixed: None,
             #[cfg(debug_assertions)]
             sent: Default::default(),
@@ -985,6 +993,15 @@ impl View {
         if calm {
             self.month_k = Glide::at(0.0);
         }
+        if self.feasts && self.leaf(Pop::Cal).on {
+            let want = self.feast_line();
+            if want != self.feast[0] {
+                // карточка только открылась: менять ещё нечего
+                self.feast_k = Glide::at(if calm || self.leaf(Pop::Cal).k.x < 0.1 { 1.0 } else { 0.0 });
+                self.feast = [want, std::mem::take(&mut self.feast[0])];
+            }
+        }
+        moving |= self.feast_k.go(1.0, dt, 14.0);
         moving |= self.month_k.go(0.0, dt, 15.0) | self.cap_k.go(self.cap.1 as u8 as f32, dt, 20.0) | self.tip.k.go(self.tip.on as u8 as f32, dt, 28.0);
         moving |= self.fan.go(self.leaf[Pop::Fan as usize].on, now, dt, calm);
         self.live |= busy | moving;
@@ -1389,6 +1406,29 @@ impl View {
             _ => {}
         }
         self.resize(); // раскрылся список: карточка стала выше
+    }
+
+    /// Строка под месяцем: особенный день под курсором, а без него ближайший праздник.
+    fn feast_line(&self) -> (String, String) {
+        let t = self.time();
+        if let Some(Id::CalDay(n)) = self.hot {
+            let d = days::of(n);
+            return (d.name.unwrap_or(if d.free { "Выходной" } else { "Рабочий день" }).into(), Moment::from(n).short());
+        }
+        let today = t.number();
+        if let Some(name) = days::of(today).name.filter(|n| self.month == 0 && *n == days::BREAK) {
+            // до какого дня отдыхаем
+            let end = (today..).find(|n| !days::of(*n).free).unwrap_or(today + 1) - 1;
+            return (name.into(), format!("до {}", Moment::from(end).short()));
+        }
+        let Some((n, name)) = days::ahead(if self.month == 0 { today } else { t.moon(self.month).0 }) else { return Default::default() };
+        let when = match n - today {
+            0 => "сегодня".into(),
+            1 => "завтра".into(),
+            k @ 2..=30 if self.month == 0 => format!("через {k} {}", many(k as usize, "день", "дня", "дней")),
+            _ => Moment::from(n).short(),
+        };
+        (name.into(), when)
     }
 
     fn turn_month(&mut self, by: i32) {

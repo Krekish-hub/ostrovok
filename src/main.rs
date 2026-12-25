@@ -7,6 +7,7 @@ mod bar;
 mod bright;
 mod cells;
 mod clips;
+mod days;
 mod dock;
 mod events;
 mod field;

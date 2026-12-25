@@ -479,12 +479,15 @@ impl Isle {
             w + 23.0
         };
         let by = rise(p, 0.09);
-        let w = p.exact(&self.date, TEXT);
         let room = right - left - clock - tail;
+        // в праздник рядом с числом его название, если помещается
+        let feast = self.feast.and_then(|f| [format!("{}, {f}", self.time().short()), f.into()].into_iter().find(|t| p.exact(t, TEXT) < room - 12.0));
+        let date = feast.as_ref().unwrap_or(&self.date);
+        let w = p.exact(date, TEXT);
         // рядом с датой градусы, если им есть место: с таймером его нет
         let sky = self.sky_brief(p).filter(|s| self.timer.is_none() && w + 10.0 + s.1 < room - 12.0);
         let x = left + clock + (room - w - sky.as_ref().map_or(0.0, |s| s.1 + 10.0)) / 2.0;
-        p.drift(&self.date, TEXT, r(x, y - 10.0, w + 20.0, 20.0), by, DIM);
+        p.drift(date, TEXT, r(x, y - 10.0, w + 20.0, 20.0), by, if feast.is_some() { INK } else { DIM });
         if let Some((t, _)) = sky {
             self.sky_mark(p, (x + w + 10.0, y), by, &t);
         }
