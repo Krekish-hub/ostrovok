@@ -56,12 +56,15 @@ struct Thing {
 /// Всё, что по Bluetooth сообщило заряд и сейчас на связи.
 fn things() -> Vec<Thing> {
     let mut all: Vec<Thing> = Vec::new();
-    let mut gone = Vec::new();
+    // у наушников узел звонков отвечает «не на связи» и тогда, когда они играют: верим любому, кто на связи
+    let (mut here, mut gone) = (Vec::new(), Vec::new());
     for bus in [w!("BTHENUM"), w!("BTHLE"), w!("BTHLEDevice"), w!("BTHHFENUM")] {
         for node in nodes(bus, CM_GETIDLIST_FILTER_ENUMERATOR) {
             let Some(whole) = whole(node) else { continue };
-            if property::<1>(node, &LINKED) == Some([0]) {
-                gone.push(whole);
+            match property::<1>(node, &LINKED) {
+                Some([0]) => gone.push(whole),
+                Some(_) => here.push(whole),
+                None => {}
             }
             let Some([level]) = property::<1>(node, &BATTERY) else { continue };
             if !all.iter().any(|t| t.whole == whole) {
@@ -69,7 +72,7 @@ fn things() -> Vec<Thing> {
             }
         }
     }
-    all.retain(|t| !gone.contains(&t.whole));
+    all.retain(|t| here.contains(&t.whole) || !gone.contains(&t.whole));
     all
 }
 

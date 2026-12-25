@@ -7,15 +7,22 @@
 use crate::Msg;
 use serde_json::{json, Value};
 use std::sync::atomic::Ordering;
-use std::time::Duration;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 use tao::event_loop::EventLoopProxy;
 
 mod ajazz;
+mod arctis;
 pub mod blue;
+mod brands;
+mod centurion;
 mod compx;
 mod hid;
+mod keys;
+mod kraken;
 mod logi;
 mod mice;
+mod phones;
 mod razer;
 
 use hid::Face;
@@ -59,7 +66,11 @@ pub struct Cell {
 
 /// Семейство: смотрит на подключённые каналы и спрашивает только свои.
 type Family = fn(&[Face]) -> Vec<Cell>;
-const FAMILIES: [(&str, Family); 6] = [("AJAZZ", ajazz::read), ("CompX", compx::read), ("Logitech", logi::read), ("Razer", razer::read), ("мыши", mice::read), ("Bluetooth", blue::read)];
+const FAMILIES: [(&str, Family); 12] = [
+    ("AJAZZ", ajazz::read), ("CompX", compx::read), ("Logitech", logi::read), ("Centurion", centurion::read), ("Razer", razer::read), ("Kraken", kraken::read),
+    ("Arctis", arctis::read), ("мыши", mice::read), ("марки", brands::read), (KEYS, keys::read), ("наушники", phones::read), ("Bluetooth", blue::read),
+];
+const KEYS: &str = "клавиатуры";
 
 /// По имени от завода: за одинаковыми приёмниками бывают и мыши, и клавиатуры.
 fn keyboard(name: &str) -> bool {
@@ -71,14 +82,52 @@ fn ask(faces: &[Face]) -> Vec<(&'static str, Cell)> {
     FAMILIES.iter().flat_map(|(name, read)| read(faces).into_iter().map(move |c| (*name, sober(c)))).collect()
 }
 
-/// Ноль без зарядки почти у всех значит «сплю», а не «села».
+/// Ноль без зарядки почти у всех значит «сплю», а не «села». Ноль на зарядке: «заряжаюсь, а сколько, не скажу», тогда верим прошлому.
 fn sober(c: Cell) -> Cell {
+    static LAST: Mutex<Vec<(Kind, String, u8)>> = Mutex::new(Vec::new());
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    let at = last.iter().position(|l| l.0 == c.kind && l.1 == c.name);
     let state = match c.state {
-        State::Level(0, false) => State::Asleep,
-        State::Level(v, on) => State::Level(v.min(100), on),
+        State::Level(0, true) => at.map_or(State::Asleep, |n| State::Level(last[n].2, true)),
+        State::Level(0, false) | State::Level(101.., _) => State::Asleep,
+        State::Level(v, on) => {
+            match at {
+                Some(n) => last[n].2 = v,
+                None => last.push((c.kind, c.name.clone(), v)),
+            }
+            State::Level(v, on)
+        }
         other => other,
     };
     Cell { state, ..c }
+}
+
+/// Спросить не чаще раза в `mins` минут: у части наушников от вопросов трещит звук или рвётся связь.
+fn seldom(key: &str, mins: u64, ask: impl FnOnce() -> State) -> State {
+    static HEARD: Mutex<Vec<(String, Instant, State)>> = Mutex::new(Vec::new());
+    if mins == 0 {
+        return ask();
+    }
+    let mut heard = HEARD.lock().unwrap_or_else(|e| e.into_inner());
+    // молчат или выключены: спросим раньше, но тоже не сразу
+    let fresh = |at: &Instant, s: &State| at.elapsed().as_secs() < 60 * if matches!(s, State::Level(..)) { mins } else { mins.min(5) };
+    if let Some((_, _, s)) = heard.iter().find(|h| h.0 == key && fresh(&h.1, &h.2)) {
+        return *s;
+    }
+    let now = ask();
+    heard.retain(|h| h.0 != key);
+    heard.push((key.into(), Instant::now(), now));
+    now
+}
+
+/// Процент по напряжению: между точками по прямой.
+fn curve(line: &[(u16, u8)], mv: u16) -> u8 {
+    let at = line.partition_point(|p| p.0 <= mv);
+    if at == 0 || at == line.len() {
+        return line[at.saturating_sub(1)].1;
+    }
+    let (a, b) = (line[at - 1], line[at]);
+    a.1 + ((mv - a.0) as u32 * (b.1 - a.1) as u32 / (b.0 - a.0) as u32) as u8
 }
 
 /// Что сказать островку о вещах одного вида. Их бывает и две: важнее та, что сядет раньше.
@@ -133,8 +182,14 @@ pub fn watch(p: EventLoopProxy<Msg>) {
 /// Для отчёта: у кого спросили и что услышали, а потом все USB-устройства ввода. По ним видно, кого ещё научиться спрашивать.
 pub fn probe() -> String {
     let faces = hid::faces(&hid::paths());
-    let heard = ask(&faces).iter().map(|(family, c)| format!("{family} {}: {:?}", c.kind.id(), c.state)).collect::<Vec<_>>();
-    format!("{}\nUSB: {}", if heard.is_empty() { "никто не ответил".into() } else { heard.join(", ") }, things(&faces, hid::title).join("; "))
+    let (mut heard, mut raw) = (Vec::new(), Vec::new());
+    for (name, read) in FAMILIES {
+        // байты разговора помогут понять незнакомую модель. Клавиатуры не записываем: в их каналах бывают нажатия
+        let (all, talk) = hid::overhear(name != KEYS, || read(&faces));
+        heard.extend(all.into_iter().map(sober).map(|c| format!("{name} {}: {:?}", c.kind.id(), c.state)));
+        raw.extend((!talk.is_empty()).then(|| format!("\n  {name}: {}", talk.join(" "))));
+    }
+    format!("{}{}\nUSB: {}", if heard.is_empty() { "никто не ответил".into() } else { heard.join(", ") }, raw.concat(), things(&faces, hid::title).join("; "))
 }
 
 /// Номера, заводское имя и служебные каналы. Обычные каналы мыши и клавиатуры одинаковы у всех, их не перечисляем.
@@ -157,8 +212,41 @@ fn things(faces: &[Face], title: impl Fn(&str) -> Option<String>) -> Vec<String>
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
+
+    /// Байты из описания, дополненные нулями, как их отдаёт `Port::query`.
+    pub fn hex(s: &str) -> Vec<u8> {
+        let mut m: Vec<u8> = s.split(' ').map(|b| u8::from_str_radix(b, 16).unwrap()).collect();
+        m.resize(m.len().max(72), 0);
+        m
+    }
+
+    #[test]
+    fn sobers() {
+        let tell = |v, on| sober(Cell { kind: Kind::Phones, name: "проверка".into(), state: State::Level(v, on) }).state;
+        assert_eq!((tell(0, true), tell(0, false)), (State::Asleep, State::Asleep), "ещё не знаем, сколько было");
+        assert_eq!((tell(64, false), tell(0, true), tell(120, false)), (State::Level(64, false), State::Level(64, true), State::Asleep));
+    }
+
+    #[test]
+    fn rests() {
+        let mut asked = 0;
+        for _ in 0..3 {
+            seldom("проверка", 10, || {
+                asked += 1;
+                State::Level(50, false)
+            });
+        }
+        assert_eq!(asked, 1);
+        assert_eq!(seldom("проверка", 0, || State::Off), State::Off);
+    }
+
+    #[test]
+    fn curves() {
+        const LINE: &[(u16, u8)] = &[(3500, 0), (3700, 20), (4150, 100)];
+        assert_eq!([3000, 3500, 3600, 3700, 4150, 4300].map(|v| curve(LINE, v)), [0, 0, 10, 20, 100, 100]);
+    }
 
     fn cell(kind: Kind, state: State) -> (&'static str, Cell) {
         ("", Cell { kind, name: "М".into(), state })

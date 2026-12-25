@@ -92,7 +92,9 @@ type How = fn(&[u8]) -> Option<Level>;
 fn hypers(all: &[Face]) -> Vec<Cell> {
     all.iter().filter_map(|f| {
         let dart = f.is(0x03F0, &[0x028E, 0x048E]) || f.is(0x0951, &[0x16E1]);
-        let haste = f.is(0x03F0, &[0x0F98, 0x0D97, 0x0AB5, 0x0DA0, 0x06BF]);
+        // Cloud Alpha 2 и Cloud Flight 2 говорят на том же языке
+        let phones = f.is(0x03F0, &[0x08BE, 0x0AC1]);
+        let haste = phones || f.is(0x03F0, &[0x0F98, 0x0D97, 0x0AB5, 0x0DA0, 0x06BF]);
         let (len, first, awake, second, level): (usize, &[u8], Yes, &[u8], How) = if dart && f.own(65, 65) {
             (65, &[0, 0x46], dart_awake, &[0, 0x51], dart_level)
         } else if haste && f.own(64, 64) && matches!(f.usage, 1 | 0xFF00) {
@@ -103,7 +105,8 @@ fn hypers(all: &[Face]) -> Vec<Cell> {
         let port = talk(&f.path)?;
         // спящей больше ничего не шлём: приёмник запомнит вопрос и разбудит её им
         let woke = port.send(first, len) && port.wait(len, 600, awake) == Some(true);
-        Some(cell(f, state((woke && port.send(second, len)).then(|| port.wait(len, 600, level)).flatten().flatten())))
+        let one = cell(f, state((woke && port.send(second, len)).then(|| port.wait(len, 600, level)).flatten().flatten()));
+        Some(if phones { Cell { kind: Kind::Phones, ..one } } else { one })
     }).collect()
 }
 
@@ -111,7 +114,14 @@ fn hypers(all: &[Face]) -> Vec<Cell> {
 
 /// Мышь сама раз в две секунды говорит о заряде, спрашивать ничего не надо.
 fn shark(got: &[u8]) -> Level {
-    if got.len() < 5 || got[0] != 3 || !(0x40..=0x42).contains(&got[2]) || !(1..=3).contains(&got[3]) {
+    if got.len() < 5 || got[0] != 3 {
+        return None;
+    }
+    if (got[1], got[2]) == (0, 0x40) {
+        // Ardor Fury V2: четверти
+        return [(1, 25), (3, 50), (7, 75), (0x0F, 100)].iter().find(|q| q.0 == got[3] >> 4).map(|q| (q.1, false));
+    }
+    if !matches!(got[2], 0x40 | 0x41 | 0x43) || !(1..=3).contains(&got[3]) {
         return None;
     }
     let v = match got[1] {
@@ -166,7 +176,8 @@ mod tests {
         assert_eq!((haste_awake(&[0x53, 1, 0, 0]), haste_level(&[0x51, 2, 98, 1])), (Some(false), Some(Some((98, true)))));
         assert_eq!(haste_level(&[0xFB, 2, 98, 1]), None);
 
-        assert_eq!(shark(&[3, 0x55, 0x40, 1, 64]), Some((64, false)));
+        assert_eq!((shark(&[3, 8, 0x40, 1, 0x4E]), shark(&[3, 0x0E, 0x40, 3, 0x47])), (Some((78, false)), Some((71, true))));
+        assert_eq!((shark(&[3, 0, 0x40, 0x33, 7]), shark(&[3, 0, 0x40, 0x73, 8])), (Some((50, false)), Some((75, false))), "Ardor Fury V2");
         assert_eq!(shark(&[3, 0x10, 0x40, 2, 7]), Some((70, true)));
         assert_eq!((shark(&[3, 0x24, 0x40, 1, 9]), shark(&[3, 0x55, 0x10, 1, 64])), (None, None));
     }

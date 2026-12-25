@@ -23,6 +23,16 @@ const PLAIN: &[u16] = &[0x62, 0x83, 0x94, 0x95, 0xE0, 0x9C, 0xB4, 0xB8, 0xB9, 0x
 /// У этих управление в четвёртой части устройства, у остальных в первой.
 const FOURTH: &[u16] = &[0xE2, 0xE3, 0xE5, 0xE6, 0xE8];
 
+/// Клавиатуры: по проводу и через приёмник метки разные.
+fn keys_mark(pid: u16) -> Option<u8> {
+    match pid {
+        0x025A => Some(0x3F),
+        0x0258 | 0x0292 | 0x0298 | 0x02B9 | 0x02D7 | 0x02D4 | 0x02CD => Some(0x1F),
+        0x025C | 0x0271 | 0x0290 | 0x0296 | 0x02BA | 0x02D5 | 0x02D2 => Some(0x9F),
+        _ => None,
+    }
+}
+
 fn check(m: &[u8]) -> u8 {
     m[3..89].iter().fold(0, |a, b| a ^ b)
 }
@@ -71,20 +81,37 @@ fn percent(v: u8) -> u8 {
     (v as u32 * 100 / 255) as u8
 }
 
+/// None: по этому каналу о заряде не говорят.
+fn state(f: &Face, mark: u8) -> Option<State> {
+    let port = quiet(&f.path)?;
+    match talk(&port, f.pid, mark, LEVEL) {
+        Some(Reply::Value(v)) => {
+            let on = !PLAIN.contains(&f.pid) && matches!(talk(&port, f.pid, mark, CABLE), Some(Reply::Value(v)) if v > 0);
+            Some(State::Level(percent(v), on))
+        }
+        Some(Reply::Never) => None,
+        _ => Some(State::Asleep),
+    }
+}
+
 pub fn read(all: &[Face]) -> Vec<Cell> {
-    all.iter().filter(|f| f.vid == 0x1532 && (f.page, f.usage) == (1, 2) && f.feature == 91).filter_map(|f| {
-        let mark = mark(f.pid).filter(|_| f.part.unwrap_or(0) == if FOURTH.contains(&f.pid) { 3 } else { 0 })?;
-        let port = quiet(&f.path)?;
-        let state = match talk(&port, f.pid, mark, LEVEL) {
-            Some(Reply::Value(v)) => {
-                let on = !PLAIN.contains(&f.pid) && matches!(talk(&port, f.pid, mark, CABLE), Some(Reply::Value(v)) if v > 0);
-                State::Level(percent(v), on)
-            }
-            Some(Reply::Never) => return None,
-            _ => State::Asleep,
-        };
-        Some(Cell { kind: Kind::Mouse, name: title(&f.path).unwrap_or_default(), state })
-    }).collect()
+    let mut out: Vec<(u16, Cell)> = Vec::new();
+    for f in all.iter().filter(|f| f.vid == 0x1532 && f.feature == 91) {
+        let mouse = mark(f.pid).filter(|_| (f.page, f.usage) == (1, 2) && f.part.unwrap_or(0) == if FOURTH.contains(&f.pid) { 3 } else { 0 });
+        // у клавиатур нужный канал заранее неизвестен: берём первый, который ответил
+        let Some((kind, mark)) = mouse.map(|m| (Kind::Mouse, m)).or(keys_mark(f.pid).map(|m| (Kind::Keys, m))) else { continue };
+        let at = out.iter().position(|o| o.0 == f.pid);
+        if at.is_some_and(|n| out[n].1.state != State::Asleep) {
+            continue;
+        }
+        let Some(state) = state(f, mark) else { continue };
+        let cell = Cell { kind, name: title(&f.path).unwrap_or_default(), state };
+        match at {
+            Some(n) => out[n].1 = cell,
+            None => out.push((f.pid, cell)),
+        }
+    }
+    out.into_iter().map(|o| o.1).collect()
 }
 
 #[cfg(test)]
@@ -104,5 +131,6 @@ mod tests {
         got[1] = 4;
         assert_eq!(reply(&got, 0x1F, LEVEL), Some(Reply::Asleep));
         assert_eq!([0x7D, 0x7A, 0xB7, 0x1234].map(mark), [Some(0x3F), Some(0xFF), Some(0x1F), None]);
+        assert_eq!((keys_mark(0x025A), keys_mark(0x0290), keys_mark(0xB7)), (Some(0x3F), Some(0x9F), None));
     }
 }

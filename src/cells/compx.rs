@@ -33,11 +33,16 @@ fn among(f: &Face, list: &[(u16, &[u16])]) -> bool {
     list.iter().any(|(vid, pids)| f.is(*vid, pids))
 }
 
-/// Вопрос: сумма всех байт 0x55.
-fn ask(act: u8) -> [u8; 17] {
+/// Вопрос: сумма всех байт 0x55. У клавиатур Lofree в шестом байте ещё отметка.
+fn ask(act: u8, keys: bool) -> [u8; 17] {
     let mut m = [0u8; 17];
-    (m[0], m[1], m[16]) = (8, act, 0x55 - 8 - act);
+    (m[0], m[1], m[5]) = (8, act, if keys { 0x80 } else { 0 });
+    m[16] = m.iter().fold(0x55, |a, b| a.wrapping_sub(*b));
     m
+}
+
+fn lofree(f: &Face) -> bool {
+    f.is(0x3554, &[0xFA0A])
 }
 
 fn whole(got: &[u8], act: u8) -> bool {
@@ -64,12 +69,15 @@ fn level(all: &[Face], f: &Face) -> State {
         return State::Asleep;
     }
     let ear = other.as_ref().unwrap_or(&mouth);
-    let say = |act| if two { mouth.set_feature(&ask(act), 17) } else { mouth.send(&ask(act), 17) };
+    let say = |act| {
+        let m = ask(act, lofree(f));
+        if two { mouth.set_feature(&m, 17) } else { mouth.send(&m, 17) }
+    };
     // выключенной мыши приёмник помнит старый заряд, поэтому сначала спрашиваем, на связи ли она
     if say(3) && ear.wait(17, 400, linked) == Some(false) {
         return State::Asleep;
     }
-    let tens = f.is(0x25A7, &[0xFA4A, 0xFA07, 0xFA08]);
+    let tens = f.is(0x25A7, &[0xFA4A, 0xFA07, 0xFA08, 0xFA7E]);
     match say(4).then(|| ear.wait(17, 900, |got| power(got, tens))).flatten() {
         Some((v, on)) => State::Level(v, on),
         None => State::Asleep,
@@ -86,7 +94,7 @@ fn mine(f: &Face) -> bool {
 pub fn read(all: &[Face]) -> Vec<Cell> {
     all.iter().filter(|f| mine(f)).map(|f| {
         let name = title(&f.path).unwrap_or_default();
-        Cell { kind: if keyboard(&name) { Kind::Keys } else { Kind::Mouse }, name, state: level(all, f) }
+        Cell { kind: if lofree(f) || keyboard(&name) { Kind::Keys } else { Kind::Mouse }, name, state: level(all, f) }
     }).collect()
 }
 
@@ -115,7 +123,7 @@ mod tests {
         }
         assert_eq!(linked(&hex("08 03 00 00 00 01 01 A5 7C 2D 00 00 00 00 00 00 FA")), Some(true));
         assert_eq!(linked(&hex("08 03 00 00 00 01 00 A5 7C 2D 00 00 00 00 00 00 FB")), Some(false));
-        assert_eq!((ask(3)[16], ask(4)[16]), (0x4A, 0x49));
+        assert_eq!((ask(3, false)[16], ask(4, false)[16], ask(3, true)[16], ask(4, true)[16]), (0x4A, 0x49, 0xCA, 0xC9));
     }
 
     #[test]

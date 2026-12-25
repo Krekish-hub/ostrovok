@@ -1,6 +1,6 @@
 //! Logitech: протокол HID++ 2.0, общий для мышей, клавиатур и наушников. Описание открыла сама Logitech.
 //! Вещь сама говорит, что умеет: спрашиваем номер нужной возможности, а потом её же про заряд. Ничего не меняем.
-use super::hid::{talk, Face, Port};
+use super::hid::{talk, title, Face, Port};
 use super::{Cell, Kind, State};
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -64,19 +64,19 @@ fn about(ask: &mut Ask) -> Option<(Kind, String)> {
     Some((kind, String::from_utf8_lossy(&name).trim_matches(['\0', ' ']).to_string()))
 }
 
-/// Проценты по напряжению литиевой батареи: обычная кривая разряда под слабой нагрузкой.
-pub fn by_volts(mv: u16) -> u8 {
-    const LINE: [(u16, u8); 9] = [(3300, 0), (3600, 5), (3700, 12), (3750, 25), (3800, 40), (3870, 60), (3980, 75), (4080, 88), (4170, 100)];
-    let at = LINE.partition_point(|p| p.0 <= mv);
-    if at == 0 || at == LINE.len() {
-        return if at == 0 { 0 } else { 100 };
-    }
-    let (a, b) = (LINE[at - 1], LINE[at]);
-    a.1 + ((mv - a.0) as u32 * (b.1 - a.1) as u32 / (b.0 - a.0) as u32) as u8
+/// Заряд по напряжению: у батарей разных наушников кривые расходятся на треть. Общая из cheddar, остальные округлены из battery-hub (MIT).
+fn by_volts(pid: u16, mv: u16) -> u8 {
+    super::curve(match pid {
+        0x0AFE => &[(3460, 0), (3626, 5), (3688, 20), (3725, 30), (3768, 50), (3797, 70), (3836, 90), (3871, 100)],
+        0x0AB5 => &[(3341, 0), (3630, 5), (3675, 10), (3725, 20), (3759, 30), (3783, 40), (3818, 50), (3875, 60), (3944, 70), (4001, 80), (4086, 90), (4175, 100)],
+        0x0B1F => &[(3309, 0), (3640, 5), (3681, 10), (3719, 20), (3752, 30), (3780, 40), (3804, 50), (3837, 60), (3902, 70), (3961, 80), (4024, 90), (4107, 100)],
+        0x0AA7 | 0x0AAA | 0x0ABA | 0x0AFB | 0x0AFC => &[(3293, 0), (3427, 5), (3549, 10), (3661, 20), (3707, 30), (3736, 40), (3759, 50), (3789, 60), (3838, 70), (3916, 80), (3993, 90), (4102, 100)],
+        _ => &[(3500, 0), (3650, 10), (3700, 20), (3740, 30), (3770, 40), (3800, 50), (3840, 60), (3900, 70), (3970, 80), (4050, 90), (4150, 100)],
+    }, mv)
 }
 
 /// Ответ возможности `id` про заряд.
-fn power(id: u16, d: &[u8; 16]) -> Option<(u8, bool)> {
+fn power(pid: u16, id: u16, d: &[u8; 16]) -> Option<(u8, bool)> {
     let mv = u16::from_be_bytes([d[0], d[1]]);
     match id {
         0x1004 => {
@@ -93,18 +93,19 @@ fn power(id: u16, d: &[u8; 16]) -> Option<(u8, bool)> {
         }
         // пока заряжается, часть моделей процент не сообщает: тогда ноль
         0x1000 => (d[0] <= 100).then(|| (if d[2] == 3 { 100 } else { d[0] }, (1..=4).contains(&d[2]))),
-        0x1001 => (2500..=5000).contains(&mv).then(|| (by_volts(mv), d[2] & 0x80 != 0 && d[2] & 7 < 2)),
-        0x1F20 => (d[2] & 1 != 0 && (2500..=5000).contains(&mv)).then(|| (by_volts(mv), d[2] & 2 != 0)),
+        0x1001 => (2500..=5000).contains(&mv).then(|| (by_volts(pid, mv), d[2] & 0x80 != 0 && d[2] & 7 < 2)),
+        // 0F: данных пока нет
+        0x1F20 => (d[2] & 1 != 0 && d[2] != 0x0F && (2500..=5000).contains(&mv)).then(|| (by_volts(pid, mv), d[2] & 2 != 0)),
         _ => None,
     }
 }
 
 /// Заряд вещи. `Err`: она не слышит, `Ok(None)`: слышит, но заряда не знает.
-fn level(ask: &mut Ask) -> Result<Option<(u8, bool)>, Reply> {
+fn level(pid: u16, ask: &mut Ask) -> Result<Option<(u8, bool)>, Reply> {
     for id in POWER {
         let Some(f) = number(ask, id)? else { continue };
         match ask(f, (id == 0x1004) as u8, [0; 3]) {
-            Reply::Good(d) => return Ok(power(id, &d)),
+            Reply::Good(d) => return Ok(power(pid, id, &d)),
             bad => return Err(bad),
         }
     }
@@ -130,13 +131,20 @@ fn question(long: (&Port, usize), short: Option<(&Port, usize)>, slot: u8, featu
 
 fn own(f: &Face, usage: u16, len: usize) -> bool {
     // 0800–09FF это камеры, некоторые от вопросов виснут. 17EF:6042 тот же приёмник под маркой Lenovo
-    let theirs = f.vid == 0x046D && !(0x0800..0x0A00).contains(&f.pid) || (f.vid, f.pid) == (0x17EF, 0x6042);
-    theirs && (f.page == 0xFF00 && f.usage == usage || f.page == 0xFF43 && f.usage & 0xFF == usage) && (f.input, f.output) == (len, len) && !f.air()
+    // G435 не трогаем: от вопроса у них рвётся звук
+    let theirs = f.vid == 0x046D && !(0x0800..0x0A00).contains(&f.pid) && !matches!(f.pid, 0x0ACB | 0x0ADF) || (f.vid, f.pid) == (0x17EF, 0x6042);
+    let page = f.page == 0xFF00 && f.usage == usage || f.page == 0xFF43 && f.usage & 0xFF == usage || f.pid == 0x0AC4 && (f.page, f.usage, usage) == (0x0C, 1, 2);
+    theirs && page && (f.input, f.output) == (len, len) && !f.air()
+}
+
+/// Наушники о своём виде говорят не всегда, зато у них свои номера.
+fn headset(f: &Face) -> bool {
+    f.vid == 0x046D && matches!(f.pid >> 8, 0x0A | 0x0B)
 }
 
 pub fn read(all: &[Face]) -> Vec<Cell> {
     /// Кто за каким приёмником: спящая вещь о себе не расскажет.
-    static KNOWN: Mutex<Option<HashMap<(String, u8), (Kind, String, u8)>>> = Mutex::new(None);
+    static KNOWN: Mutex<Option<HashMap<(String, u8), (Kind, String)>>> = Mutex::new(None);
     let mut known = KNOWN.lock().unwrap_or_else(|e| e.into_inner());
     let known = known.get_or_insert_default();
     let mut out = Vec::new();
@@ -149,23 +157,21 @@ pub fn read(all: &[Face]) -> Vec<Cell> {
         for slot in slots {
             let mut ask = |feature, act, more| question((&long, 20), short.as_ref().map(|s| (s, 7)), slot, feature, act, more);
             let key = (whole.clone(), slot);
-            let heard = match level(&mut ask) {
+            let state = match level(f.pid, &mut ask) {
+                Ok(Some((v, on))) => State::Level(v, on),
                 Ok(None) => continue,
-                Ok(v) => v,
-                Err(_) => None,
+                // приёмник наушников на месте, а сами они выключены
+                Err(Reply::Refused(_)) if headset(f) => State::Off,
+                Err(_) => State::Asleep,
             };
             // за это место мог сесть кто-то другой: пока вещь не спит, спрашиваем имя заново
-            if let Some((v, _)) = heard {
-                if let Some((kind, name)) = about(&mut ask) {
-                    let last = known.get(&key).filter(|k| k.1 == name).map_or(0, |k| k.2);
-                    known.insert(key.clone(), (kind, name, if v > 0 { v } else { last }));
+            if matches!(state, State::Level(..)) {
+                if let Some(who) = about(&mut ask) {
+                    known.insert(key.clone(), who);
                 }
             }
-            if let Some((kind, name, last)) = known.get(&key).cloned() {
-                // заряжается, но сколько, не говорит: показываем, сколько было
-                let state = heard.filter(|_| last > 0).map_or(State::Asleep, |(v, on)| State::Level(if v > 0 { v } else { last }, on));
-                out.push(Cell { kind, name, state });
-            }
+            let who = known.get(&key).cloned().or_else(|| headset(f).then(|| (Kind::Phones, title(&f.path).unwrap_or_default())));
+            out.extend(who.map(|(kind, name)| Cell { kind: if headset(f) { Kind::Phones } else { kind }, name, state }));
         }
     }
     out
@@ -203,7 +209,7 @@ mod tests {
             (0x1004, 1) => start(&[64, 4, 0, 0]),
             other => panic!("лишний вопрос {other:?}"),
         });
-        assert_eq!(level(&mut mouse), Ok(Some((64, false))));
+        assert_eq!(level(0, &mut mouse), Ok(Some((64, false))));
         assert_eq!(about(&mut mouse), Some((Kind::Mouse, "PRO X SUPERLIGHT 2".into())));
         let mut phones = fake(&[0x0005, 0x1F20], |id, act, _| match (id, act) {
             (5, 0) => start(&[4]),
@@ -211,20 +217,20 @@ mod tests {
             (5, 2) => start(&[8]),
             _ => start(&[0x0F, 0xA0, 3]),
         });
-        assert_eq!((level(&mut phones), about(&mut phones)), (Ok(Some((77, true))), Some((Kind::Phones, "G733".into()))));
-        assert_eq!(level(&mut |_, _, _| Reply::Refused(9)), Err(Reply::Refused(9)));
-        assert_eq!(level(&mut fake(&[5], |_, _, _| [0; 16])), Ok(None), "по проводу и без батареи");
+        assert_eq!((level(0, &mut phones), about(&mut phones)), (Ok(Some((83, true))), Some((Kind::Phones, "G733".into()))));
+        assert_eq!(level(0, &mut |_, _, _| Reply::Refused(9)), Err(Reply::Refused(9)));
+        assert_eq!(level(0, &mut fake(&[5], |_, _, _| [0; 16])), Ok(None), "по проводу и без батареи");
     }
 
     #[test]
     fn powers() {
-        assert_eq!(power(0x1004, &start(&[0, 8, 1])), Some((100, true)));
-        assert_eq!(power(0x1000, &start(&[50, 30, 0])), Some((50, false)));
-        assert_eq!((power(0x1000, &start(&[0, 0, 1])), power(0x1000, &start(&[0, 0, 3]))), (Some((0, true)), Some((100, true))));
-        assert_eq!(power(0x1001, &start(&[0x10, 0x68, 0x80])), Some((100, true)));
-        assert_eq!(power(0x1001, &start(&[0x0E, 0xD8, 0])), Some((40, false)));
-        assert_eq!(power(0x1F20, &start(&[0x0F, 0, 0])), None, "наушники выключены");
-        assert_eq!([3000, 3300, 3750, 4170, 4300].map(by_volts), [0, 0, 25, 100, 100]);
+        assert_eq!(power(0, 0x1004, &start(&[0, 8, 1])), Some((100, true)));
+        assert_eq!(power(0, 0x1000, &start(&[50, 30, 0])), Some((50, false)));
+        assert_eq!((power(0, 0x1000, &start(&[0, 0, 1])), power(0, 0x1000, &start(&[0, 0, 3]))), (Some((0, true)), Some((100, true))));
+        assert_eq!(power(0, 0x1001, &start(&[0x10, 0x68, 0x80])), Some((100, true)));
+        assert_eq!(power(0, 0x1001, &start(&[0x0E, 0xD8, 0])), Some((50, false)));
+        assert_eq!(power(0, 0x1F20, &start(&[0x0F, 0, 0])), None, "наушники выключены");
+        assert_eq!((by_volts(0x0AFE, 3768), by_volts(0x0ABA, 3759), by_volts(0, 3825)), (50, 50, 56));
     }
 
     #[test]

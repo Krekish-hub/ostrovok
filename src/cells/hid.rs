@@ -1,4 +1,5 @@
 //! Служебные каналы USB-устройств (HID): какие есть и как с ними переговорить, не дожидаясь спящих.
+use std::cell::RefCell;
 use std::time::{Duration, Instant};
 use windows::core::PCWSTR;
 use windows::Win32::Devices::DeviceAndDriverInstallation::*;
@@ -16,6 +17,25 @@ impl Drop for Port {
             let _ = CloseHandle(self.0);
         }
     }
+}
+
+thread_local! {
+    /// Разговор для отчёта; None: не записываем.
+    static TALK: RefCell<Option<Vec<String>>> = const { RefCell::new(None) };
+}
+
+/// Выполнить и вернуть, какие байты ушли и пришли: только начала, и не больше дюжины сообщений.
+pub fn overhear<T>(on: bool, f: impl FnOnce() -> T) -> (T, Vec<String>) {
+    TALK.with(|t| *t.borrow_mut() = on.then(Vec::new));
+    let got = f();
+    (got, TALK.with(|t| t.borrow_mut().take()).unwrap_or_default())
+}
+
+fn note(sign: char, bytes: &[u8]) {
+    TALK.with(|t| if let Some(t) = t.borrow_mut().as_mut().filter(|t| t.len() < 12) {
+        let end = bytes.iter().rposition(|b| *b != 0).map_or(1, |n| n + 1).min(16);
+        t.push(format!("{sign}{}", bytes[..end].iter().map(|b| format!("{b:02X}")).collect::<String>()));
+    });
 }
 
 /// Один канал: чей он и какой длины в нём сообщения (вместе с номером).
@@ -156,6 +176,7 @@ impl Port {
 
     /// Запрос, дополненный нулями до `len`: короче канал не примет.
     pub fn send(&self, ask: &[u8], len: usize) -> bool {
+        note('>', ask);
         let mut buf = ask.to_vec();
         buf.resize(len.max(ask.len()), 0);
         self.transfer(&mut buf, true, 500)
@@ -187,10 +208,40 @@ impl Port {
     /// Одно сообщение, если придёт за `ms`.
     pub fn hear(&self, len: usize, ms: u32) -> Option<Vec<u8>> {
         let mut got = vec![0u8; len];
-        self.transfer(&mut got, false, ms).then_some(got)
+        let heard = self.transfer(&mut got, false, ms);
+        if heard {
+            note('<', &got);
+        }
+        heard.then_some(got)
+    }
+
+    /// Спросить и дождаться своего ответа. Короткий ответ дополняем нулями, чтобы не проверять длину в каждом разборе.
+    pub fn query<T>(&self, f: &Face, ask: &[u8], ms: u64, mut good: impl FnMut(&[u8]) -> Option<T>) -> Option<T> {
+        if !self.send(ask, f.output) && !self.set_output(ask, f.output) {
+            return None;
+        }
+        self.wait(f.input, ms, |got| {
+            let mut long = got.to_vec();
+            long.resize(got.len().max(72), 0);
+            good(&long)
+        })
+    }
+
+    /// То же отчётами свойств: спросили, подождали `pause`, прочитали отчёт с номером `id`, и так до `tries` раз.
+    pub fn trade<T>(&self, f: &Face, ask: &[u8], id: u8, (pause, tries): (u64, u32), good: impl Fn(&[u8]) -> Option<T>) -> Option<T> {
+        if !self.set_feature(ask, f.feature) {
+            return None;
+        }
+        (0..tries).find_map(|_| {
+            std::thread::sleep(Duration::from_millis(pause));
+            let mut got = self.feature(id, f.feature)?;
+            got.resize(got.len().max(72), 0);
+            good(&got)
+        })
     }
 
     pub fn set_feature(&self, ask: &[u8], len: usize) -> bool {
+        note('>', ask);
         let mut buf = ask.to_vec();
         buf.resize(len.max(ask.len()), 0);
         unsafe { HidD_SetFeature(self.0, buf.as_ptr() as _, buf.len() as u32) }
@@ -200,7 +251,18 @@ impl Port {
     pub fn feature(&self, id: u8, len: usize) -> Option<Vec<u8>> {
         let mut got = vec![0u8; len];
         *got.first_mut()? = id;
-        unsafe { HidD_GetFeature(self.0, got.as_mut_ptr() as _, len as u32) }.then_some(got)
+        let heard = unsafe { HidD_GetFeature(self.0, got.as_mut_ptr() as _, len as u32) };
+        if heard {
+            note('<', &got);
+        }
+        heard.then_some(got)
+    }
+
+    /// Последнее входящее сообщение с номером `id`.
+    pub fn input(&self, id: u8, len: usize) -> Option<Vec<u8>> {
+        let mut got = vec![0u8; len];
+        *got.first_mut()? = id;
+        unsafe { HidD_GetInputReport(self.0, got.as_mut_ptr() as _, len as u32) }.then_some(got)
     }
 
     pub fn set_output(&self, ask: &[u8], len: usize) -> bool {
