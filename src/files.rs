@@ -162,11 +162,26 @@ fn mark(from: &str, to: &Path) {
             continue;
         }
         let zone = format!("{}{ZONE}", p.display());
-        if !m.is_file() || std::fs::metadata(&zone).is_ok() || std::fs::write(&zone, &note).is_err() {
+        if !m.is_file() || std::fs::metadata(&zone).is_ok() {
             continue;
         }
-        if let (Ok(f), Ok(t)) = (std::fs::File::options().write(true).open(&p), m.modified()) {
-            let _ = f.set_modified(t);
+        // в файл «только чтение» отметку не записать: на миг снимаем
+        let lock = |on: bool| {
+            let mut own = m.permissions();
+            own.set_readonly(on);
+            let _ = std::fs::set_permissions(&p, own);
+        };
+        let locked = m.permissions().readonly();
+        if locked {
+            lock(false);
+        }
+        if std::fs::write(&zone, &note).is_ok() {
+            if let (Ok(f), Ok(t)) = (std::fs::File::options().write(true).open(&p), m.modified()) {
+                let _ = f.set_modified(t);
+            }
+        }
+        if locked {
+            lock(true);
         }
     }
 }
@@ -899,6 +914,13 @@ mod tests {
         std::fs::write(&file, "2").unwrap();
         let old = UNIX_EPOCH + Duration::from_secs(1_600_000_000);
         std::fs::File::options().write(true).open(&file).unwrap().set_modified(old).unwrap();
+        let lock = |on: bool| {
+            let mut m = std::fs::metadata(&file).unwrap().permissions();
+            m.set_readonly(on);
+            std::fs::set_permissions(&file, m).unwrap();
+        };
+        // архив умеет хранить и «только чтение»: спрятаться за ним от отметки нельзя
+        lock(true);
         let zone = |p: &Path| std::fs::read_to_string(format!("{}:Zone.Identifier", p.display())).ok();
         mark(&pack.to_string_lossy(), &root.join("из архива"));
         assert_eq!(zone(&file), None);
@@ -906,8 +928,10 @@ mod tests {
         if std::fs::write(format!("{}:Zone.Identifier", pack.display()), "[ZoneTransfer]\r\nZoneId=3\r\n").is_ok() && zone(&pack).is_some() {
             mark(&pack.to_string_lossy(), &root.join("из архива"));
             assert_eq!(zone(&file).as_deref(), Some("[ZoneTransfer]\r\nZoneId=3\r\n"));
-            assert_eq!(std::fs::metadata(&file).unwrap().modified().unwrap(), old);
+            let m = std::fs::metadata(&file).unwrap();
+            assert!(m.modified().unwrap() == old && m.permissions().readonly());
         }
+        lock(false);
         std::fs::remove_dir_all(root).unwrap();
     }
 
