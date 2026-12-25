@@ -1,7 +1,7 @@
 //! Строка поиска умеет больше, чем искать программы: первой строкой ответ (счёт, единицы, таймер),
 //! под программами открытые окна, настройки и файлы. Рисуем и помним только здесь: запросы никуда не пишутся.
 use super::pages::{Go, PAGES};
-use super::{again, count, cut, pages, swap, towns, units, wait, when, Slide, CELL, COLS, FAINT, PANEL, STEP, VIEW};
+use super::{again, count, cut, money, pages, swap, towns, units, wait, when, Slide, CELL, COLS, FAINT, PANEL, STEP, VIEW};
 use crate::isle::ui::{fade, Key, Kind, Part};
 use crate::isle::*;
 use crate::jot::Note;
@@ -24,6 +24,8 @@ const SHEET: &str = "M7 3.500h7l4 4V20.500H7zM14 3.500v4h4";
 pub const DONE: u8 = 6;
 pub const EMPTY: u8 = 7;
 pub const CLEAN: u8 = 8;
+/// Курсов так и не дождались.
+pub const LATE: u8 = 9;
 /// Чей переход: видна ли полоска окон внизу. См. `PANEL`.
 pub const WINS: u8 = 8;
 
@@ -39,6 +41,16 @@ pub enum Act {
     Note(Note),
     /// Показать эти слова QR-кодом.
     Code(String),
+    /// Курсов ещё нет: см. `Stage`.
+    Rates(Stage),
+}
+
+/// Почему курсов нет: не включены, спрашиваем, банк не ответил.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Stage {
+    Off,
+    Wait,
+    Miss,
 }
 
 /// Первая строка: ответ на пример, перевод единиц или таймер.
@@ -90,6 +102,7 @@ pub struct Seek {
     digits: Roll,
     /// Ответ скопирован.
     copied: bool,
+    pub money: money::Rates,
     pub rows: Vec<Row>,
     files: Vec<File>,
     /// Номер вопроса о файлах и сами слова: у каждого одно или два написания.
@@ -242,15 +255,8 @@ impl Isle {
     pub(super) fn seek_sift(&mut self) {
         let q = self.launch.find.string();
         let low = q.trim().to_lowercase();
-        let new = self.focus_answer(q.trim()).or_else(|| self.jot_answer(q.trim())).or_else(|| code_answer(q.trim())).or_else(|| town_answer(q.trim())).or_else(|| answer(q.trim()));
-        let (now, still) = (self.now, self.still);
-        let s = &mut self.launch.seek;
-        if let Some(a) = &new {
-            // первый ответ сразу на месте, следующий прокручивается из прежнего
-            s.digits.set(now, &a.big, s.answer.is_some() && !still);
-            s.last = new.clone();
-        }
-        (s.answer, s.copied) = (new, false);
+        self.seek_say(q.trim());
+        let now = self.now;
         // список программ мог прийти и к закрытому «Пуску»: тогда искать не для кого
         let words = if self.launch.held { words(&low) } else { Vec::new() };
         let s = &mut self.launch.seek;
@@ -268,6 +274,70 @@ impl Isle {
         }
         self.never(Due::Own(Part::Launch, DONE));
         self.seek_rows();
+    }
+
+    /// Ответ первой строкой.
+    fn seek_say(&mut self, q: &str) {
+        let new = self.focus_answer(q).or_else(|| self.jot_answer(q)).or_else(|| code_answer(q)).or_else(|| town_answer(q));
+        let new = new.or_else(|| self.rates_answer(q)).or_else(|| answer(q));
+        let (now, still) = (self.now, self.still);
+        let s = &mut self.launch.seek;
+        if let Some(a) = &new {
+            // первый ответ сразу на месте, следующий прокручивается из прежнего
+            s.digits.set(now, &a.big, s.answer.is_some() && !still);
+            s.last = new.clone();
+        }
+        (s.answer, s.copied) = (new, false);
+    }
+
+    /// «100 долларов» по курсу Банка России. Пока курсы не включили, предлагаем их включить: сами в сеть не ходим.
+    fn rates_answer(&mut self, q: &str) -> Option<Answer> {
+        let ask = twice(q, money::read)?;
+        let on = self.flag("rates", false);
+        if on && self.launch.held && self.launch.seek.money.old(self.now) {
+            self.rates_ask();
+        }
+        let m = &self.launch.seek.money;
+        if let Some(v) = m.turn(&ask).filter(|_| on) {
+            let big = money::sum(v);
+            return Some(Answer { act: Act::Copy(count::plain(&big)), big, unit: ask.to.mark().into(), also: f!("курс на {}", "rate for {}", m.day()), sure: ask.sure });
+        }
+        let (stage, also) = match () {
+            _ if !on => (Stage::Off, t!("Курсы Банка России", "Bank of Russia rates")),
+            _ if m.wait.is_some() => (Stage::Wait, t!("Курсы Банка России", "Bank of Russia rates")),
+            // банк ответил, но такой валюты у него нет
+            _ if m.at.is_some() && m.miss.is_none() => return None,
+            _ => (Stage::Miss, t!("cbr.ru не отвечает", "cbr.ru doesn’t answer")),
+        };
+        Some(Answer { big: count::show(ask.v), unit: ask.from.mark().into(), also: also.into(), act: Act::Rates(stage), sure: ask.sure })
+    }
+
+    fn rates_ask(&mut self) {
+        let m = &mut self.launch.seek.money;
+        (m.wait, m.miss) = (Some(self.now), None);
+        self.ask(json!({"t": "rates"}));
+        self.later(Due::Own(Part::Launch, LATE), money::LONG + 0.05);
+    }
+
+    /// Банк ответил: сумма на экране пересчитывается.
+    pub(in crate::isle) fn rates_heard(&mut self, v: &Value) {
+        self.launch.seek.money.heard(v, self.now);
+        if self.launch.held && !self.launch.seek.copied {
+            let q = self.launch.find.string();
+            self.seek_say(q.trim());
+            self.live = true;
+        }
+    }
+
+    pub(super) fn rates_late(&mut self) {
+        if self.launch.seek.money.wait.is_some_and(|t| self.now - t > money::LONG) {
+            self.rates_heard(&json!({"state": "net"}));
+        }
+    }
+
+    /// Модуль убрали: курсы забываем.
+    pub(in crate::isle) fn rates_drop(&mut self) {
+        self.launch.seek.money = Default::default();
     }
 
     /// «Фокус 50 10». Модуль убран: такого ответа нет.
@@ -457,6 +527,15 @@ impl Isle {
                 self.focus_keep(work, rest);
                 self.focus_go();
             }
+            Act::Rates(Stage::Wait) => {}
+            Act::Rates(stage) => {
+                if stage == Stage::Off {
+                    self.store("rates", json!(true));
+                }
+                self.rates_ask();
+                let q = self.launch.find.string();
+                self.seek_say(q.trim());
+            }
             Act::Code(text) => {
                 self.launch.keep = false;
                 self.code_show(text);
@@ -521,6 +600,9 @@ impl Isle {
         let hint = match () {
             _ if copied => t!("Скопировано", "Copied"),
             _ if !wait => t!("Enter скопирует", "Enter copies"),
+            _ if s.act == Act::Rates(Stage::Off) => t!("Enter спросит cbr.ru", "Enter asks cbr.ru"),
+            _ if s.act == Act::Rates(Stage::Wait) => t!("Спрашиваю", "Asking"),
+            _ if s.act == Act::Rates(Stage::Miss) => t!("Enter спросит ещё раз", "Enter asks again"),
             _ if matches!(s.act, Act::Note(..)) => t!("Enter запишет", "Enter saves"),
             _ if matches!(s.act, Act::Code(..)) => t!("Enter покажет", "Enter shows it"),
             _ => match (lap, self.timer.is_some(), self.focusing().is_some()) {
@@ -549,7 +631,7 @@ impl Isle {
         // число во всю свободную ширину, длинное мельче
         let free = a.w - 28.0 - side - 12.0 - tail;
         let big = [300, 250, 210, 170, 140].into_iter().map(|n| TEXT.size(n).bold().num().show()).find(|s2| draw::wide(p, &s.big, *s2) <= free).unwrap_or(TEXT.size(120).bold().num().show());
-        let w = draw::roll(p, &self.launch.seek.digits, big, now, (a.x + 14.0, y), up, if lap { self.look.main } else if wait { AMBER } else { INK });
+        let w = draw::roll(p, &self.launch.seek.digits, big, now, (a.x + 14.0, y), up, if lap { self.look.main } else if wait && !matches!(s.act, Act::Rates(_)) { AMBER } else { INK });
         self.live |= self.launch.seek.digits.busy(now);
         if tail > 0.0 {
             // подпись единицы стоит на той же линии, что и число
@@ -689,6 +771,50 @@ mod tests {
         }
     }
 
+    /// Курсы: без разрешения ни одного вопроса наружу, с ним один на всех, а ответ сразу пересчитывает сумму.
+    #[test]
+    fn rates() {
+        let log = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let own = log.clone();
+        let mut i = Isle::new(HWND::default(), Spot { x: 0, y: 0, scale: 1.0, covered: false }, json!({}).as_object().unwrap(), Box::new(move |v| own.lock().unwrap().push(v)), false);
+        let asked = || log.lock().unwrap().iter().filter(|v| **v == json!({"t": "rates"})).count();
+        fn put(i: &mut Isle, q: &str) -> String {
+            i.launch.find.set(q);
+            i.launch_sift();
+            told(i)
+        }
+        fn told(i: &Isle) -> String {
+            i.launch.seek.answer.as_ref().map_or("-".into(), |a| format!("{} {} | {} | {:?}", a.big, a.unit, a.also, a.act).replace('\u{a0}', " "))
+        }
+        i.show(Tab::Start);
+        assert_eq!(put(&mut i, "100 долларов"), "100 $ | Курсы Банка России | Rates(Off)");
+        assert_eq!(asked(), 0, "пока не включили, не спрашиваем");
+        i.seek_answer();
+        assert!(i.flag("rates", false));
+        assert_eq!((told(&i).as_str(), asked()), ("100 $ | Курсы Банка России | Rates(Wait)", 1));
+        put(&mut i, "100 долларов в евро");
+        assert_eq!(asked(), 1, "второй раз не спрашиваем");
+        i.heard(&json!({"t": "rates", "state": "ok", "day": "25.12.2026", "list": {"USD": 80.0, "EUR": 100.0}}));
+        assert_eq!(told(&i), "80 € | курс на 25 декабря | Copy(\"80\")");
+        assert_eq!((put(&mut i, "100 usd"), put(&mut i, "10 йен")), ("8 000 ₽ | курс на 25 декабря | Copy(\"8000\")".into(), "-".into()));
+        // через три часа курсы стареют; ответа нет: показываем прежние, а без них так и говорим
+        i.now += 11_000.0;
+        assert!(put(&mut i, "100 usd").starts_with("8 000") && asked() == 2);
+        i.now += money::LONG + 0.1;
+        i.rates_late();
+        assert!(told(&i).starts_with("8 000"));
+        i.rates_drop();
+        i.launch.seek.money.heard(&json!({"state": "net"}), i.now);
+        assert_eq!(put(&mut i, "100 usd"), "100 $ | cbr.ru не отвечает | Rates(Miss)");
+        i.seek_answer();
+        assert_eq!((told(&i).as_str(), asked()), ("100 $ | Курсы Банка России | Rates(Wait)", 3));
+        // «Пуск» закрыт: спрашивать не для кого
+        i.rates_drop();
+        i.shut();
+        put(&mut i, "100 usd");
+        assert_eq!(asked(), 3);
+    }
+
     /// Ссылка целиком, даже длинная, и любые слова после «qr».
     #[test]
     fn codes() {
@@ -708,7 +834,7 @@ mod tests {
         let copy = |q: &str| match answer(q).unwrap().act {
             Act::Copy(t) => t,
             Act::Wait(n, name) => format!("{n} {name}"),
-            Act::Focus(..) | Act::Note(..) | Act::Code(..) => String::new(),
+            Act::Focus(..) | Act::Note(..) | Act::Code(..) | Act::Rates(..) => String::new(),
         };
         // без пробелов между тысячами: чтобы вставлялось и в таблицу, и в калькулятор
         assert_eq!([copy("1290*1000"), copy("10/4"), copy("5-10"), copy("таймер 90 сек Пицца")], ["1290000", "2,5", "-5", "90 Пицца"]);

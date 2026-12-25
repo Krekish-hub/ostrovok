@@ -26,13 +26,14 @@ struct Mod {
     icon: &'static str,
 }
 
-const MODS: [Mod; 16] = [
+const MODS: [Mod; 17] = [
     Mod { id: "dock", name: L("Док", "Dock"), hint: L("Своя панель внизу вместо панели Windows", "Our own bar instead of the Windows taskbar"), away: L("Вернётся панель Windows", "The Windows taskbar will be back"), also: "панель внизу|панель задач|taskbar|bar", icon: "Q3 8.5 18 8 4M7.500 12.500h.01M12 12.500h.01M16.500 12.500h.01" },
     Mod { id: "files", name: L("Проводник", "Files"), hint: L("Папки и файлы в окне островка", "Folders and files in our own window"), away: L("Папки будет открывать Windows", "Windows will open folders"), also: "папки|файлы|folders|explorer", icon: "M3.5 7.5A2 2 0 0 1 5.5 5.5h4l2 2.5h7a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z" },
     Mod { id: "tasks", name: L("Диспетчер задач", "Task manager"), hint: L("Кто грузит компьютер, и автозагрузка", "What loads the computer, and startup apps"), away: L("Останется диспетчер Windows", "The Windows one will stay"), also: "процессы|автозагрузка|processes|startup", icon: "M3.5 12.5h4l2.5-7 4 13 2.5-6h4" },
     Mod { id: "wall", name: L("Живые обои", "Live wallpaper"), hint: L("Движутся на рабочем столе", "They move on your desktop"), away: L("Останутся обои Windows", "Windows wallpaper will stay"), also: "обои|фон|background", icon: "Q4 5 16 14 2.500M4 16l5-5 5 5 2.500-2.500L20 17O15.500 9 1.300" },
     Mod { id: "pet", name: L("Питомец", "Pet"), hint: L("Живёт на островке, в доке или на столе", "Lives on the island, dock or desktop"), away: L("Наряд и дружба сохранятся", "Outfit and friendship are kept"), also: "зверь|кот|cat", icon: "O7 11 1.600O10.500 7.500 1.600O14.500 7.500 1.600O17.500 11 1.600M12 12c2.500 0 4.500 2.500 4 4.500-.500 2-2.500 1.500-4 1.500-1.500 0-3.500.500-4-1.500-.500-2 1.500-4.500 4-4.500z" },
     Mod { id: "sky", name: L("Погода", "Weather"), hint: L("Прогноз в «Обзоре» и на своей странице", "A forecast in Overview and on its own page"), away: L("Город запомним", "We’ll remember the city"), also: "прогноз|дождь|температура|градусы|forecast|rain|temperature", icon: "O12 12 4M12 3.500v2M12 18.500v2M3.500 12h2M18.500 12h2M6 6l1.400 1.400M16.600 16.600 18 18M18 6l-1.400 1.400M7.400 16.600 6 18" },
+    Mod { id: "rates", name: L("Курсы валют", "Exchange rates"), hint: L("В поиске «Пуска»: «100 долларов»", "In the Start search: “100 dollars”"), away: L("cbr.ru больше не спросим", "We’ll stop asking cbr.ru"), also: "деньги|валюта|доллар|евро|рубли|центробанк|банк россии|money|currency|dollar|euro", icon: "O12 12 8.500M10 17V7.500h2.750a2.500 2.500 0 0 1 0 5H8.500M8.500 14.750h4" },
     Mod { id: "games", name: L("История игр", "Game history"), hint: L("Во что и сколько играли, по дням", "What you played and how long, by day"), away: L("Записанное сохранится", "Records are kept"), also: "сколько играл|games|how long played", icon: "M8 7h8a5 5 0 0 1 5 5.500c0 5-2.500 6-4.500 3.500L15 14H9l-1.500 2C5.500 18.500 3 17.500 3 12.500A5 5 0 0 1 8 7zM8 9.500v2.500M6.750 10.750h2.500M15.500 11h.01" },
     Mod { id: "hours", name: L("Экранное время", "Screen time"), hint: L("Сколько часов ушло на каждую программу", "How many hours each app took"), away: L("Записанное сохранится", "Records are kept"), also: "сколько времени|статистика|statistics|usage", icon: "Q3.500 4.500 17 12 2.500M9 20h6M12 16.500v3.500M12 7.500v3.200l2.200 1.300" },
     Mod { id: "focus", name: L("Фокус", "Focus"), hint: L("Круги работы и отдыха, а сообщения ждут", "Work and rest rounds, messages wait"), away: L("Длина кругов запомнится", "Round lengths are kept"), also: "помодоро|сосредоточиться|pomodoro|work timer", icon: "O12 12 8.500O12 12 4.500M12 12h.01" },
@@ -68,6 +69,11 @@ pub(super) fn name(n: usize) -> &'static str {
     MODS[n].name.t()
 }
 
+/// Есть ли у части своя страница.
+fn leads(id: &str) -> bool {
+    !matches!(id, "shot" | "rates")
+}
+
 /// Высота списка. Под последней строкой остаётся место, чтобы она не прилипала к краю островка.
 fn tall() -> f32 {
     MODS.len() as f32 * ROW + 8.0
@@ -88,6 +94,7 @@ impl Isle {
             "jot" => self.jot_on(),
             "shot" => self.shot_on(),
             "events" => self.flag("events", true),
+            "rates" => self.flag("rates", false),
             _ => parts::PARTS.iter().find(|p| p.key()[5..] == *id).is_none_or(|p| self.flag(p.key(), true)),
         }
     }
@@ -160,6 +167,10 @@ impl Isle {
                 self.store("jot", json!(on));
                 if on { self.jot_open() } else { self.jot_away() }
             }
+            "rates" => {
+                self.store("rates", json!(on));
+                self.rates_drop();
+            }
             "shot" => {
                 self.store("shot", json!(on));
                 if !on {
@@ -226,7 +237,7 @@ impl Isle {
 
     /// Часть нашли поиском: к её настройкам, а убранную или без настроек показываем в списке.
     pub(super) fn mod_lead(&mut self, n: usize) {
-        if self.has(MODS[n].id) && MODS[n].id != "shot" {
+        if self.has(MODS[n].id) && leads(MODS[n].id) {
             return self.mod_open(MODS[n].id);
         }
         self.show(Tab::Mods);
@@ -290,7 +301,7 @@ impl Isle {
         let on = self.has(m.id);
         let (row, turn) = (Key(Part::Mods, "row", n), Key(Part::Mods, "turn", n));
         let k = self.ui.tw(turn, 0, on as u8 as f32, 0.3, EASE);
-        let leads = on && m.id != "shot";
+        let leads = on && leads(m.id);
         if leads {
             self.ui.hit(b, row, Kind::Push);
         }
@@ -372,7 +383,7 @@ mod tests {
     fn turning() {
         let (mut i, log) = isle(json!({"bar": "dock"}));
         i.show(Tab::Mods);
-        assert!(["dock", "files", "tasks", "pet", "events", "notes", "shelf", "cells"].iter().all(|m| i.has(m)) && ["wall", "sky", "games", "hours", "focus", "clip", "jot", "shot"].iter().all(|m| !i.has(m)));
+        assert!(["dock", "files", "tasks", "pet", "events", "notes", "shelf", "cells"].iter().all(|m| i.has(m)) && ["wall", "sky", "rates", "games", "hours", "focus", "clip", "jot", "shot"].iter().all(|m| !i.has(m)));
         // служба узнаёт об этом из той же просьбы, которой пишется настройка
         for id in ["files", "tasks", "notes", "shelf", "cells"] {
             let key = format!("part.{id}");

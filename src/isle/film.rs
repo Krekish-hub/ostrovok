@@ -132,6 +132,19 @@ fn moods(name: &'static str) -> Option<Vec<String>> {
         q.encode_utf16().for_each(|c| f.i.launch_letter(c));
         f.shot(&format!("find-{n}"));
     }
+    let find = |f: &mut Film, name: &str, q: &str| {
+        f.i.launch_key(VK_A, true, false);
+        q.encode_utf16().for_each(|c| f.i.launch_letter(c));
+        f.shot(name);
+    };
+    find(&mut f, "rates-off", "100 долларов");
+    f.i.keep.insert("rates".into(), json!(true));
+    find(&mut f, "rates-wait", "100 usd");
+    f.tell(json!({"t": "rates", "state": "net"}));
+    f.shot("rates-miss");
+    f.tell(json!({"t": "rates", "state": "ok", "day": "25.12.2026", "list": {"USD": 80.4321, "EUR": 94.1}}));
+    f.shot("rates-ok");
+    find(&mut f, "rates-far", "1 250 000 рублей в евро");
     Some(f.cut)
 }
 

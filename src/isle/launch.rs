@@ -12,6 +12,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::*;
 
 mod count;
 mod english;
+mod money;
 mod pages;
 mod seek;
 mod towns;
@@ -333,6 +334,7 @@ impl Isle {
             // скопировали: пора назад, вставлять
             seek::DONE if self.launch.held => self.launch_close(false),
             seek::CLEAN if !self.launch.held => self.seek_clean(),
+            seek::LATE => self.rates_late(),
             // каретка мигает, файлов не дождались: нужен только кадр
             _ => {}
         }

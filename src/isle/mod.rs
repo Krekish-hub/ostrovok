@@ -1716,6 +1716,7 @@ impl Isle {
             }
             "style" => self.style_heard(v),
             "mixer" => self.mixer_heard(v),
+            "rates" => self.rates_heard(v),
             // «Буфер обмена» прислал ссылку целиком
             "code" => self.code_show(v["text"].as_str().unwrap_or("").into()),
             "drop" => {

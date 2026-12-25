@@ -35,6 +35,7 @@ mod pose;
 mod prefs;
 mod qr;
 mod quick;
+mod rates;
 mod sensors;
 mod shelf;
 mod shots;
@@ -512,6 +513,7 @@ fn main() {
                 "events" => events::asked(&v),
                 "sky" => sky::asked(&v),
                 "mixer" => mixer::asked(&v),
+                "rates" => rates::asked(),
                 "shelf" => match v["do"].as_str().unwrap_or("") {
                     // сетевая папка может отвечать минуту, островок её ждать не должен
                     "open" => {
