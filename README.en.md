@@ -10,7 +10,7 @@ Ostrovok (Russian “Островок”, “little island”) is a free, open s
 - A QR code for any link, to open it on your phone: paste the link into search or press the button next to it in clipboard history. The code is made on your computer, nothing goes online
 - Battery level of wireless mice, keyboards and headsets: Bluetooth ones, and many models with their own USB receiver (Logitech, Razer, SteelSeries, HyperX, AJAZZ and others). Ostrovok only asks known models for the battery level and link state and never changes device settings. Only an AJAZZ mouse has been tested on real hardware
 - Shelf: drop files on the capsule and drag them out later
-- Launcher: apps, open windows, files and Windows settings, a calculator, a unit converter (“10 km in miles”) and timers (“timer 5 min”)
+- Launcher: apps, open windows, files and Windows settings, a calculator, a unit converter (“10 km in miles”), timers (“timer 5 min”) and the time in another city (“time in Tokyo”), all offline
 - Optional dock instead of the taskbar, with window previews and a calendar that knows Russian public holidays
 - Optional file manager: tabs, search, thumbnails, quick look, archives
 - Optional task manager and live wallpapers

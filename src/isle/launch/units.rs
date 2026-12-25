@@ -112,7 +112,7 @@ pub struct Turned {
 }
 
 /// Имя подходит под образец: по словам, у слова со звёздочкой любое окончание.
-fn fits(name: &str, like: &str) -> bool {
+pub fn fits(name: &str, like: &str) -> bool {
     let (mut a, mut b) = (name.split(' '), like.split(' '));
     loop {
         match (a.next(), b.next()) {

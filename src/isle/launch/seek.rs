@@ -1,7 +1,7 @@
 //! Строка поиска умеет больше, чем искать программы: первой строкой ответ (счёт, единицы, таймер),
 //! под программами открытые окна, настройки и файлы. Рисуем и помним только здесь: запросы никуда не пишутся.
 use super::pages::{Go, PAGES};
-use super::{again, count, cut, pages, swap, units, wait, when, Slide, CELL, COLS, FAINT, PANEL, STEP, VIEW};
+use super::{again, count, cut, pages, swap, towns, units, wait, when, Slide, CELL, COLS, FAINT, PANEL, STEP, VIEW};
 use crate::isle::ui::{fade, Key, Kind, Part};
 use crate::isle::*;
 use crate::jot::Note;
@@ -188,6 +188,12 @@ pub fn answer(q: &str) -> Option<Answer> {
     })
 }
 
+/// «Время в Токио»: крупно который там час, рядом город и разница.
+fn town_answer(q: &str) -> Option<Answer> {
+    let c = twice(q, towns::read)?;
+    Some(Answer { act: Act::Copy(c.time.clone()), big: c.time, unit: String::new(), also: format!("{}, {}", c.town, c.gap), sure: c.sure })
+}
+
 /// «https://…» или «qr слова»: показать кодом, чтобы открыть телефоном.
 fn code_answer(q: &str) -> Option<Answer> {
     let text = code::asked(q)?;
@@ -236,7 +242,7 @@ impl Isle {
     pub(super) fn seek_sift(&mut self) {
         let q = self.launch.find.string();
         let low = q.trim().to_lowercase();
-        let new = self.focus_answer(q.trim()).or_else(|| self.jot_answer(q.trim())).or_else(|| code_answer(q.trim())).or_else(|| answer(q.trim()));
+        let new = self.focus_answer(q.trim()).or_else(|| self.jot_answer(q.trim())).or_else(|| code_answer(q.trim())).or_else(|| town_answer(q.trim())).or_else(|| answer(q.trim()));
         let (now, still) = (self.now, self.still);
         let s = &mut self.launch.seek;
         if let Some(a) = &new {

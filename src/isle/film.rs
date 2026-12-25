@@ -127,7 +127,7 @@ fn moods(name: &'static str) -> Option<Vec<String>> {
     f.shot("page-focus-on");
     f.i.show(Tab::Start);
     f.shot("find");
-    for (n, q) in ["10 км в мили", "10 km in miles", "timer 5 min", "таймер 5 мин", "note Milk tomorrow at 9", "запиши Milk завтра в 9", "display", "2+2*7", "zzzz", "sleep", "https://example.com/a?b=1"].into_iter().enumerate() {
+    for (n, q) in ["10 км в мили", "10 km in miles", "timer 5 min", "таймер 5 мин", "note Milk tomorrow at 9", "запиши Milk завтра в 9", "display", "2+2*7", "zzzz", "sleep", "https://example.com/a?b=1", "time in new york"].into_iter().enumerate() {
         f.i.launch_key(VK_A, true, false);
         q.encode_utf16().for_each(|c| f.i.launch_letter(c));
         f.shot(&format!("find-{n}"));
