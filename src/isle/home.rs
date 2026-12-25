@@ -1,4 +1,5 @@
 //! «Обзор» и таймер.
+use super::focus::Lap;
 use super::tune::line;
 use super::ui::{Key, Kind, Part, Skin, MAIN, PLAIN};
 use super::*;
@@ -125,6 +126,8 @@ impl Isle {
                 self.house.big.back = k.2 == 0;
                 self.house.big.set(self.now, &span(n as u64 * 60), !self.still);
             }
+            // идёт фокус: заменит его только второе нажатие
+            "start" | "ready" if !self.focus_sure(k) => {}
             "start" => self.start(self.mins() * 60, ""),
             "ready" => self.start(READY.get(k.2).map_or(5, |m| m.0) * 60, ""),
             "more" => self.start(60, &self.house.name.clone()),
@@ -134,14 +137,8 @@ impl Isle {
                 self.set_timer(None);
                 self.go();
             }
-            "pause" => {
-                let Some(mut t) = self.timer else { return };
-                (t.end, t.paused) = match t.paused {
-                    Some(left) => (unix() + left, None),
-                    None => (t.end, Some(t.end - unix())),
-                };
-                self.count_from(t);
-            }
+            "pause" => self.pause(),
+            "focus" => self.show(Tab::Focus),
             "sound" => self.store("sound", json!(!self.flag("sound", true))),
             _ => {}
         }
@@ -152,22 +149,36 @@ impl Isle {
         self.pref("mins").as_f64().map_or(5, |m| m.clamp(1.0, 600.0) as u32)
     }
 
+    /// Остановить отсчёт или пустить дальше.
+    pub(super) fn pause(&mut self) {
+        let Some(mut t) = self.timer else { return };
+        (t.end, t.paused) = match t.paused {
+            Some(left) => (unix() + left, None),
+            None => (t.end, Some(t.end - unix())),
+        };
+        self.count_from(t);
+        self.go();
+    }
+
     /// Поставить таймер на столько секунд; `name`: для чего.
     pub(super) fn start(&mut self, secs: u32, name: &str) {
         if self.pop == Some(Done) {
             self.unpop();
         }
+        self.focus_leave();
         self.house.name = name.into();
-        let total = secs as f64 * 1e3;
-        self.count_from(Timer { total, end: unix() + total, paused: None });
+        self.count_from(Timer::new(secs as f64 * 1e3, Lap::Plain));
         self.go();
     }
 
     /// Считать от `t` и запомнить: таймер переживёт перезапуск.
-    fn count_from(&mut self, t: Timer) {
+    pub(super) fn count_from(&mut self, t: Timer) {
         let mut v = json!({"total": t.total, "end": t.end});
         if let Some(left) = t.paused {
             v["paused"] = json!(left);
+        }
+        if let Some(lap) = t.lap.name() {
+            v["lap"] = json!(lap);
         }
         self.store("timer", v);
         self.set_timer(Some(t));
@@ -183,8 +194,14 @@ impl Isle {
     /// Таймер дошёл до конца.
     pub(super) fn rang(&mut self) {
         self.open = false;
+        self.focus_yields();
         self.hop(9.0, 1.2);
         self.popup(Done, 60.0);
+        self.ring_bells();
+    }
+
+    /// Плашка уже на экране: прозвенеть, если звук не выключен.
+    pub(super) fn ring_bells(&mut self) {
         self.house.bells = 4;
         self.home_due(0);
     }
@@ -250,7 +267,9 @@ impl Isle {
     /// Страница таймера: `a` шириной 368.
     pub(super) fn timer_page(&mut self, p: &mut Paint, a: R) {
         let key = |name, n| Key(Part::Home, name, n);
-        let text = if self.timer.is_some() { self.left.text.clone() } else { span(self.mins() as u64 * 60) };
+        // круг «Фокуса» живёт на своей странице, а здесь можно поставить таймер вместо него
+        let timer = self.timer.filter(|t| t.lap == Lap::Plain);
+        let text = if timer.is_some() { self.left.text.clone() } else { span(self.mins() as u64 * 60) };
         if self.house.big.text != text {
             // страницу только открыли: число сразу на месте
             let slow = !self.still && self.went(Tab::Timer) > 0.05;
@@ -261,14 +280,14 @@ impl Isle {
         self.live |= self.house.big.busy(self.now);
         // справа налево: главная кнопка, левее её остальные
         let (y, end) = (a.y + 8.0, a.right());
-        let (main, name) = match self.timer {
+        let (main, name) = match timer {
             None => ("start", "Старт"),
             Some(t) => ("pause", if t.paused.is_some() { "Дальше" } else { "Пауза" }),
         };
         let wide = p.exact(name, MAIN.s) + 30.0;
         self.pill(p, key(main, 0), r(end - wide, y, wide, 36.0), name, MAIN);
         let end = end - wide - 8.0;
-        if self.timer.is_some() {
+        if timer.is_some() {
             let wide = p.exact("Сброс", TEXT) + 30.0;
             self.pill(p, key("reset", 0), r(end - wide, y, wide, 36.0), "Сброс", PLAIN);
         } else {
@@ -280,14 +299,24 @@ impl Isle {
         for (n, (_, name)) in READY.into_iter().enumerate() {
             self.pill(p, key("ready", n), r(a.x + (wide + 8.0) * n as f32, a.y + 66.0, wide, 36.0), name, PLAIN);
         }
-        self.label(p, r(a.x, a.y + 111.0, 300.0, 26.0), "Звук, когда время выйдет");
+        let asks = self.ui.tw(key("start", 0), 3, self.focus_asks(Part::Home) as u8 as f32, 0.2, EASE);
+        for (text, c, seen) in [("Звук, когда время выйдет", INK, 1.0 - 2.0 * asks), ("Нажмите ещё раз: таймер заменит фокус", AMBER, 2.0 * asks - 1.0)] {
+            if seen > 0.0 {
+                ui::say(p, text, TEXT, r(a.x, a.y + 111.0, 300.0, 26.0), ui::fade(c, seen));
+            }
+        }
         self.switch(p, key("sound", 0), (a.right(), a.y + 124.0), self.flag("sound", true));
+        if self.focus_on() {
+            self.label(p, r(a.x, a.y + 148.0, 260.0, 26.0), "Круги работы и отдыха");
+            let wide = p.exact("Фокус", TEXT) + 26.0;
+            self.pill(p, key("focus", 0), r(a.right() - wide, a.y + 147.0, wide, 28.0), "Фокус", PLAIN);
+        }
     }
 
     #[cfg(debug_assertions)]
     pub(super) fn house_report(&self) -> Value {
         json!({"name": self.house.name, "mins": self.mins(), "big": self.house.big.text, "back": self.house.big.back, "rung": self.house.rung, "bells": self.house.bells,
-            "timer": self.timer.map(|t| json!({"total": t.total, "left": t.left(unix()), "paused": t.paused.is_some()})), "rings": self.house.rings.iter().map(|h| (h.id, h.v.x(self.now), h.v.b)).collect::<Vec<_>>()})
+            "timer": self.timer.filter(|t| t.lap == Lap::Plain).map(|t| json!({"total": t.total, "left": t.left(unix()), "paused": t.paused.is_some()})), "rings": self.house.rings.iter().map(|h| (h.id, h.v.x(self.now), h.v.b)).collect::<Vec<_>>()})
     }
 }
 
@@ -347,7 +376,7 @@ mod tests {
     fn bells() {
         let mut i = isle(json!({}));
         i.show(Tab::Timer);
-        i.set_timer(Some(Timer { total: 6e4, end: unix() - 1.0, paused: None }));
+        i.set_timer(Some(Timer { total: 6e4, end: unix() - 1.0, paused: None, lap: Lap::Plain }));
         assert!(i.timer.is_none() && !i.open && i.pop == Some(Done) && i.house.rung == 1);
         for _ in 0..9 {
             i.home_due(0);

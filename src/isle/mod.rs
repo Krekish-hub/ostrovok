@@ -19,6 +19,7 @@ mod chart;
 mod cover;
 mod draw;
 mod events;
+mod focus;
 mod frost;
 mod games;
 mod hours;
@@ -155,8 +156,9 @@ enum Tab {
     Games,
     Mods,
     Hours,
+    Focus,
 }
-const TABS: [Tab; 17] = [Tab::Start, Tab::Home, Tab::Music, Tab::Timer, Tab::Shelf, Tab::Notes, Tab::Settings, Tab::Look, Tab::Pet, Tab::Wall, Tab::Dock, Tab::Rings, Tab::Report, Tab::Sky, Tab::Games, Tab::Mods, Tab::Hours];
+const TABS: [Tab; 18] = [Tab::Start, Tab::Home, Tab::Music, Tab::Timer, Tab::Shelf, Tab::Notes, Tab::Settings, Tab::Look, Tab::Pet, Tab::Wall, Tab::Dock, Tab::Rings, Tab::Report, Tab::Sky, Tab::Games, Tab::Mods, Tab::Hours, Tab::Focus];
 
 impl Tab {
     /// Открывается из настроек: в шапке горят они.
@@ -183,6 +185,7 @@ impl Tab {
             Tab::Games => "История игр",
             Tab::Mods => "Модули",
             Tab::Hours => "Экранное время",
+            Tab::Focus => "Фокус",
         }
     }
 }
@@ -340,11 +343,17 @@ struct Timer {
     total: f64,
     end: f64,
     paused: Option<f64>,
+    /// Обычный он или это круг «Фокуса». Место на островке одно, поэтому и таймер один.
+    lap: focus::Lap,
 }
 
 impl Timer {
+    /// На `total` миллисекунд с этой минуты.
+    fn new(total: f64, lap: focus::Lap) -> Timer {
+        Timer { total, end: unix() + total, paused: None, lap }
+    }
     fn read(v: &Value) -> Option<Timer> {
-        Some(Timer { total: v["total"].as_f64().filter(|t| *t > 0.0)?, end: v["end"].as_f64()?, paused: v["paused"].as_f64() })
+        Some(Timer { total: v["total"].as_f64().filter(|t| *t > 0.0)?, end: v["end"].as_f64()?, paused: v["paused"].as_f64(), lap: focus::Lap::read(&v["lap"]) })
     }
     /// Сколько миллисекунд осталось.
     fn left(&self, unix: f64) -> f64 {
@@ -511,6 +520,7 @@ pub struct Isle {
     hours: hours::Hours,
     mods: mods::Mods,
     events: events::Events,
+    focus: focus::Focus,
 
     pet: Pet,
     pet_on: bool,
@@ -538,7 +548,7 @@ impl Isle {
             ui: Ui::default(), pics: Default::default(), grab: None, glow: (0, Tw::at(0.0)), sensing: false, keep: keep.clone(), lite: false, strain: Default::default(), hover: false, press: Tw::at(1.0), down: None, lit: Tw::at(0.0), veil: Tw::at(1.0), mouse: (0.0, 0.0),
             clock: Roll::default(), left: Roll::default(), date: String::new(), vals: Vec::new(), charging: Vec::new(), names: HashMap::new(), rings: None, sys: Value::Null, ring: (Tw::at(0.0), GOOD), timer: None, hand: Tw::at(100.0),
             media: false, playing: false, alive: false, cover: None, bars: [0.2; 4], peak: 1.0, hearing: false,
-            pops: Default::default(), tune: Default::default(), house: Default::default(), loud: Default::default(), launch: Default::default(), shelf: Default::default(), opts: Default::default(), yard: Default::default(), events: Default::default(), sky: Default::default(), games: Default::default(), hours: Default::default(), mods: Default::default(),
+            pops: Default::default(), tune: Default::default(), house: Default::default(), loud: Default::default(), launch: Default::default(), shelf: Default::default(), opts: Default::default(), yard: Default::default(), events: Default::default(), sky: Default::default(), games: Default::default(), hours: Default::default(), mods: Default::default(), focus: Default::default(),
             pet: Pet::new("cloud", "none"), pet_on: true, out: false, love: Map::new(), stroked: (0.0, 0.0), played: -9.0, tapped: -9.0, luck: 0x9e3779b9 ^ std::process::id(),
             #[cfg(debug_assertions)]
             fixed: None,
@@ -590,7 +600,14 @@ impl Isle {
                 Due::Blink => self.blink(),
                 Due::Pop if self.hover && matches!(self.pop, Some(Note | Game)) => self.popup(self.pop.unwrap_or(Note), 1.2),
                 Due::Pop if self.hover && self.pop == Some(Live) => self.popup(Live, 0.6),
-                Due::Pop => self.unpop(),
+                // карточка ждёт человека неподвижно, кадр ради проверки не нужен
+                Due::Pop => match self.focus_waits() {
+                    Some(n) => {
+                        self.later(Due::Pop, n);
+                        continue;
+                    }
+                    None => self.unpop(),
+                },
                 Due::Leave | Due::Forget if self.hover => {}
                 Due::Leave if self.launch_stays() || self.sky_stays() => {}
                 Due::Leave | Due::Forget => self.shut(),
@@ -611,9 +628,10 @@ impl Isle {
                     Part::Games => self.games_due(n),
                     Part::Hours => self.hours_due(n),
                     Part::Events => self.events_due(n),
+                    Part::Focus => self.focus_due(n),
                     Part::Home | Part::Nav | Part::Loud | Part::Mods => {}
                 },
-                Due::Nap if self.hover || self.hearing => self.wake(),
+                Due::Nap if self.hover || self.hearing || self.hushed() => self.wake(),
                 Due::Nap => {
                     self.pet.sleep(self.now, true);
                     self.pet.look(self.now, 0.0, 0.0);
@@ -641,7 +659,7 @@ impl Isle {
     fn go(&mut self) {
         let (now, still) = (self.now, self.still);
         let (timing, music) = (self.timer.is_some(), self.music_on());
-        if self.tab == Tab::Music && !self.media {
+        if self.tab == Tab::Music && !self.media || self.tab == Tab::Focus && !self.focus_on() {
             self.tab = Tab::Home;
         }
         let was = self.scene;
@@ -670,7 +688,7 @@ impl Isle {
             Power => (270.0, 40.0, 20.0),
             Device => (320.0, 64.0, 30.0),
             Update => (392.0, 72.0, 30.0),
-            Done => (350.0, 72.0, 30.0),
+            Done => self.focus_size().unwrap_or((350.0, 72.0, 30.0)),
             Live => self.events_size(),
             Game => (self.after_wide(), 82.0, 32.0),
         };
@@ -700,7 +718,7 @@ impl Isle {
             Device => Some(self.device_glow()),
             Drop => Some(if self.over { 0x6ea8ff40 } else { 0x6ea8ff1c }),
             Power => Some(if self.sys["ac"] == true { 0x3ddc7530 } else { 0xff5d5530 }),
-            Done => Some(0xffa63038),
+            Done => Some(self.focus_glow().unwrap_or(0xffa63038)),
             Live => Some(self.events_glow()),
             Game => Some(0xa98bff34),
             Track => self.tune_glow(),
@@ -730,6 +748,8 @@ impl Isle {
         self.sky_scene();
         self.games_scene();
         self.hours_scene();
+        self.notes_scene();
+        self.focus_scene();
         self.live = true;
         self.events_scene();
     }
@@ -752,13 +772,11 @@ impl Isle {
             Tab::Games => self.games_tall(),
             Tab::Hours => self.hours_tall(),
             Tab::Mods => self.mods_tall(),
+            Tab::Focus => self.focus_tall(),
             Tab::Music => 190.0,
             // на странице было 120: строка со звуком внизу не помещалась
-            Tab::Timer => 146.0,
-            Tab::Notes => match self.notes_count().min(3) {
-                0 => 104.0,
-                n => n as f32 * 46.0 + 6.0,
-            },
+            Tab::Timer => if self.focus_on() { 184.0 } else { 146.0 },
+            Tab::Notes => self.notes_tall(),
             Tab::Settings => 215.0,
             Tab::Look => 238.0,
             Tab::Pet => 226.0,
@@ -925,6 +943,8 @@ impl Isle {
             self.from = Tab::Settings;
         } else if tab.inner() && self.open && self.tab == Tab::Mods {
             self.from = Tab::Mods;
+        } else if tab == Tab::Focus && !(self.open && self.tab == tab) {
+            self.from = Tab::Timer;
         } else if tab.inner() && !self.tab.inner() {
             self.from = if self.open && self.tab == Tab::Home { Tab::Home } else { Tab::Settings };
         }
@@ -1007,8 +1027,10 @@ impl Isle {
             Open => match self.tab {
                 Tab::Pet => Some(self.yard_nest()),
                 Tab::Home if self.shown_rings().len() < 4 => self.home_nest(),
+                Tab::Focus => Some(self.focus_nest()),
                 _ => self.nav_nest(),
             },
+            Done => self.focus_seat(),
             _ => None,
         };
         if self.yard_holds() {
@@ -1096,8 +1118,16 @@ impl Isle {
     }
 
     fn count(&mut self) {
+        self.count_in(TURN as f32);
+    }
+
+    /// `long`: сколько секунд кольцо идёт к новому месту.
+    fn count_in(&mut self, long: f32) {
         let Some(t) = self.timer else { return };
         let left = t.left(unix());
+        if left <= 0.0 && t.lap != focus::Lap::Plain {
+            return self.focus_over(t);
+        }
         if left <= 0.0 {
             self.timer = None;
             self.store("timer", Value::Null);
@@ -1106,22 +1136,31 @@ impl Isle {
             return self.rang();
         }
         let slow = !self.still;
-        self.left.set(self.now, &span((left / 1000.0).ceil() as u64), slow);
-        self.hand.go(self.now, (left / t.total * 100.0) as f32, if slow { TURN as f32 } else { 0.0 }, 0.0, OUT);
+        let (text, next) = focus::shown(t.lap, left, self.focus_fine());
+        self.left.set(self.now, &text, slow);
+        self.hand.go(self.now, (left / t.total * 100.0) as f32, if slow { long } else { 0.0 }, 0.0, OUT);
         if t.paused.is_none() {
-            self.later(Due::Timer, (left % 1000.0 + 8.0) / 1000.0);
+            self.later(Due::Timer, (next + 8.0) / 1000.0);
         }
         self.live = true;
     }
 
     fn set_timer(&mut self, t: Option<Timer>) {
+        let new = t.map(|t| t.lap) != self.timer.map(|t| t.lap);
         if self.timer.is_none() || t.is_none() {
             self.left = Roll::default();
             self.hand = Tw::at(100.0);
         }
         self.timer = t;
         self.never(Due::Timer);
-        self.count();
+        match t {
+            // новый круг: кольцо наполняется с пустого
+            Some(t) if new && t.lap != focus::Lap::Plain => {
+                self.hand = Tw::at(0.0);
+                self.count_in(focus::POUR);
+            }
+            _ => self.count(),
+        }
     }
 
     // ---------- питомец ----------
@@ -1138,6 +1177,9 @@ impl Isle {
     }
 
     fn blink(&mut self) {
+        if self.focus_typed() {
+            return;
+        }
         if self.pet_on && !self.still {
             let (times, more) = (if self.luck() < 0.25 { 2 } else { 1 }, self.luck());
             self.pet.blink(self.now, times);
@@ -1390,12 +1432,12 @@ impl Isle {
         match self.pop {
             Some(Note) => self.show(Tab::Notes),
             Some(Power) => self.show(Tab::Home),
-            Some(Done) => {}
+            Some(Done) => self.focus_body(),
             Some(Live) => self.events_open(),
             Some(Game) => self.unpop(),
             _ if self.open => {}
             Some(Track) => self.show(Tab::Music),
-            _ => self.show(if self.timer.is_some() { Tab::Timer } else if self.alive { Tab::Music } else { Tab::Home }),
+            _ => self.show(if self.focusing().is_some() { Tab::Focus } else if self.timer.is_some() { Tab::Timer } else if self.alive { Tab::Music } else { Tab::Home }),
         }
     }
 
@@ -1467,6 +1509,7 @@ impl Isle {
             Part::Hours => self.hours_click(k),
             Part::Mods => self.mods_click(k),
             Part::Events => self.events_click(k),
+            Part::Focus => self.focus_click(k),
         }
         self.live = true;
     }
@@ -1502,6 +1545,7 @@ impl Isle {
             Part::Games => self.games_scroll(d),
             Part::Hours => self.hours_scroll(d),
             Part::Mods => self.mods_scroll(d),
+            Part::Pops => self.notes_scroll(d),
             _ => {}
         }
         self.live = true;
@@ -1524,7 +1568,8 @@ impl Isle {
                 self.rings = v.as_array().map(|l| l.iter().filter_map(|i| i.as_str().map(String::from)).collect());
                 self.main_ring();
             }
-            "timer" => self.set_timer(Timer::read(v)),
+            "timer" => self.set_timer(Timer::read(v).filter(|t| t.lap == focus::Lap::Plain || self.focus_on())),
+            "focus" if v != true => self.focus_drop(),
             "games" => crate::played::turn(v == true),
             "files" => self.shelf_kept(v),
             _ => return,
@@ -1699,7 +1744,7 @@ impl Isle {
         if self.scene == Open || self.views[Open as usize].busy(now) {
             busy |= self.pages.iter().any(|v| v.busy(now));
         }
-        busy |= self.pops_step(dt) | self.tune_step(dt) | self.home_step(dt) | self.launch_step(dt) | self.shelf_step(dt) | self.options_step(dt) | self.yard_step(dt) | self.events_step(dt) | self.games_step(dt) | self.hours_step(dt) | self.mods_step(dt);
+        busy |= self.pops_step(dt) | self.tune_step(dt) | self.home_step(dt) | self.launch_step(dt) | self.shelf_step(dt) | self.options_step(dt) | self.yard_step(dt) | self.events_step(dt) | self.games_step(dt) | self.hours_step(dt) | self.mods_step(dt) | self.focus_step(dt);
         let (a, b) = (self.dye.0, self.dye.1);
         if (self.look.bg, self.look.main, self.look.shelf) != (b.bg, b.main, b.shelf) {
             let k = self.dye.2.x(now);

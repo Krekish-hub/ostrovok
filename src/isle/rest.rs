@@ -72,7 +72,7 @@ impl Isle {
     /// Капелька: тонкая полоска вместо кольца, а с музыкой или таймером она про них.
     pub(super) fn rest_drop(&mut self, p: &mut Paint, a: R) {
         let (part, c) = if self.timer.is_some() {
-            (self.hand.x(self.now) / 100.0, AMBER)
+            (self.hand.x(self.now) / 100.0, self.timer_tone())
         } else if self.music_on() {
             (1.0, self.cover.as_ref().map_or(INK, |c| c.tone))
         } else {

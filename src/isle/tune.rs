@@ -220,7 +220,7 @@ impl Isle {
         if was && !same && !self.still && self.tune_shown() {
             self.tune.names = (now, self.tune.dir);
         }
-        if !same && !first && self.playing && self.flag("track", true) && !self.open && !self.hover && !matches!(self.pop, Some(Note | Done | Device | Live)) {
+        if !same && !first && self.playing && !self.hushed() && self.flag("track", true) && !self.open && !self.hover && !matches!(self.pop, Some(Note | Done | Device | Live)) {
             self.popup(Track, 3.0);
         }
     }

@@ -12,7 +12,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::*;
 mod count;
 mod pages;
 mod seek;
-mod units;
+pub(super) mod units;
 mod wait;
 
 const FIND: S = TEXT.size(140);

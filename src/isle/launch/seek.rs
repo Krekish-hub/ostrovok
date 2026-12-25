@@ -32,6 +32,8 @@ pub enum Act {
     Copy(String),
     /// Поставить таймер: секунды и для чего.
     Wait(u32, String),
+    /// Начать круг «Фокуса»: сколько минут работать и сколько отдыхать.
+    Focus(u32, u32),
 }
 
 /// Первая строка: ответ на пример, перевод единиц или таймер.
@@ -156,7 +158,7 @@ pub fn answer(q: &str) -> Option<Answer> {
     if !q.chars().any(char::is_alphanumeric) || q.chars().count() > 80 {
         return None;
     }
-    [q.to_string(), turned(q)].iter().find_map(|q| {
+    twice(q, |q| {
         if let Some(w) = wait::read(q) {
             // «час» может быть и началом «часов»
             let sure = q.trim().contains([' ', '1', '2', '3', '4', '5', '6', '7', '8', '9']);
@@ -169,6 +171,11 @@ pub fn answer(q: &str) -> Option<Answer> {
         let big = count::show(count::count(&low)?);
         Some(Answer { act: Act::Copy(count::plain(&big)), big, unit: String::new(), also: String::new(), sure: true })
     })
+}
+
+/// Как набрано и в другой раскладке: что раньше подошло.
+fn twice<T>(q: &str, f: impl Fn(&str) -> Option<T>) -> Option<T> {
+    f(q).or_else(|| f(&turned(q)))
 }
 
 /// Слова для поиска файлов. Меньше трёх букв: не ищем.
@@ -207,7 +214,7 @@ impl Isle {
     pub(super) fn seek_sift(&mut self) {
         let q = self.launch.find.string();
         let low = q.trim().to_lowercase();
-        let new = answer(q.trim());
+        let new = self.focus_answer(q.trim()).or_else(|| answer(q.trim()));
         let (now, still) = (self.now, self.still);
         let s = &mut self.launch.seek;
         if let Some(a) = &new {
@@ -233,6 +240,14 @@ impl Isle {
         }
         self.never(Due::Own(Part::Launch, DONE));
         self.seek_rows();
+    }
+
+    /// «Фокус 50 10». Модуль убран: такого ответа нет.
+    fn focus_answer(&self, q: &str) -> Option<Answer> {
+        let (a, sure) = twice(q, focus::read).filter(|_| self.focus_on())?;
+        let usual = self.focus_long();
+        let (work, rest) = (a.0.unwrap_or(usual.0), a.1.unwrap_or(usual.1));
+        Some(Answer { big: format!("{work} мин"), unit: String::new(), also: format!("Фокус, отдых {rest} мин"), act: Act::Focus(work, rest), sure })
     }
 
     /// Строки под программами: окна, настройки, файлы. Файлы последние: они приходят позже, и под курсором ничего не прыгает.
@@ -386,6 +401,11 @@ impl Isle {
                 self.launch_close(false);
                 self.start(secs, &name);
             }
+            Act::Focus(work, rest) => {
+                self.launch_close(false);
+                self.focus_keep(work, rest);
+                self.focus_go();
+            }
         }
     }
 
@@ -431,13 +451,19 @@ impl Isle {
         p.push(a.mid(), (k, k), (0.0, 0.0));
         p.fill(r(a.x, a.y + up, a.w, a.h), 16.0, mix(mix(FAINT, 0xffffff24, hot), FILL, lit));
         // справа две строки: второе значение и что сделает Enter
-        let wait = matches!(s.act, Act::Wait(..));
+        let wait = !matches!(s.act, Act::Copy(_));
+        let lap = matches!(s.act, Act::Focus(..));
         let name = if let Act::Wait(_, name) = &s.act { name.as_str() } else { "" };
         let hint = match () {
             _ if copied => "Скопировано",
             _ if !wait => "Enter скопирует",
-            _ if self.timer.is_some() => "Enter заменит идущий",
-            _ => "Enter запустит",
+            _ => match (lap, self.timer.is_some(), self.focusing().is_some()) {
+                (false, true, false) => "Enter заменит идущий",
+                (false, _, true) => "Enter заменит фокус",
+                (true, true, false) => "Enter заменит таймер",
+                (true, _, true) => "Enter начнёт заново",
+                _ => "Enter запустит",
+            },
         };
         let hint = if name.is_empty() { hint.to_string() } else { format!("{name} · {hint}") };
         let side = if s.also.is_empty() { 0.0 } else { p.exact(&s.also, TEXT) }.max(p.exact(&hint, HINT)).min(210.0) + 2.0;
@@ -455,7 +481,7 @@ impl Isle {
         let tail = if s.unit.is_empty() { 0.0 } else { p.exact(&s.unit, unit) + 7.0 };
         let free = a.w - 28.0 - side - 12.0 - tail;
         let big = [300, 250, 210, 170, 140].into_iter().map(|n| TEXT.size(n).bold().num().show()).find(|s2| draw::wide(p, &s.big, *s2) <= free).unwrap_or(TEXT.size(120).bold().num().show());
-        let w = draw::roll(p, &self.launch.seek.digits, big, now, (a.x + 14.0, y), up, if wait { AMBER } else { INK });
+        let w = draw::roll(p, &self.launch.seek.digits, big, now, (a.x + 14.0, y), up, if lap { self.look.main } else if wait { AMBER } else { INK });
         self.live |= self.launch.seek.digits.busy(now);
         if tail > 0.0 {
             // подпись единицы стоит на той же линии, что и число
@@ -539,6 +565,7 @@ impl Isle {
                 "big": a.big, "unit": a.unit, "also": a.also, "sure": a.sure,
                 "copy": if let Act::Copy(t) = &a.act { t.as_str() } else { "" },
                 "secs": if let Act::Wait(n, _) = a.act { n } else { 0 },
+                "focus": if let Act::Focus(w, r) = a.act { json!([w, r]) } else { Value::Null },
                 "name": if let Act::Wait(_, t) = &a.act { t.as_str() } else { "" },
             })),
             "rows": s.rows.iter().map(|r| json!({"kind": match r.what { What::Win(_) => "win", What::Page(_) => "page", What::File(_) => "file" }, "name": r.name, "sub": r.sub, "head": r.head, "y": r.y})).collect::<Vec<_>>(),
@@ -594,6 +621,7 @@ mod tests {
         let copy = |q: &str| match answer(q).unwrap().act {
             Act::Copy(t) => t,
             Act::Wait(n, name) => format!("{n} {name}"),
+            Act::Focus(..) => String::new(),
         };
         // без пробелов между тысячами: чтобы вставлялось и в таблицу, и в калькулятор
         assert_eq!([copy("1290*1000"), copy("10/4"), copy("5-10"), copy("таймер 90 сек Пицца")], ["1290000", "2,5", "-5", "90 Пицца"]);

@@ -649,6 +649,7 @@ impl Isle {
         all["sky"] = self.sky_report();
         all["games"] = self.games_report();
         all["hours"] = self.hours_report();
+        all["focus"] = self.focus_report();
         all["mods"] = self.mods_report();
         all["edge"] = json!([self.edge.x(now), self.edge.b, self.lift()]);
         all["skin"] = json!(self.skin());

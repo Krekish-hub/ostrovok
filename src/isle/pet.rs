@@ -4,6 +4,8 @@ use crate::paint::{Ink, Paint, Stamp, C};
 use serde_json::Value;
 use std::sync::OnceLock;
 
+mod study;
+pub use study::TYPING;
 
 /// Что с этой частью бывает.
 #[derive(Clone, Copy, PartialEq)]
@@ -65,6 +67,8 @@ pub struct Pet {
     bite: f64,
     /// Когда надели наряд: он падает сверху.
     worn: f64,
+    /// Очки и ноутбук: идёт «Фокус».
+    study: study::Study,
 }
 
 /// Сердечко, капля или искра: вылетает и гаснет.
@@ -200,7 +204,7 @@ impl Pet {
         let still = Tw::at(0.0);
         let mut p = Pet {
             id: String::new(), wear: String::new(), parts: Vec::new(), tint: (0, 0), x: still, y: Tw::at(20.0), s: Tw::at(0.375), seen: still, on: false,
-            jump: None, blink: None, fidget: None, look: (still, still), joy: 0.0, nap: false, flat: (Tw::at(1.0), Tw::at(1.0)), sway: (0.0, 0.0), puffs: Vec::new(), trick: "", held: false, tilt: still, bite: -9.0, worn: -9.0,
+            jump: None, blink: None, fidget: None, look: (still, still), joy: 0.0, nap: false, flat: (Tw::at(1.0), Tw::at(1.0)), sway: (0.0, 0.0), puffs: Vec::new(), trick: "", held: false, tilt: still, bite: -9.0, worn: -9.0, study: Default::default(),
         };
         p.dress(id, wear);
         p
@@ -432,13 +436,13 @@ impl Pet {
         self.puffs.retain(|p| now < p.at + p.long as f64);
         let moves = [&self.x, &self.y, &self.s, &self.seen, &self.look.0, &self.look.1, &self.flat.0, &self.flat.1, &self.tilt].iter().any(|t| t.busy(now));
         let eats = now > self.bite - 0.4 && now < self.bite + CHEW as f64 + 0.05;
-        moves || eats || now < self.worn + 0.42 || self.jump.is_some() || self.blink.is_some() || self.fidget.is_some() || !self.puffs.is_empty()
+        moves || eats || self.study.busy(now) || now < self.worn + 0.42 || self.jump.is_some() || self.blink.is_some() || self.fidget.is_some() || !self.puffs.is_empty()
     }
 
     /// Движется только взгляд и веки: на быстром экране им хватает половины кадров.
     pub fn slight(&self, now: f64) -> bool {
         let moves = [&self.x, &self.y, &self.s, &self.seen, &self.flat.0, &self.flat.1, &self.tilt].iter().any(|t| t.busy(now));
-        !moves && now > self.bite + CHEW as f64 && now > self.worn + 0.42 && self.jump.is_none() && self.fidget.is_none() && self.puffs.is_empty()
+        !moves && !self.study.busy(now) && now > self.bite + CHEW as f64 && now > self.worn + 0.42 && self.jump.is_none() && self.fidget.is_none() && self.puffs.is_empty()
     }
 
     /// `mid`: середина островка, `top`: его верх.
@@ -470,7 +474,10 @@ impl Pet {
         });
         // взмахи: сколько прошло от начала в своих периодах
         let wave = |long: f64, extra: u8| self.fidget.and_then(|(at, n)| Some((now - at) / long).filter(|t| *t < (n + extra) as f64)).map(|t| t.fract() as f32);
-        let look = (self.look.0.x(now), self.look.1.x(now));
+        let deep = self.study.deep(now);
+        // за работой смотрит в экран, а тёмные очки снимает: поверх них обычных не надеть
+        let look = (self.look.0.x(now), self.look.1.x(now) + 0.9 * deep);
+        let dark = if self.wear == "glasses" { 1.0 - deep } else { 1.0 };
         let mouth = gape(now - self.bite);
         let wide = if self.held { 1.18 } else { 1.0 };
         // наряд падает на место сверху
@@ -513,7 +520,7 @@ impl Pet {
                 p.push((0.0, 0.0), (1.0, 1.0), (0.0, -16.0 * (1.0 - worn)));
                 p.bend(m);
             }
-            p.alpha = if part.m.is_some() { all * worn.min(1.0) } else { all };
+            p.alpha = if part.m.is_some() { all * worn.min(1.0) * dark } else { all };
             if part.ready.is_none() {
                 part.ready = part.ink(p, self.tint);
             }
@@ -526,9 +533,10 @@ impl Pet {
                 p.pop();
             }
         }
+        p.alpha = all;
+        self.draw_study(p, now, look);
         (0..8).for_each(|_| p.pop());
         p.alpha = was;
-        let was = p.alpha;
         for f in self.puffs.iter().filter(|f| now >= f.at) {
             let t = bend([0.2, 0.7, 0.4, 1.0], ((now - f.at) / f.long as f64) as f32);
             // сначала вырастает, потом тает
@@ -549,7 +557,7 @@ impl Pet {
 
     #[cfg(debug_assertions)]
     pub fn report(&self, now: f64) -> Value {
-        serde_json::json!({"id": self.id, "wear": self.wear, "on": self.on, "x": self.x.x(now), "y": self.y.x(now), "s": self.s.x(now), "seen": self.seen.x(now), "to": self.place(), "nap": self.nap, "joy": now < self.joy, "act": self.jump.is_some(), "tilt": self.tilt.x(now), "held": self.held, "mouth": gape(now - self.bite).map(|k| k.1), "worn": now < self.worn + 0.42, "blink": self.blink.is_some(), "puffs": self.puffs.len(), "look": [self.look.0.b, self.look.1.b]})
+        serde_json::json!({"id": self.id, "wear": self.wear, "on": self.on, "x": self.x.x(now), "y": self.y.x(now), "s": self.s.x(now), "seen": self.seen.x(now), "to": self.place(), "nap": self.nap, "study": self.study.deep(now), "joy": now < self.joy, "act": self.jump.is_some(), "tilt": self.tilt.x(now), "held": self.held, "mouth": gape(now - self.bite).map(|k| k.1), "worn": now < self.worn + 0.42, "blink": self.blink.is_some(), "puffs": self.puffs.len(), "look": [self.look.0.b, self.look.1.b]})
     }
 }
 

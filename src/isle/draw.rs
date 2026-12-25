@@ -368,6 +368,7 @@ impl Isle {
                 Tab::Games => self.games_page(p, a),
                 Tab::Mods => self.mods_page(p, a),
                 Tab::Hours => self.hours_page(p, a),
+                Tab::Focus => self.focus_page(p, a),
             });
             p.pop();
         }
@@ -433,9 +434,9 @@ impl Isle {
 
     /// Сколько осталось и кольцо, прижатые вправо. `part`: насколько кольцо уже нарисовалось. Возвращает ширину.
     fn timing(&mut self, p: &mut Paint, s: S, (right, y): (f32, f32), rise: f32, part: f32) -> f32 {
-        let w = wide(p, &self.left.text, s);
-        roll(p, &self.left, s, self.now, (right - 23.0 - w, y), rise, AMBER);
-        ring(p, (right - 8.0, y + rise), self.hand.x(self.now) / 100.0 * part, AMBER);
+        let (w, c) = (wide(p, &self.left.text, s), self.timer_tone());
+        roll(p, &self.left, s, self.now, (right - 23.0 - w, y), rise, c);
+        ring(p, (right - 8.0, y + rise), self.hand.x(self.now) / 100.0 * part, c);
         w + 23.0
     }
 

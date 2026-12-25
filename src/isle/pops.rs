@@ -1,6 +1,6 @@
 //! Плашки: уведомление, питание, обновление, конец таймера. Здесь же страница уведомлений и вид «Положить на полку».
 //! Плашка устройства в `gear.rs`.
-use super::ui::{Skin, MAIN, NEW, PLAIN};
+use super::ui::{Kind, Roller, Skin, MAIN, NEW, PLAIN};
 use super::*;
 use crate::paint::{r, R, S, TEXT};
 
@@ -21,6 +21,14 @@ const OFFER: u8 = 0;
 const LABEL: u8 = 1;
 const FRESH: u8 = 2;
 const RING: u8 = 3;
+/// Прочитанные уведомления, накопленные за «Фокус», отпустить.
+const SPARE: u8 = 4;
+
+/// Сколько уведомлений помним обычно и пока идёт «Фокус».
+const FEW: usize = 3;
+const LOT: usize = 20;
+/// Строка списка; больше трёх: видно четыре с половиной, и понятно, что ниже есть ещё.
+const NOTE: f32 = 46.0;
 
 /// Уведомление Windows.
 #[derive(Clone, Default)]
@@ -63,8 +71,12 @@ pub(super) enum Mode {
 
 #[derive(Default)]
 pub struct Pops {
-    /// Последние три, новые впереди.
+    /// Последние, новые впереди: `FEW`, а накопленных за «Фокус» до `LOT`.
     list: Vec<News>,
+    lot: bool,
+    /// Список на виду и как он прокручен.
+    seen: bool,
+    roll: Roller,
     /// Сколько из них ещё не видели.
     new: usize,
     /// Windows не даёт читать уведомления.
@@ -168,6 +180,7 @@ impl Isle {
             "mouse" | "keys" | "phones" => self.drained(v),
             "update" => self.updating(v),
             // не под руку: программа спросит ещё раз
+            "share" if self.hushed() => {}
             "share" if !self.hover && self.pop.is_none() && !self.engaged() => {
                 self.store("share-asked", json!(unix().round()));
                 // кто согласился на прежний, короткий отчёт, про подробный отвечает отдельно
@@ -204,6 +217,12 @@ impl Isle {
             OFFER => self.offer(),
             LABEL => self.pops.said = None,
             after::AFTER => self.after_show(),
+            // список смотрят или снова копим: отпустим потом
+            SPARE if !self.pops.seen && !self.hushed() => {
+                self.pops.lot = false;
+                self.notes_trim();
+                self.go();
+            }
             FRESH if self.pop != Some(Done) => {
                 let now = format!("Теперь версия {}", self.pref("version").as_str().unwrap_or(""));
                 self.updated("Островок обновлён", &now, Mode::Fresh, 4.5);
@@ -217,7 +236,7 @@ impl Isle {
         if self.still { 99.0 } else { (self.now - self.views[s as usize].since) as f32 }
     }
 
-    pub(super) fn pops_step(&mut self, _dt: f32) -> bool {
+    pub(super) fn pops_step(&mut self, dt: f32) -> bool {
         let t = self.been(self.scene);
         if self.scene != Done {
             self.never(Due::Own(Part::Pops, RING));
@@ -233,6 +252,8 @@ impl Isle {
             },
             Device => self.gear_moves(),
             Game => t < 1.7,
+            Done if self.focus_size().is_some() => t < 1.2,
+            Open => self.tab == Tab::Notes && self.pops.roll.step(if self.still { 1.0 } else { dt }),
             Done => {
                 // пока колокольчик ждёт следующего круга, кадры не нужны
                 let wait = 1.1 - t % 1.1;
@@ -271,7 +292,47 @@ impl Isle {
     pub(super) fn notes_drop(&mut self) {
         let gone: Vec<String> = std::mem::take(&mut self.pops.list).into_iter().filter_map(|n| n.icon).collect();
         self.pics.keep(|id| !gone.iter().any(|g| g == id));
-        self.pops.new = 0;
+        (self.pops.new, self.pops.lot, self.focus.missed) = (0, false, 0);
+    }
+
+    /// Лишние уходят из списка вместе с картинками.
+    fn notes_trim(&mut self) {
+        let most = if self.pops.lot { LOT } else { FEW };
+        if self.pops.list.len() > most {
+            // убираем картинку только у ушедшего: у следующего уведомления она могла прийти раньше его слов
+            let old = self.pops.list.split_off(most);
+            let used = |id: &str| self.pops.list.iter().chain([&self.pops.note]).any(|n| n.icon.as_deref() == Some(id));
+            let gone: Vec<String> = old.into_iter().filter_map(|n| n.icon).filter(|id| !used(id)).collect();
+            self.pics.keep(|id| !gone.iter().any(|g| g == id));
+        }
+        self.pops.roll.fit(self.pops.list.len() as f32 * NOTE - self.notes_tall());
+    }
+
+    /// Накопленное за «Фокус» отпустить через `secs` секунд.
+    pub(super) fn notes_spare(&mut self, secs: f64) {
+        if self.pops.lot {
+            self.later(Due::Own(Part::Pops, SPARE), secs);
+        }
+    }
+
+    /// Зовётся из `go`: со страницы ушли, прочитанное больше не нужно.
+    pub(super) fn notes_scene(&mut self) {
+        let on = self.scene == Open && self.tab == Tab::Notes;
+        if self.pops.seen && !on {
+            self.notes_spare(1.0);
+        }
+        self.pops.seen = on;
+    }
+
+    pub(super) fn notes_tall(&self) -> f32 {
+        match self.pops.list.len() {
+            0 => 104.0,
+            n => (n as f32).min(4.5) * NOTE + if n > FEW { 0.0 } else { 6.0 },
+        }
+    }
+
+    pub(super) fn notes_scroll(&mut self, d: f32) {
+        self.pops.roll.turn(-d * NOTE / 120.0 * 1.5);
     }
 
     fn noted(&mut self, v: &Value) {
@@ -282,19 +343,19 @@ impl Isle {
         let s = |k: &str| v[k].as_str().unwrap_or("").to_string();
         let n = News { app: s("app"), title: s("title"), text: s("text"), at: self.time().clock(), icon: v["icon"].as_str().map(String::from) };
         self.pops.list.insert(0, n.clone());
-        self.pops.new += !(self.open && self.tab == Tab::Notes) as usize;
-        // не перебиваем, пока островок открыт
-        let show = !self.open && self.flag("notes", true);
+        let unseen = !(self.open && self.tab == Tab::Notes) as usize;
+        self.pops.new += unseen;
+        let hush = self.hushed();
+        if hush {
+            self.pops.lot = true;
+            self.focus.missed += unseen;
+        }
+        // не перебиваем, пока островок открыт или человек работает
+        let show = !self.open && !hush && self.flag("notes", true);
         if show {
             self.pops.note = n;
         }
-        // убираем картинку только у ушедшего: у следующего уведомления она могла прийти раньше его слов
-        if self.pops.list.len() > 3 {
-            let old = self.pops.list.split_off(3);
-            let used = |id: &str| self.pops.list.iter().chain([&self.pops.note]).any(|n| n.icon.as_deref() == Some(id));
-            let gone: Vec<String> = old.into_iter().filter_map(|n| n.icon).filter(|id| !used(id)).collect();
-            self.pics.keep(|id| !gone.iter().any(|g| g == id));
-        }
+        self.notes_trim();
         if show { self.popup(Note, 5.0) } else { self.go() }
     }
 
@@ -320,15 +381,31 @@ impl Isle {
     /// Открыли страницу уведомлений.
     pub(super) fn notes_seen(&mut self) {
         self.pops.new = 0;
+        self.focus.missed = 0;
+        self.pops.roll.home();
+        self.notes_trim();
     }
 
     pub(super) fn notes_page(&mut self, p: &mut Paint, a: R) {
+        let long = self.pops.list.len() > FEW;
+        let view = r(a.x, a.y, a.w, self.notes_tall());
+        if long {
+            self.ui.hit(view, Key(Part::Pops, "list", 0), Kind::Scroll);
+            p.clip(view);
+        }
+        let shift = if long { p.snap(self.pops.roll.x()) } else { 0.0 };
         for (i, n) in self.pops.list.iter().enumerate() {
-            let b = r(a.x, a.y + 46.0 * i as f32, a.w, 46.0);
+            let b = r(a.x, a.y + NOTE * i as f32 - shift, a.w, NOTE);
+            if long && !b.touches(&view) {
+                continue;
+            }
             avatar(p, &mut self.pics, r(b.x, b.y + 6.0, 34.0, 34.0), 9.0, 150, n);
             let time = p.exact(&n.at, SMALL);
             p.text(&n.at, SMALL, r(b.right() - time, b.y + 5.0 - draw::lift(SMALL), time + 9.0, 15.6), DIM);
             lines(p, (b.x + 45.0, b.y + 23.0), b.w - 56.0 - time, &[(or(&n.title, &n.app), TEXT, INK), (or(&n.text, &n.app), TEXT, DIM)]);
+        }
+        if long {
+            p.unclip();
         }
         if !self.pops.list.is_empty() {
             return;
@@ -407,7 +484,7 @@ impl Isle {
     /// Предложить новую версию, но не под руку и не чаще раза в день. Зовут и настройки, когда выключают обновление без вопросов.
     pub(super) fn offer(&mut self) {
         let Some(v) = self.pops.newer.clone() else { return };
-        if self.hover || self.pop.is_some() || self.engaged() {
+        if self.hover || self.pop.is_some() || self.engaged() || self.hushed() {
             return self.later(Due::Own(Part::Pops, OFFER), 60.0);
         }
         let was = self.pref("later");
@@ -491,6 +568,9 @@ impl Isle {
     // ---------- конец таймера ----------
 
     pub(super) fn done_view(&mut self, p: &mut Paint, a: R) {
+        if let Some((w, h, _)) = self.focus_size() {
+            return self.focus_card(p, r(a.mid().0 - w / 2.0, a.y, w, h));
+        }
         let y = a.y + a.h / 2.0;
         let b = r(a.x + 20.0, y - 13.0, 26.0, 26.0);
         let turn = if self.still { 0.0 } else { keys(self.been(Done) / 1.1 % 1.0, &BELLS) };
