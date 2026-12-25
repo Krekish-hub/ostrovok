@@ -24,7 +24,7 @@ fn count(n: usize) -> String {
 }
 
 /// «1 ч 42 мин», «42 мин».
-fn long(secs: f32) -> String {
+pub(super) fn long(secs: f32) -> String {
     let all = (secs / 60.0).round() as u32;
     match (all / 60, all % 60) {
         (0, m) => format!("{m} мин"),
@@ -75,6 +75,9 @@ impl Isle {
 
     pub(super) fn after_view(&mut self, p: &mut Paint, a: R) {
         let (t, was, y) = (self.been(Game), p.alpha, a.y + a.h / 2.0);
+        if self.games_on() {
+            self.ui.hit(a, Key(Part::Games, "open", 0), Kind::Push);
+        }
         let go = |from: f32, for_: f32| bend(OUT, ((t - from) / for_).clamp(0.0, 1.0));
         // значок и кольцо вокруг него
         let k = go(0.06, 0.6);

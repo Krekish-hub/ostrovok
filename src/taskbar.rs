@@ -1,7 +1,7 @@
 //! Панель задач, спрятанная целиком. Уезжает и выезжает её сама Windows (режим автоскрытия),
 //! а мы убираем окно, когда оно уже за краем: иначе внизу остаётся полоска.
 //! Прежний режим лежит в файле, пока панель спрятана: по нему вернём всё и после сбоя.
-use crate::{start, sys, tray, Msg};
+use crate::{log, start, sys, tray, Msg};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
@@ -155,7 +155,14 @@ fn flyout() -> bool {
     }
 }
 
+/// Пора ли убрать окно панели. Без дока с ней работают мышью: ждём, пока курсор уйдёт и закроется то, что из неё выехало.
+/// С доком она не нужна никогда. Раньше, если Windows показывала её сама, пока курсор внизу, над доком, они так и стояли вдвоём.
+fn away(dock: bool, over: bool, flyout: bool, gone: bool, since: Duration) -> bool {
+    (dock || !over && !flyout) && (gone || since > Duration::from_millis(1500))
+}
+
 pub fn watch(_: EventLoopProxy<Msg>, commands: Receiver<Cmd>) {
+    let mut said: Option<Instant> = None;
     let mut on = false;
     let mut peek: Option<Instant> = None; // до какого времени показываем
     let mut slide = Instant::now(); // даём анимации доиграть
@@ -227,9 +234,32 @@ pub fn watch(_: EventLoopProxy<Msg>, commands: Receiver<Cmd>) {
             continue;
         }
         let gone = bars.iter().all(|&h| on_screen(h).is_none());
-        calm = !EDGE.load(Ordering::Relaxed) && bars.iter().all(|&h| !unsafe { IsWindowVisible(h) }.as_bool());
-        if !over && !flyout() && (gone || slide.elapsed() > Duration::from_millis(1500)) {
+        let seen = bars.iter().any(|&h| unsafe { IsWindowVisible(h) }.as_bool());
+        let dock = !EDGE.load(Ordering::Relaxed);
+        calm = dock && !seen;
+        if seen && away(dock, over, flyout(), gone, slide.elapsed()) {
+            // только что просили спрятать, это ещё не «вылезла сама»
+            if dock && !gone && slide.elapsed() > Duration::from_secs(5) && said.is_none_or(|t| t.elapsed() > Duration::from_secs(600)) {
+                said = Some(Instant::now());
+                log::note("панель Windows показалась сама рядом с доком, спрятали");
+            }
             show(false);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn leaving() {
+        let (new, old) = (Duration::from_millis(200), Duration::from_secs(9));
+        // без дока: пока на панели курсор или открыт её список, не трогаем
+        assert!(!away(false, true, false, false, old) && !away(false, false, true, true, old) && away(false, false, false, false, old));
+        // только что попросили уехать: даём доехать
+        assert!(!away(false, false, false, false, new) && away(false, false, false, true, new) && !away(true, true, true, false, new));
+        // с доком: курсор внизу её больше не держит
+        assert!(away(true, true, false, false, old) && away(true, true, true, false, old));
     }
 }

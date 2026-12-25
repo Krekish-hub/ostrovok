@@ -647,6 +647,7 @@ impl Isle {
         all["yard"] = self.yard_report();
         all["events"] = self.events_report();
         all["sky"] = self.sky_report();
+        all["games"] = self.games_report();
         all["edge"] = json!([self.edge.x(now), self.edge.b, self.lift()]);
         all["skin"] = json!(self.skin());
         all["lite"] = json!(self.lite);

@@ -22,6 +22,8 @@ const TITLE: f32 = 34.0;
 const AUTO: f32 = 52.0;
 /// Сколько замеров помнит график.
 const POINTS: usize = 60;
+/// Кнопка рядом со словами «Островок закрыт».
+const WAKE: &str = "Открыть снова";
 /// Столько ждём второго нажатия на «Завершить».
 const SURE: Duration = Duration::from_millis(3500);
 
@@ -76,6 +78,8 @@ struct Group {
     window: bool,
     system: bool,
     vital: bool,
+    /// Сам островок: в этой же строке и диспетчер, он останется.
+    own: bool,
     cpu: f32,
     mem: f64,
     io: f64,
@@ -112,6 +116,7 @@ struct Line {
     count: usize,
     open: bool,
     vital: bool,
+    own: bool,
     cpu: f32,
     mem: f64,
     io: f64,
@@ -349,6 +354,7 @@ fn group(r: &Value) -> Option<Group> {
         window: r["w"] == true,
         system: r["s"] == true,
         vital: r["v"] == true,
+        own: r["o"] == true,
         cpu: r["c"].as_f64()? as f32,
         mem: r["m"].as_f64()?,
         io: r["d"].as_f64()?,
@@ -398,6 +404,7 @@ impl View {
                 Cmd::Boot => json!({"do": "boot"}),
                 Cmd::Mark(id, on) => json!({"do": "mark", "id": id, "on": on}),
                 Cmd::Replace(on) => json!({"do": "replace", "on": on}),
+                Cmd::Wake => json!({"do": "wake"}),
             });
             return;
         }
@@ -441,6 +448,7 @@ impl View {
             "end" if v["denied"].as_u64().unwrap_or(0) > 0 => {
                 self.say(if v["done"].as_u64().unwrap_or(0) > 0 { "Завершено не всё" } else { "Нужны права администратора" }, Some("Завершить с ними"));
             }
+            "end" if v["own"] == true => self.say("Островок закрыт", Some(WAKE)),
             "end" => self.say("Завершено", None),
             "force" => self.say(if v["ok"] == true { "Завершено" } else { "Завершить не получилось" }, None),
             _ => {}
@@ -552,7 +560,7 @@ impl View {
         let mut put = |id: String, what: What, tall: f32, y: &mut f32| {
             let mut l = old.remove(&id).unwrap_or_else(|| {
                 count += 1;
-                Line { n: count, id, what, y: Glide::at(*y), to: *y, k: Glide::at(fresh as u8 as f32), gone: false, turn: Glide::at(0.0), name: String::new(), key: String::new(), count: 0, open: false, vital: false, cpu: 0.0, mem: 0.0, io: 0.0, list: Vec::new() }
+                Line { n: count, id, what, y: Glide::at(*y), to: *y, k: Glide::at(fresh as u8 as f32), gone: false, turn: Glide::at(0.0), name: String::new(), key: String::new(), count: 0, open: false, vital: false, own: false, cpu: 0.0, mem: 0.0, io: 0.0, list: Vec::new() }
             });
             // строка, которой не видно ни до, ни после, переезжает сразу, а та, что приходит издалека, проявляется рядом
             // со своим местом: лететь через весь список ей незачем
@@ -583,7 +591,9 @@ impl View {
                 l.name = g.name.clone();
                 l.key = g.key.clone();
             }
-            (l.count, l.open, l.vital, l.cpu, l.mem, l.io) = (g.list.len(), open, g.vital, g.cpu, g.mem, g.io);
+            // остался один диспетчер: островок уже закрыт
+            let alone = g.own && g.list.len() < 2;
+            (l.count, l.open, l.vital, l.own, l.cpu, l.mem, l.io) = (g.list.len(), open, g.vital || alone, g.own, g.cpu, g.mem, g.io);
             l.list = g.list.iter().map(|p| (p.pid, p.created)).collect();
             out.push(l);
             if open {
@@ -595,7 +605,7 @@ impl View {
                         l.name = format!("{}  ·  {}", p.name, p.pid);
                         l.key = g.key.clone();
                     }
-                    (l.vital, l.cpu, l.mem, l.io, l.list) = (g.vital, p.cpu, p.mem, p.io, vec![(p.pid, p.created)]);
+                    (l.vital, l.own, l.cpu, l.mem, l.io, l.list) = (g.vital || p.pid == std::process::id(), g.own, p.cpu, p.mem, p.io, vec![(p.pid, p.created)]);
                     out.push(l);
                 }
             }
@@ -755,8 +765,10 @@ impl View {
                 self.say("Windows спросит разрешение", None);
             }
             Id::Act => {
-                if self.toast.take().is_some_and(|t| t.act == Some("Обновить")) {
-                    return self.ask(Cmd::Replace(true));
+                match self.toast.take().and_then(|t| t.act) {
+                    Some("Обновить") => return self.ask(Cmd::Replace(true)),
+                    Some(WAKE) => return self.ask(Cmd::Wake),
+                    _ => {}
                 }
                 let list = std::mem::take(&mut self.ended);
                 if !list.is_empty() {

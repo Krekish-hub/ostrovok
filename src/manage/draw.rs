@@ -457,7 +457,11 @@ impl View {
         p.pop();
         p.alpha = was;
         if live {
-            self.lay(e, id, if asked { "Несохранённое в программе пропадёт" } else { "" });
+            self.lay(e, id, match (asked, l.own) {
+                (true, true) => "Закроется островок, диспетчер останется",
+                (true, false) => "Несохранённое в программе пропадёт",
+                _ => "",
+            });
         }
     }
 

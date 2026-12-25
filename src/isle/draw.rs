@@ -359,6 +359,7 @@ impl Isle {
                 Tab::Rings => self.rings_page(p, a),
                 Tab::Report => self.report_page(p, a),
                 Tab::Sky => self.sky_page(p, a),
+                Tab::Games => self.games_page(p, a),
             });
             p.pop();
         }

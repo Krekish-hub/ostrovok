@@ -61,6 +61,30 @@ impl Moment {
         let n: Vec<i32> = t.split(['-', 'T', ':']).filter_map(|p| p.parse().ok()).collect();
         (n.len() == 6).then(|| Moment { year: n[0], month: n[1], day: n[2], hour: n[3], min: n[4], sec: n[5], ms: 0 })
     }
+    /// Номер дня от 1.1.1970.
+    pub fn number(&self) -> i32 {
+        days(self.year, self.month, self.day)
+    }
+    /// Полночь дня с таким номером.
+    pub fn from(day: i32) -> Moment {
+        // счёт идёт с марта: февраль со своим лишним днём оказывается последним
+        let z = day + 719468;
+        let (era, of) = (z.div_euclid(146097), z.rem_euclid(146097));
+        let y = (of - of / 1460 + of / 36524 - of / 146096) / 365;
+        let left = of - (365 * y + y / 4 - y / 100);
+        let m = (5 * left + 2) / 153;
+        let month = if m < 10 { m + 3 } else { m - 9 };
+        Moment { year: y + era * 400 + (month <= 2) as i32, month, day: left - (153 * m + 2) / 5 + 1, ..Default::default() }
+    }
+    /// 24 декабря
+    pub fn plain(&self) -> String {
+        format!("{} {}", self.day, OF[self.month as usize - 1])
+    }
+    /// Месяц через `by` месяцев: номер его первого дня и название.
+    pub fn moon(&self, by: i32) -> (i32, &'static str) {
+        let (y, m) = self.turned(by);
+        (days(y, m, 1), MONTHS[m as usize - 1])
+    }
     pub fn clock(&self) -> String {
         format!("{:02}:{:02}", self.hour, self.min)
     }
@@ -120,6 +144,12 @@ mod tests {
         // февраль 2028 високосный, 1 февраля вторник
         let g = t.grid(14);
         assert_eq!((g[1].day, g[29].day, g[29].off, g[30].day, g[30].off), (1, 29, false, 1, true));
+        // номер дня и обратно, вместе с концом века и високосным февралём
+        for (y, m, d) in [(2026, 12, 24), (2028, 2, 29), (2028, 3, 1), (2000, 1, 1), (1970, 1, 1), (2100, 2, 28)] {
+            let at = Moment { year: y, month: m, day: d, ..Default::default() };
+            assert_eq!(Moment::from(at.number()), at);
+        }
+        assert_eq!((t.plain(), t.moon(0), t.moon(-11).1), ("24 декабря".into(), (t.number() - 23, "Декабрь"), "Январь"));
         // месяц, который начинается с воскресенья: ноябрь 2026
         assert_eq!(t.grid(-1)[6], Cell { day: 1, off: false, free: true, today: false });
     }

@@ -250,9 +250,25 @@ fn foreground_covers_monitor() -> bool {
     covers_monitor(unsafe { GetForegroundWindow() })
 }
 
+/// Рабочий стол и то, что Проводник рисует во весь экран сам. После «Свернуть всё» впереди бывает не Progman, а отдельное
+/// окно WorkerW размером с экран (Windows 10 и 11 до 24H2): его принимали за игру, и островок с доком пропадали до Alt + Tab.
+fn desk(w: HWND) -> bool {
+    let (mut own, mut shell) = (0, 0);
+    unsafe {
+        GetWindowThreadProcessId(w, Some(&mut own));
+        GetWindowThreadProcessId(GetShellWindow(), Some(&mut shell));
+    }
+    scenery(&crate::log::class(w), own != 0 && own == shell)
+}
+
+/// `shell`: окно принадлежит самой оболочке. Папку, открытую клавишей F11 на весь экран, видно должно быть целиком.
+fn scenery(class: &str, shell: bool) -> bool {
+    class == "Progman" || class == "WorkerW" || shell && class != "CabinetWClass"
+}
+
 fn covers_monitor(w: HWND) -> bool {
     unsafe {
-        if w.is_invalid() || w == GetShellWindow() {
+        if w.is_invalid() || w == GetShellWindow() || desk(w) {
             return false;
         }
         // обычное окно, развёрнутое кнопкой: без панели Windows оно тоже занимает весь экран, но это не игра
@@ -607,6 +623,13 @@ pub fn selftest() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn desktop() {
+        // рабочий стол после «Свернуть всё», переключатель окон, обычная игра, папка по F11
+        assert!(scenery("WorkerW", true) && scenery("Progman", true) && scenery("WorkerW", false) && scenery("XamlExplorerHostIslandWindow", true));
+        assert!(!scenery("UnityWndClass", false) && !scenery("Chrome_WidgetWin_1", false) && !scenery("CabinetWClass", true));
+    }
 
     #[test]
     fn letters() {

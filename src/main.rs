@@ -21,6 +21,7 @@ mod log;
 mod media;
 mod paint;
 mod piles;
+mod played;
 mod pose;
 mod prefs;
 mod quick;

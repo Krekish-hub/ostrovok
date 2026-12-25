@@ -348,16 +348,18 @@ impl Isle {
             let b = r(a.x + p.exact("Панель внизу", TEXT) + 7.0, bar.y + 3.0, p.exact("Настроить", s) + 18.0, 20.0);
             self.pill(p, Key(Part::Options, "to", Tab::Dock as usize), b, "Настроить", Skin { s, ..PLAIN });
         }
-        let one = (a.w - 21.0) / 4.0;
         let five = (a.w - 24.0) / 5.0;
         for (n, (to, name)) in [(Tab::Look, "Вид"), (Tab::Pet, "Питомец"), (Tab::Wall, "Обои"), (Tab::Rings, "Кружки"), (Tab::Sky, "Погода")].into_iter().enumerate() {
             self.pill(p, Key(Part::Options, "to", to as usize), r(a.x + (five + 6.0) * n as f32, a.y + 139.0, five, 32.0), name, PLAIN);
         }
-        let (y, wide) = (a.y + 177.0, one * 2.0 + 7.0);
+        // под столбцами верхнего ряда: «Обновления» шириной в два
+        let (y, wide) = (a.y + 177.0, five * 2.0 + 6.0);
         let (name, new) = self.update_label();
         self.pill(p, Isle::own("update"), r(a.x, y, wide, 32.0), &name, if new { Skin { bg: self.look.shelf, ..NEW } } else { PLAIN });
-        self.pill(p, Key(Part::Options, "to", Tab::Report as usize), r(a.x + wide + 7.0, y, one, 32.0), "Отчёт", PLAIN);
-        self.pill(p, Isle::own("quit"), r(a.right() - one, y, one, 32.0), "Выход", PLAIN);
+        for (n, (to, name)) in [(Tab::Games, "Игры"), (Tab::Report, "Отчёт")].into_iter().enumerate() {
+            self.pill(p, Key(Part::Options, "to", to as usize), r(a.x + (five + 6.0) * (n + 2) as f32, y, five, 32.0), name, PLAIN);
+        }
+        self.pill(p, Isle::own("quit"), r(a.right() - five, y, five, 32.0), "Выход", PLAIN);
     }
 
     pub(super) fn report_tall(&self) -> f32 {

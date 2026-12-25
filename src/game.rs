@@ -1,8 +1,9 @@
 //! Карточка после игры. Пока на весь экран открыта игра, считаем время, самую высокую температуру видеокарты и
 //! пропущенные уведомления. Закрыли её, и островок всё это показывает.
-//! К самой игре не прикасаемся: смотрим, чьё окно впереди и жив ли процесс. На диск и в журнал ничего не пишем.
+//! К самой игре не прикасаемся: смотрим, чьё окно впереди и жив ли процесс. В журнал ничего не пишем, на диск только
+//! если человек включил историю игр (`played.rs`).
 use crate::sys::Flag;
-use crate::{log, sensors, start, tasks, Msg};
+use crate::{log, played, sensors, start, tasks, Msg};
 use serde_json::json;
 use std::sync::atomic::{AtomicIsize, AtomicU32, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
@@ -89,6 +90,32 @@ struct Round {
     secs: f64,
     hot: u32,
     missed: usize,
+    /// Сколько секунд история уже учла, и попала ли туда эта игра с последнего запуска.
+    kept: f64,
+    noted: bool,
+}
+
+impl Round {
+    /// Сколько секунд пора дописать в историю и первая ли это запись с запуска игры. Игра могла не закрыться по-хорошему,
+    /// поэтому пишем кусками по `step`. Что наиграно при выключенной истории, в неё не попадёт.
+    fn portion(&mut self, on: bool, step: f64, last: bool) -> Option<(f64, bool)> {
+        let new = self.secs - self.kept;
+        if !on {
+            self.kept = self.secs;
+            return None;
+        }
+        if new < if last && self.noted { 1.0 } else { step } {
+            return None;
+        }
+        self.kept = self.secs;
+        Some((new, !std::mem::replace(&mut self.noted, true)))
+    }
+
+    fn keep(&mut self, step: f64, last: bool) {
+        if let Some((secs, fresh)) = self.portion(played::on(), step, last) {
+            played::add(&self.path, &neat(&self.name, tasks::describe(&self.path), &self.path), secs, self.hot, fresh);
+        }
+    }
 }
 
 pub struct Games {
@@ -120,7 +147,7 @@ impl Games {
         }
         if let Some(h) = front.filter(|_| now != 0 && now != self.other && !self.all.iter().any(|r| r.pid == now)) {
             match tasks::path(now).filter(|path| fits(&log::class(h), path, &std::env::var("SystemRoot").unwrap_or_default())) {
-                Some(path) => self.all.push(Round { pid: now, path, name: String::new(), secs: 0.0, hot: 0, missed: 0 }),
+                Some(path) => self.all.push(Round { pid: now, path, name: String::new(), secs: 0.0, hot: 0, missed: 0, kept: 0.0, noted: false }),
                 None => self.other = now,
             }
         }
@@ -135,12 +162,14 @@ impl Games {
             r.secs += past;
             r.hot = r.hot.max(hot);
             r.missed += notes;
+            r.keep(self.least, false);
             long = r.secs > self.least.min(60.0);
         }
         ON.set(long);
         FRONT.store(front.filter(|_| self.all.iter().any(|r| r.pid == now)).map_or(0, |h| h.0 as isize), Ordering::Relaxed);
         if let Some(n) = self.all.iter().position(|r| r.pid != now && !alive(r.pid, &r.path)) {
-            let r = self.all.swap_remove(n);
+            let mut r = self.all.swap_remove(n);
+            r.keep(self.least, true);
             if r.secs >= self.least {
                 self.ready = Some((r, Instant::now()));
             }
@@ -217,6 +246,23 @@ mod tests {
         assert!(!fits("Chrome_Yandex_WidgetWin_1", "C:\\Program Files\\Yandex\\browser.exe", win));
         assert!(!fits("Windows.UI.Core.CoreWindow", "C:\\Windows\\SystemApps\\LockApp\\LockApp.exe", win));
         assert!(!fits("mpv", "D:\\Apps\\mpv\\MPV.exe", win) && !fits("x", "C:\\a\\ostrovok.exe", win) && !fits("x", "", win));
+    }
+
+    #[test]
+    fn portions() {
+        let mut r = Round { pid: 1, path: String::new(), name: String::new(), secs: 299.0, hot: 0, missed: 0, kept: 0.0, noted: false };
+        assert_eq!(r.portion(true, 300.0, false), None);
+        r.secs = 301.0;
+        assert_eq!((r.portion(true, 300.0, false), r.portion(true, 300.0, false)), (Some((301.0, true)), None));
+        r.secs = 350.0;
+        assert_eq!(r.portion(true, 300.0, true), Some((49.0, false)), "хвост после закрытия, запуск тот же");
+        // историю включили посреди игры: прежнее не считаем
+        (r.secs, r.kept, r.noted) = (4000.0, 0.0, false);
+        assert_eq!(r.portion(false, 300.0, false), None);
+        r.secs = 4200.0;
+        assert_eq!(r.portion(true, 300.0, true), None, "меньше пяти минут не игра");
+        r.secs = 4300.0;
+        assert_eq!(r.portion(true, 300.0, false), Some((300.0, true)));
     }
 
     #[test]

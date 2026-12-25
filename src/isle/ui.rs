@@ -30,6 +30,8 @@ pub enum Part {
     Sky,
     /// Живые события (`events.rs`).
     Events,
+    /// История игр (`games.rs`).
+    Games,
 }
 
 /// Имя кнопки: чья, какая и которая по счёту.
@@ -272,6 +274,7 @@ impl Isle {
             (Part::Options, "tone", DAY) => "По часам: утро, день, закат и ночь",
             (Part::Yard, name, n) => yard::about(name, n)?,
             (Part::Sky, "where", _) => self.sky_about(),
+            (Part::Games, "open", _) => "Сколько играли раньше",
             _ => return None,
         })
     }

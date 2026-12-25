@@ -36,6 +36,8 @@ pub enum Cmd {
     Replace(bool),
     /// Завершить то же самое, но с правами администратора.
     Force(Vec<(u32, i64)>),
+    /// Открыть островок снова: его закрыли отсюда же.
+    Wake,
 }
 
 /// Дело, которое может ждать человека (разрешение администратора): список процессов на это время не замирает.
@@ -217,7 +219,49 @@ const VITAL: [&str; 17] = [
     "lsaiso.exe", "fontdrvhost.exe", "dwm.exe", "svchost.exe", "sihost.exe", "explorer.exe",
 ];
 
-pub fn end(list: &[(u32, i64)]) -> (u32, u32) {
+/// Окна, которым надо дать закрыться самим: островок вернёт панель Windows и яркость, проводник докопирует файлы.
+const POLITE: [PCWSTR; 2] = [w!("Window Class"), w!("OstrovokFiles")];
+
+/// Попросить закрыться окна класса `class` у процесса `pid`. Возвращает, было ли что просить.
+fn bow(pid: u32, class: PCWSTR) -> bool {
+    let (mut last, mut any) = (None, false);
+    while let Ok(h) = unsafe { FindWindowExW(None, last, class, None) } {
+        let mut own = 0;
+        unsafe { GetWindowThreadProcessId(h, Some(&mut own)) };
+        any |= own == pid && unsafe { PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0)) }.is_ok();
+        last = Some(h);
+    }
+    any
+}
+
+/// Закрыть сам островок (`list`: его процессы, кроме этого). Возвращает, был ли среди них главный.
+fn shut(list: &[(u32, HANDLE)]) -> bool {
+    let [mains, files] = POLITE.map(|c| list.iter().map(|p| bow(p.0, c)).collect::<Vec<_>>());
+    let until = Instant::now() + Duration::from_secs(4);
+    let mut mend = false;
+    // главный первым: его обои и датчики закрываются следом за ним сами
+    let mut order: Vec<usize> = (0..list.len()).collect();
+    order.sort_by_key(|n| !mains[*n]);
+    for n in order {
+        let asked = mains.contains(&true) || files[n];
+        let left = if asked { until.saturating_duration_since(Instant::now()).max(Duration::from_millis(300)) } else { Duration::ZERO };
+        unsafe {
+            if WaitForSingleObject(list[n].1, left.as_millis() as u32) != WAIT_OBJECT_0 && !files[n] {
+                let _ = TerminateProcess(list[n].1, 1);
+                mend |= mains[n];
+            }
+        }
+    }
+    if mend {
+        // завис и сам за собой не прибрал
+        let _ = std::env::current_exe().map(|exe| std::process::Command::new(exe).arg("--mend").spawn());
+    }
+    mains.contains(&true)
+}
+
+/// Завершить процессы. Возвращает, сколько закрыли, скольким не вышло и закрыли ли при этом сам островок.
+pub fn end(list: &[(u32, i64)]) -> (u32, u32, bool) {
+    let (me, mut own) = (std::env::current_exe().map(|p| p.to_string_lossy().to_lowercase()).unwrap_or_default(), Vec::new());
     let (mut done, mut denied) = (0, 0);
     let now: HashMap<u32, (i64, String)> = processes().into_iter().map(|p| (p.pid, (p.created, p.name.to_lowercase()))).collect();
     for (pid, created) in list {
@@ -226,15 +270,24 @@ pub fn end(list: &[(u32, i64)]) -> (u32, u32) {
         if at != created {
             continue;
         }
-        if VITAL.contains(&name.as_str()) || *pid == std::process::id() {
+        // диспетчер остаётся: в нём и увидят, что островок закрылся
+        if *pid == std::process::id() {
+            continue;
+        }
+        if VITAL.contains(&name.as_str()) {
             denied += 1;
             continue;
         }
         unsafe {
-            let Ok(p) = OpenProcess(PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION, false, *pid) else {
+            let Ok(p) = OpenProcess(PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE, false, *pid) else {
                 denied += 1;
                 continue;
             };
+            if !me.is_empty() && path(*pid).is_some_and(|p| p.to_lowercase() == me) {
+                own.push((*pid, p));
+                done += 1;
+                continue;
+            }
             let mut critical = BOOL(0);
             let _ = IsProcessCritical(p, &mut critical);
             if !critical.as_bool() && TerminateProcess(p, 1).is_ok() {
@@ -245,7 +298,11 @@ pub fn end(list: &[(u32, i64)]) -> (u32, u32) {
             let _ = CloseHandle(p);
         }
     }
-    (done, denied)
+    let gone = !own.is_empty() && shut(&own);
+    for p in own {
+        let _ = unsafe { CloseHandle(p.1) };
+    }
+    (done, denied, gone)
 }
 
 /// У каких процессов есть окна. Приложения магазина рисует общая рамка, их процесс внутри неё.
@@ -327,6 +384,8 @@ struct Group {
     window: bool,
     system: bool,
     vital: bool,
+    /// Среди процессов есть этот самый диспетчер.
+    own: bool,
     cpu: f64,
     memory: i64,
     io: f64,
@@ -405,9 +464,16 @@ pub fn watch(tell: Tell, commands: Receiver<Cmd>, window: isize) {
                 continue;
             }
             Ok(Cmd::End(list)) => {
-                let (done, denied) = end(&list);
-                tell(json!({"t": "end", "done": done, "denied": denied}));
+                // сам островок закрывается не мгновенно, списку его ждать незачем
+                aside(&tell, move |tell| {
+                    let (done, denied, own) = end(&list);
+                    tell(json!({"t": "end", "done": done, "denied": denied, "own": own}));
+                });
                 next = Instant::now() + Duration::from_millis(250);
+                continue;
+            }
+            Ok(Cmd::Wake) => {
+                let _ = std::env::current_exe().map(|exe| std::process::Command::new(exe).spawn());
                 continue;
             }
             Ok(Cmd::Reveal(key)) => {
@@ -484,7 +550,8 @@ pub fn watch(tell: Tell, commands: Receiver<Cmd>, window: isize) {
                 g.system = about.key.to_lowercase().starts_with(&windir) || !about.key.contains('\\');
             }
             g.window |= open.contains(&p.pid);
-            g.vital |= VITAL.contains(&p.name.to_lowercase().as_str()) || p.pid == std::process::id();
+            g.vital |= VITAL.contains(&p.name.to_lowercase().as_str());
+            g.own |= p.pid == std::process::id();
             g.cpu += cpu;
             g.memory += p.memory;
             g.io += io;
@@ -493,7 +560,7 @@ pub fn watch(tell: Tell, commands: Receiver<Cmd>, window: isize) {
         let keys: HashMap<String, &String> = known.by.values().map(|a| (a.key.to_lowercase(), &a.key)).collect();
         let rows: Vec<Value> = groups
             .into_iter()
-            .map(|(k, g)| json!({"k": keys.get(&k), "n": g.name, "w": g.window, "s": g.system, "v": g.vital, "c": (g.cpu * 10.0).round() / 10.0, "m": g.memory, "d": g.io as u64, "p": g.list}))
+            .map(|(k, g)| json!({"k": keys.get(&k), "n": g.name, "w": g.window, "s": g.system, "v": g.vital, "o": g.own, "c": (g.cpu * 10.0).round() / 10.0, "m": g.memory, "d": g.io as u64, "p": g.list}))
             .collect();
         let mut mem = MEMORYSTATUSEX { dwLength: size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
         let _ = unsafe { GlobalMemoryStatusEx(&mut mem) };
@@ -536,10 +603,12 @@ mod tests {
     fn ends_only_the_right_one() {
         let mut child = std::process::Command::new("ping").args(["-n", "30", "127.0.0.1"]).stdout(std::process::Stdio::null()).spawn().unwrap();
         let p = processes().into_iter().find(|p| p.pid == child.id()).expect("child");
-        assert_eq!(end(&[(p.pid, p.created + 1)]), (0, 0)); // номер тот же, а программа другая
-        assert_eq!(end(&[(4, processes().iter().find(|p| p.pid == 4).unwrap().created)]), (0, 1)); // System не трогаем
+        assert_eq!(end(&[(p.pid, p.created + 1)]), (0, 0, false)); // номер тот же, а программа другая
+        assert_eq!(end(&[(4, processes().iter().find(|p| p.pid == 4).unwrap().created)]), (0, 1, false)); // System не трогаем
+        let me = processes().into_iter().find(|p| p.pid == std::process::id()).expect("me");
+        assert_eq!(end(&[(me.pid, me.created)]), (0, 0, false)); // сами себя не закрываем
         assert!(child.try_wait().unwrap().is_none());
-        assert_eq!(end(&[(p.pid, p.created)]), (1, 0));
+        assert_eq!(end(&[(p.pid, p.created)]), (1, 0, false));
         child.wait().unwrap();
     }
 }
