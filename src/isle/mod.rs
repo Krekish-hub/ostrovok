@@ -26,6 +26,7 @@ pub mod pet;
 mod pops;
 mod shelf;
 mod sky;
+mod strain;
 pub mod style;
 mod tune;
 mod ui;
@@ -448,9 +449,9 @@ pub struct Isle {
     sensing: bool,
     /// Все настройки из `island.json`.
     keep: Map<String, Value>,
-    /// Слабый компьютер: без размытия и мягких теней. Медленные кадры, все кадры и сколько раз подряд было плохо.
+    /// Без размытия и мягких теней: компьютеру тяжело.
     lite: bool,
-    slow: (u32, u32, f32),
+    strain: strain::Strain,
     hover: bool,
     press: Tw,
     down: Option<Press>,
@@ -508,7 +509,7 @@ impl Isle {
             h, spot, act, still, born: Instant::now(), now: 0.0, last: 0.0, p: None, live: true, easy: 1, calm: 1, shown: false, solid: false, due: Vec::new(),
             look: Look::read(&Value::Null, tint::GRAY), tint: tint::GRAY, dye: (Look::read(&Value::Null, tint::GRAY), Look::read(&Value::Null, tint::GRAY), Tw::at(1.0)), edge: Tw::at(0.0), frost: None, clear: !frost::allowed(), w: Spring::at(140.0), tall: Spring::at(34.0), round: Spring::at(17.0), sat: Spring::at(0.0), force: (260.0, 23.0),
             scene: Idle, tab: Tab::Home, from: Tab::Settings, open: false, pop: None, near: false, over: false, views: SCENES.map(|s| View::new(s == Idle)), pages: TABS.map(|t| Page::new(t == Tab::Home)),
-            ui: Ui::default(), pics: Default::default(), grab: None, glow: (0, Tw::at(0.0)), sensing: false, keep: keep.clone(), lite: false, slow: (0, 0, 0.0), hover: false, press: Tw::at(1.0), down: None, lit: Tw::at(0.0), mouse: (0.0, 0.0),
+            ui: Ui::default(), pics: Default::default(), grab: None, glow: (0, Tw::at(0.0)), sensing: false, keep: keep.clone(), lite: false, strain: Default::default(), hover: false, press: Tw::at(1.0), down: None, lit: Tw::at(0.0), mouse: (0.0, 0.0),
             clock: Roll::default(), left: Roll::default(), date: String::new(), vals: Vec::new(), rings: None, sys: Value::Null, ring: (Tw::at(0.0), GOOD), timer: None, hand: Tw::at(100.0),
             media: false, playing: false, alive: false, cover: None, bars: [0.2; 4], peak: 1.0, hearing: false,
             pops: Default::default(), tune: Default::default(), house: Default::default(), loud: Default::default(), launch: Default::default(), shelf: Default::default(), opts: Default::default(), yard: Default::default(), events: Default::default(), sky: Default::default(),
@@ -794,6 +795,9 @@ impl Isle {
         self.live = true;
         self.look = new;
         self.dye = (was, new, Tw::at(1.0));
+        if slow && new.bg & 255 < 255 && was.bg & 255 == 255 {
+            self.insist();
+        }
         if was.notch != new.notch {
             self.edge.go(self.now, new.notch as u8 as f32, if slow && !self.still { 0.6 } else { 0.0 }, 0.0, OUT);
             self.tell_size();
@@ -1444,13 +1448,7 @@ impl Isle {
             "look" => {
                 self.dress_up(false);
             }
-            // через неделю проверим заново
-            "lite" => {
-                self.lite = unix() - v.as_f64().unwrap_or(0.0) < 7.0 * 864e5;
-                if let Some(p) = &mut self.p {
-                    p.plain = self.lite;
-                }
-            }
+            "weak" => self.judged(v),
             "pet" => self.pet_on = v != false,
             "pet.id" => self.pet.dress(v.as_str().unwrap_or("cloud"), &self.pet.wear.clone()),
             "pet.wear" => self.pet.dress(&self.pet.id.clone(), v.as_str().unwrap_or("none")),
@@ -1603,27 +1601,6 @@ impl Isle {
         self.live |= self.hearing;
     }
 
-    /// Слабый компьютер: замечаем рывки и убираем самое тяжёлое, размытие и мягкие тени.
-    fn judge(&mut self, dt: f32, busy: bool) {
-        if busy {
-            self.slow.0 += (dt > 0.028) as u32;
-            self.slow.1 += 1;
-            return;
-        }
-        let (slow, all) = (std::mem::take(&mut self.slow.0), std::mem::take(&mut self.slow.1));
-        // сразу после запуска подтормаживает у всех
-        if self.lite || all < 6 || self.now < 15.0 {
-            return;
-        }
-        self.slow.2 = if slow as f32 / all as f32 > 0.3 { self.slow.2 + 1.0 } else { (self.slow.2 - 0.5).max(0.0) };
-        if self.slow.2 >= 2.0 {
-            self.lite = true;
-            self.store("lite", json!(unix()));
-            if let Some(p) = &mut self.p {
-                p.plain = true;
-            }
-        }
-    }
 
     /// Шаг на `dt` секунд. true, пока что-то движется.
     fn step(&mut self, dt: f32) -> bool {
