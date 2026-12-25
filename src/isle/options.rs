@@ -269,6 +269,10 @@ impl Isle {
     fn rehang(&mut self, k: &str, v: Value) {
         let mut wall = self.whole("wall");
         wall[k] = v;
+        self.hang(wall);
+    }
+
+    pub(super) fn hang(&mut self, wall: Value) {
         self.store("wall", wall.clone());
         self.ask(json!({"t": "wall", "id": wall["id"], "tone": wall["tone"], "calm": wall["calm"]}));
         self.repaint();
@@ -336,6 +340,10 @@ impl Isle {
         self.label(p, show, "Показывать");
         let mut x = a.right();
         for (key, name) in [("events", "События"), ("track", "Треки"), ("notes", "Уведомления")] {
+            // модуль убрали: выключать нечего
+            if key == "notes" && !self.has("notes") {
+                continue;
+            }
             let (w, on) = (p.exact(name, SMALL) + 22.0, self.flag(key, true));
             self.tick_pill(p, Isle::own(key), r(x - w, show.y + 1.0, w, 24.0), name, on);
             x -= w + 6.0;
@@ -356,7 +364,7 @@ impl Isle {
         let (y, wide) = (a.y + 177.0, five * 2.0 + 6.0);
         let (name, new) = self.update_label();
         self.pill(p, Isle::own("update"), r(a.x, y, wide, 32.0), &name, if new { Skin { bg: self.look.shelf, ..NEW } } else { PLAIN });
-        for (n, (to, name)) in [(Tab::Games, "Игры"), (Tab::Report, "Отчёт")].into_iter().enumerate() {
+        for (n, (to, name)) in [(Tab::Mods, "Модули"), (Tab::Report, "Отчёт")].into_iter().enumerate() {
             self.pill(p, Key(Part::Options, "to", to as usize), r(a.x + (five + 6.0) * (n + 2) as f32, y, five, 32.0), name, PLAIN);
         }
         self.pill(p, Isle::own("quit"), r(a.right() - five, y, five, 32.0), "Выход", PLAIN);
@@ -381,7 +389,7 @@ impl Isle {
             y += 19.0;
         }
         y += 14.0;
-        let t = self.opts.report.unwrap_or("Положить на полку");
+        let t = self.opts.report.unwrap_or(if self.has("shelf") { "Положить на полку" } else { "Показать файл" });
         // ширина по самым длинным словам: кнопка не прыгает, пока отчёт собирается
         let w = p.exact("Положить на полку", TEXT) + 30.0;
         self.pill(p, Isle::own("report"), r(a.right() - w, y, w, 32.0), t, PLAIN);
@@ -528,6 +536,9 @@ impl Isle {
         let list = self.shown_rings();
         let mut x = a.right();
         for (key, name) in [("tasks", "Диспетчер"), ("files", "Проводник")] {
+            if !self.has(key) {
+                continue;
+            }
             let w = p.exact(name, SMALL) + 22.0;
             self.pill(p, Isle::own(key), r(x - w, a.y, w, 22.0), name, Skin { s: SMALL, ..PLAIN });
             x -= w + 6.0;

@@ -123,7 +123,7 @@ pub fn about() -> String {
     screens(&mut out);
     let all = prefs::all();
     // какие возможности включены; место погоды и закреплённые программы не берём
-    let own: Vec<String> = [("events", "живые события"), ("notes", "уведомления"), ("pet.walk", "питомец на доке")].iter().filter_map(|(k, n)| all.get(*k).and_then(Value::as_bool).map(|on| format!("{n} {}", if on { "да" } else { "нет" }))).collect();
+    let own: Vec<String> = [("events", "живые события"), ("notes", "уведомления"), ("pet.walk", "питомец на доке"), ("part.files", "модуль «Проводник»"), ("part.tasks", "модуль «Диспетчер»"), ("part.notes", "модуль «Уведомления»"), ("part.shelf", "модуль «Полка»"), ("part.cells", "модуль «Заряд»")].iter().filter_map(|(k, n)| all.get(*k).and_then(Value::as_bool).map(|on| format!("{n} {}", if on { "да" } else { "нет" }))).collect();
     let _ = writeln!(out, "Включено: погода {}{}", if all.get("sky").is_some_and(|s| s["on"] == true) { "да" } else { "нет" }, own.iter().map(|o| format!(", {o}")).collect::<String>());
     let mut most: Vec<(String, u32)> = counted(false).into_iter().collect();
     most.sort_by_key(|m| std::cmp::Reverse(m.1));

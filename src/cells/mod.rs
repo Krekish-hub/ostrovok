@@ -4,7 +4,7 @@
 //! - отправляем только вопрос о заряде и только тем номерам, про которые знаем, что они его понимают;
 //! - ничего не меняем: ни подсветку, ни чувствительность, ни время сна;
 //! - под игрой на весь экран не спрашиваем никого.
-use crate::Msg;
+use crate::{parts, Msg};
 use serde_json::{json, Value};
 use std::sync::atomic::Ordering;
 use std::sync::Mutex;
@@ -149,7 +149,7 @@ pub fn watch(p: EventLoopProxy<Msg>) {
     let mut faces = hid::faces(&was);
     let (mut wait, mut again) = (0, 0);
     let mut told: [Value; KINDS.len()] = Default::default();
-    loop {
+    while parts::on(parts::Part::Cells) {
         let now = hid::paths();
         if now != was {
             faces = hid::faces(&now);

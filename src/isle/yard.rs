@@ -321,7 +321,7 @@ impl Isle {
     }
 
     /// Показать питомца или спрятать.
-    fn show_pet(&mut self, on: bool) {
+    pub(super) fn show_pet(&mut self, on: bool) {
         self.pet_on = on;
         self.store("pet", json!(on));
         self.roam();

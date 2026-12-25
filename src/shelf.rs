@@ -1,5 +1,5 @@
 //! Полка: файлы, которые положили на островок. Храним только пути, сами файлы никуда не переносим.
-use crate::{bar::Pic, start, Hit, Msg};
+use crate::{bar::Pic, parts, start, Hit, Msg};
 use serde_json::{json, Value};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
@@ -213,9 +213,22 @@ pub fn watch_drops(ui: EventLoopProxy<Msg>) {
         }
         CATCHER.store(h.0 as isize, Ordering::Relaxed);
         let mut m = MSG::default();
-        while GetMessageW(&mut m, None, 0, 0).0 > 0 {
+        // полку могли убрать, пока окно создавалось
+        while parts::on(parts::Part::Shelf) && GetMessageW(&mut m, None, 0, 0).0 > 0 {
             DispatchMessageW(&m);
         }
+        CATCHER.store(0, Ordering::Relaxed);
+        let _ = RevokeDragDrop(h);
+        let _ = DestroyWindow(h);
+        OleUninitialize();
+    }
+}
+
+/// Полку убрали: ловушка больше не нужна. Поток спит в ожидании сообщений, пустое его будит.
+pub fn leave() {
+    let h = HWND(CATCHER.load(Ordering::Relaxed) as _);
+    if !h.0.is_null() {
+        let _ = unsafe { PostMessageW(Some(h), WM_NULL, WPARAM(0), LPARAM(0)) };
     }
 }
 

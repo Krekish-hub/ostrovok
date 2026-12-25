@@ -316,7 +316,7 @@ impl Isle {
 
     // ---------- нажатия ----------
 
-    fn sky_set(&mut self, v: Value, ask: bool) {
+    pub(super) fn sky_set(&mut self, v: Value, ask: bool) {
         self.sky_drop(false);
         self.store("sky", v);
         (self.sky.now, self.sky.mood, self.sky.pick, self.sky.towns) = (None, Mood::Wait, false, None);

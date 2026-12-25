@@ -32,6 +32,8 @@ pub enum Part {
     Events,
     /// История игр (`games.rs`).
     Games,
+    /// Модули (`mods.rs`).
+    Mods,
 }
 
 /// Имя кнопки: чья, какая и которая по счёту.
@@ -275,6 +277,7 @@ impl Isle {
             (Part::Yard, name, n) => yard::about(name, n)?,
             (Part::Sky, "where", _) => self.sky_about(),
             (Part::Games, "open", _) => "Сколько играли раньше",
+            (Part::Mods, name, n) => self.mods_about(name, n)?,
             _ => return None,
         })
     }

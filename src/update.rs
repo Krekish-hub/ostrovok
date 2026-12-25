@@ -24,9 +24,13 @@ use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
 
 const RELEASES: &str = "https://github.com/Krekish-hub/ostrovok/releases";
 
-/// Откуда берём выпуски. Проверка подставляет свой адрес.
+/// Откуда берём выпуски. Отладочная сборка на GitHub не ходит никогда: установщик закрыл бы настоящий островок
+/// и открыл его с проверочными настройками. Проверка подставляет свой адрес.
 fn releases() -> String {
-    std::env::var("OSTROVOK_RELEASES").ok().filter(|_| cfg!(debug_assertions)).unwrap_or(RELEASES.into())
+    match cfg!(debug_assertions) {
+        true => std::env::var("OSTROVOK_RELEASES").unwrap_or("http://127.0.0.1:9".into()),
+        false => RELEASES.into(),
+    }
 }
 /// Открытые ключи автора (P-256, X и Y подряд, 128 знаков): подойдёт подпись любым из них. Второй нужен для смены ключа.
 /// Делает ключ и подписывает выпуск `installer/sign.ps1`, сам закрытый ключ с компьютера автора не уходит.

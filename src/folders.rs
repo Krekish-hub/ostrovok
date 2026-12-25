@@ -1,7 +1,7 @@
 //! Наш проводник вместо Проводника Windows. Записи только для этого пользователя (HKCU\Software\Classes),
 //! права администратора не нужны. Папки, которых мы не умеем (Корзина, телефон, Панель управления), остаются за Windows.
 //! Здесь же меню Windows с пунктами чужих программ: оно живёт в отдельном процессе, чтобы их сбой не закрыл островок.
-use crate::{pose, shelf, sys, tasks, view};
+use crate::{parts, pose, shelf, sys, tasks, view};
 use serde_json::{json, Value};
 use std::io::{Read, Write};
 use std::os::windows::process::CommandExt;
@@ -210,6 +210,17 @@ pub fn open(arg: Option<&str>) {
 
 /// Наш проводник из островка и дока: в своём процессе, чтобы закрытое окно не стоило ничего.
 pub fn show(path: &str, picked: &[String]) {
+    // наш проводник убрали: показывает Windows
+    if !parts::on(parts::Part::Files) {
+        return match picked {
+            [] => original(path),
+            // выделить она умеет только один файл
+            [one, ..] => {
+                spare();
+                let _ = Command::new(sys::windows() + "\\explorer.exe").raw_arg(format!("/select,\"{one}\"")).spawn();
+            }
+        };
+    }
     if view::ask(1, path) {
         if !picked.is_empty() {
             view::ask(2, &picked.join("\n"));
@@ -446,6 +457,9 @@ pub fn eye() {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         loop {
             while !ON.load(Ordering::Relaxed) {
+                if !parts::on(parts::Part::Files) {
+                    return CoUninitialize();
+                }
                 std::thread::sleep(Duration::from_millis(1000));
             }
             let mut old = HWND::default();

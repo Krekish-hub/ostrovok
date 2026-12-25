@@ -59,7 +59,7 @@ const PIC: &str = "Q4 5 16 14 2.500M4 16l5-5 5 5 2.500-2.500L20 17O15.500 9 1.30
 const NOTE: &str = "M9 17.500V6l10-2v11.500O6.500 17.500 2.500O16.500 15.500 2.500";
 
 /// Порядок важен: из одинаково подходящих выше тот, что выше здесь.
-pub const PAGES: [Page; 83] = [
+pub const PAGES: [Page; 85] = [
     // сам островок
     i("Живые обои", "обои|фон|заставка|рабочий стол|картинка|wallpaper", Tab::Wall, PIC),
     i("Питомец", "питомец|зверь|облачко|кот|наряд|pet|гуляет|танец|автомат", Tab::Pet, PAW),
@@ -67,6 +67,8 @@ pub const PAGES: [Page; 83] = [
     i("Полка", "файлы|shelf", Tab::Shelf, TRAY),
     i("Вид островка", "цвет|размер|углы|движение|внешний вид|тема|крупнее|скрыть островок|спрятать островок|капелька|в покое", Tab::Look, BRUSH),
     i("Нижняя панель", "док|dock|панель задач|панель внизу|снег|гирлянда", Tab::Dock, PILL),
+    i("Модули", "модуль|части|компоненты|добавить|убрать|удалить|отключить лишнее|облегчить|modules", Tab::Mods, APPS),
+    i("История игр", "игры|сколько играл|время в игре|статистика|games", Tab::Games, GAME),
     i("Отчёт автору", "отчет|журнал|ошибка|сбой|поддержка|report", Tab::Report, PAGE),
     i("Таймер", "таймер|засечь|будильник|timer", Tab::Timer, CLOCK),
     i("Музыка", "плеер|трек|песня|music", Tab::Music, NOTE),
@@ -189,8 +191,8 @@ fn rate(p: &Page, q: &str) -> u32 {
     list.into_iter().map(one).min().unwrap_or(0)
 }
 
-/// Номера страниц в `PAGES`, лучшие первыми. `q` маленькими буквами. `music`: есть ли сейчас вкладка музыки.
-pub fn find(q: &str, music: bool) -> Vec<usize> {
+/// Номера страниц в `PAGES`, лучшие первыми. `q` маленькими буквами. `has`: есть ли сейчас такая вкладка.
+pub fn find(q: &str, has: impl Fn(Tab) -> bool) -> Vec<usize> {
     let q = q.trim().replace('ё', "е");
     // длинное это уже не название страницы
     if !(2..=40).contains(&q.chars().count()) {
@@ -200,7 +202,7 @@ pub fn find(q: &str, music: bool) -> Vec<usize> {
     let mut all: Vec<(u32, usize)> = PAGES
         .iter()
         .enumerate()
-        .filter(|(_, p)| music || p.go != Go::Isle(Tab::Music))
+        .filter(|(_, p)| !matches!(p.go, Go::Isle(t) if !has(t)))
         .map(|(n, p)| (rate(p, &q).max(rate(p, &other)), n))
         .filter(|x| x.0 > 0)
         .collect();
@@ -213,7 +215,7 @@ mod tests {
     use super::*;
 
     fn first(q: &str) -> &'static str {
-        find(q, false).first().map_or("-", |n| PAGES[*n].name)
+        find(q, |t| t != Tab::Music).first().map_or("-", |n| PAGES[*n].name)
     }
 
     #[test]
@@ -225,12 +227,12 @@ mod tests {
             ("вай фай", "Wi-Fi"), ("wi-fi", "Wi-Fi"), ("пин-код", "Варианты входа"), ("панель управления", "Панель управления"), ("диспетчер устройств", "Диспетчер устройств"), ("диспетчер", "Диспетчер задач"), ("драйвера", "Диспетчер устройств"),
             ("место на диске", "Память устройства"), ("колонки", "Звук"), ("микшер", "Громкость приложений"), ("удалённый рабочий стол", "Удалённый рабочий стол"), ("настройки", "Настройки островка"), ("параметры windows", "Параметры Windows"), ("настройки windows", "Параметры Windows"), ("открыть настройки", "Настройки островка"), ("мышь", "Мышь"), ("док", "Нижняя панель"),
         ] {
-            assert_eq!(first(q), want, "{q}: {:?}", find(q, false).iter().map(|n| PAGES[*n].name).collect::<Vec<_>>());
+            assert_eq!(first(q), want, "{q}: {:?}", find(q, |t| t != Tab::Music).iter().map(|n| PAGES[*n].name).collect::<Vec<_>>());
         }
         for q in ["", "з", "йцу", "программа 29", "google chrome", "steam", "муз", "яблоко", "zoom"] {
             assert_eq!(first(q), "-", "{q}");
         }
-        assert_eq!(PAGES[find("музыка", true)[0]].name, "Музыка");
+        assert_eq!(PAGES[find("музыка", |_| true)[0]].name, "Музыка");
     }
 
     #[test]

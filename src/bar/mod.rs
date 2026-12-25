@@ -415,6 +415,8 @@ struct View {
     strip: bool,
     /// Крайняя кнопка «Свернуть всё».
     bare: bool,
+    /// Чьих кнопок не показывать: модуль убрали.
+    off: Vec<String>,
     /// Все значки программ одинаковой формы.
     even: bool,
     front: i64,
@@ -545,7 +547,7 @@ impl View {
         let mut v = View {
             h, shown: false, solid: false, room: None, panes: Vec::new(), pane_k: 1.0, rear: HWND::default(), stale: Vec::new(),
             act, p: None, w: 1500.0, tall: 520.0, z: 0.8, spot, calm, hide: true, grow: GROWS[2], tint: [0x17171bf2, 0x060608f2], blue: 0x6ea8ffff, fill: 0x3b82f6ff, card: 0x0f0f12fa, keep: Value::Null,
-            names: HashMap::new(), pins: Vec::new(), run: Vec::new(), alive: HashSet::new(), aside: Vec::new(), strip: false, bare: false, even: false, front: 0, signs: HashMap::new(), lively: true, stacks: Vec::new(), files: HashMap::new(), fan: Default::default(), groups: HashMap::new(), group: String::new(), into: None, near: None, snow: Default::default(), walk: Default::default(), line: Default::default(), slow: false, zero: now, lang: String::new(), ready: false, gone: false, icons: HashMap::new(), asked: HashMap::new(),
+            names: HashMap::new(), pins: Vec::new(), run: Vec::new(), alive: HashSet::new(), aside: Vec::new(), strip: false, bare: false, off: Vec::new(), even: false, front: 0, signs: HashMap::new(), lively: true, stacks: Vec::new(), files: HashMap::new(), fan: Default::default(), groups: HashMap::new(), group: String::new(), into: None, near: None, snow: Default::default(), walk: Default::default(), line: Default::default(), slow: false, zero: now, lang: String::new(), ready: false, gone: false, icons: HashMap::new(), asked: HashMap::new(),
             items: Vec::new(), order: Vec::new(), born: 0, left: 0.0, width: 0.0, left0: 0.0, width0: 0.0, tight: 1.0,
             over: false, mouse: None, at: (-1.0, -1.0), eye: None, wake: 0.0, drag: None, press: None, hot: None, warm: HashMap::new(), firm: HashMap::new(), hits: Vec::new(),
             up: false, slide: Glide::at(0.0), probe: None, held: None, area: [0; 4],
@@ -616,6 +618,7 @@ impl View {
             self.unpack(m["pins"].as_array().into_iter().flatten().map(text).collect());
         }
         let (look, dock) = (&m["look"], &m["dock"]);
+        self.off = m["off"].as_array().into_iter().flatten().map(text).collect();
         self.lively = dock["live"] != false;
         // при проверках всё новое включают явно
         let plain = crate::view::window::quiet();
@@ -734,7 +737,7 @@ impl View {
             all.extend(self.stacks.iter().cloned());
         }
         all.extend(fixed(&["|3", "#tasks", "#tray", "#lang", "#quick", "#clock", "#bare"]));
-        all.retain(|k| (!self.strip || k != "#tray") && (self.bare || k != "#bare"));
+        all.retain(|k| (!self.strip || k != "#tray") && (self.bare || k != "#bare") && !self.off.contains(k));
         all
     }
 

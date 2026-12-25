@@ -238,6 +238,7 @@ impl Isle {
     /// Строки под программами: окна, настройки, файлы. Файлы последние: они приходят позже, и под курсором ничего не прыгает.
     fn seek_rows(&mut self) {
         let low = self.launch.find.string().trim().to_lowercase();
+        let pages = if low.chars().count() > 1 { pages::find(&low, |t| self.has_tab(t)) } else { Vec::new() };
         let l = &mut self.launch;
         let mut rows = Vec::new();
         let mut put = |what, name: &str, sub: &str, pic: &str| rows.push(Row { what, name: name.into(), sub: sub.into(), pic: pic.into(), head: None, y: 0.0, slide: None });
@@ -246,7 +247,7 @@ impl Isle {
             for w in l.wins.iter().filter(|w| [&low, &other].iter().any(|q| super::matches(&w.title.to_lowercase(), q) > 1)).take(3) {
                 put(What::Win(w.h), &w.title, "", &w.pic);
             }
-            for n in pages::find(&low, self.media) {
+            for n in pages {
                 put(What::Page(n), PAGES[n].name, if matches!(PAGES[n].go, Go::Win(_)) { "Windows" } else { "Островок" }, "");
             }
             for f in &l.seek.files {
@@ -574,7 +575,7 @@ mod tests {
         for q in ["9".repeat(400), "(".repeat(300), "1+".repeat(200) + "1", "😀".repeat(20), "км в ".repeat(50), "1 км в ".repeat(12), "таймер ".repeat(12), "-".repeat(80) + "5", "5%".repeat(40), "корень ".repeat(12) + "4", "2^".repeat(39) + "2", "час ".repeat(20)] {
             for q in [q.clone(), swap(&q), q.chars().rev().collect(), q.chars().take(80).collect(), q.chars().take(39).collect()] {
                 answer(&q);
-                pages::find(&q.to_lowercase(), true);
+                pages::find(&q.to_lowercase(), |_| true);
             }
         }
         assert!(since.elapsed().as_secs() < 2);

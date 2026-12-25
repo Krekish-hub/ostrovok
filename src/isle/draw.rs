@@ -253,7 +253,7 @@ impl Isle {
         x += 32.0;
         for t in [Tab::Home, Tab::Music, Tab::Timer, Tab::Shelf] {
             let name = t.name();
-            if t == Tab::Music && !self.media {
+            if !self.has_tab(t) {
                 continue;
             }
             let count = if t == Tab::Shelf { self.shelf_count() } else { 0 };
@@ -262,13 +262,19 @@ impl Isle {
             all.push((t, r(x, y, w, 30.0)));
             x += w + 2.0;
         }
-        // питомцу тесно: место ему уступают три кнопки со значками
-        let less = if self.pet_on { ((24.0 - (end - 64.0 - x)) / 3.0).clamp(0.0, 13.0) } else { 0.0 };
+        // справа колокольчик и настройки, а убрали уведомления, только настройки
+        let bell = self.has_tab(Tab::Notes);
+        let right = if bell { 64.0 } else { 32.0 };
+        let many = if bell { 3.0 } else { 2.0 };
+        // питомцу тесно: место ему уступают кнопки со значками
+        let less = if self.pet_on { ((24.0 - (end - right - x)) / many).clamp(0.0, 13.0) } else { 0.0 };
         let own = 30.0 - less;
         all[0].1.w = own;
         all[1..].iter_mut().for_each(|b| b.1.x -= less);
-        let gap = r(x - less, y, (end - 64.0 - x + less * 3.0).max(0.0), 30.0);
-        all.push((Tab::Notes, r(end - own * 2.0 - 2.0, y, own, 30.0)));
+        let gap = r(x - less, y, (end - right - x + less * many).max(0.0), 30.0);
+        if bell {
+            all.push((Tab::Notes, r(end - own * 2.0 - 2.0, y, own, 30.0)));
+        }
         all.push((Tab::Settings, r(end - own, y, own, 30.0)));
         (all, gap)
     }
@@ -360,6 +366,7 @@ impl Isle {
                 Tab::Report => self.report_page(p, a),
                 Tab::Sky => self.sky_page(p, a),
                 Tab::Games => self.games_page(p, a),
+                Tab::Mods => self.mods_page(p, a),
             });
             p.pop();
         }

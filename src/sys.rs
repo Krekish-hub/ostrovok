@@ -1,5 +1,5 @@
 //! Всё, что берём из Windows: курсор, батарея, нагрузка, громкость, уведомления, автозапуск.
-use crate::{audio, shelf, startup, Hit, Msg};
+use crate::{audio, parts, shelf, startup, Hit, Msg};
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -143,7 +143,8 @@ pub fn watch_cursor(p: Proxy, area: Arc<Mutex<Hit>>) {
             let pressed = unsafe { GetAsyncKeyState(VK_LBUTTON.0 as i32) } < 0;
             // файл несут к островку: раскрываемся заранее, чтобы в него было легко попасть
             let close = c.x >= a.left - 90 && c.x < a.right + 90 && c.y >= a.top && c.y < a.bottom + 60;
-            let carried = match pressed && !inside {
+            // без полки класть файлы некуда, и ловушку не ставим
+            let carried = match pressed && !inside && parts::on(parts::Part::Shelf) {
                 true if close && (near == 2 || something_dragged()) => 2,
                 // картинки может и не быть. Окном, которое двигает мышь, мы не мешаем: оно держит её само
                 true if now => 1,
@@ -523,7 +524,7 @@ pub fn watch_notifications(p: Proxy) {
     let mut asked = Instant::now();
     let mut seen: Option<HashSet<u32>> = None; // None: первый проход, старые уведомления не показываем
     let mut allowed = None;
-    loop {
+    while parts::on(parts::Part::Notes) {
         let found = (|| -> Result<Vec<UserNotification>> {
             let l = UserNotificationListener::Current()?;
             if l.GetAccessStatus()? != UserNotificationListenerAccessStatus::Allowed
@@ -554,7 +555,7 @@ pub fn watch_notifications(p: Proxy) {
         }
         seen = Some(ids);
         // список уведомлений Windows собирает долго, поэтому спрашиваем его, когда в журнале что-то появилось
-        loop {
+        while parts::on(parts::Part::Notes) {
             sleep(Duration::from_millis(500));
             let now = journal();
             let late = if now.is_some() { 15_000 } else { 700 };

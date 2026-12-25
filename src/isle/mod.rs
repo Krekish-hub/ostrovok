@@ -20,6 +20,7 @@ mod draw;
 mod events;
 mod frost;
 mod games;
+mod mods;
 mod gear;
 mod home;
 mod launch;
@@ -150,8 +151,9 @@ enum Tab {
     Report,
     Sky,
     Games,
+    Mods,
 }
-const TABS: [Tab; 15] = [Tab::Start, Tab::Home, Tab::Music, Tab::Timer, Tab::Shelf, Tab::Notes, Tab::Settings, Tab::Look, Tab::Pet, Tab::Wall, Tab::Dock, Tab::Rings, Tab::Report, Tab::Sky, Tab::Games];
+const TABS: [Tab; 16] = [Tab::Start, Tab::Home, Tab::Music, Tab::Timer, Tab::Shelf, Tab::Notes, Tab::Settings, Tab::Look, Tab::Pet, Tab::Wall, Tab::Dock, Tab::Rings, Tab::Report, Tab::Sky, Tab::Games, Tab::Mods];
 
 impl Tab {
     /// Открывается из настроек: в шапке горят они.
@@ -176,6 +178,7 @@ impl Tab {
             Tab::Report => "Отчёт",
             Tab::Sky => "Погода",
             Tab::Games => "История игр",
+            Tab::Mods => "Модули",
         }
     }
 }
@@ -499,6 +502,7 @@ pub struct Isle {
     yard: yard::Yard,
     sky: sky::Sky,
     games: games::Games,
+    mods: mods::Mods,
     events: events::Events,
 
     pet: Pet,
@@ -527,7 +531,7 @@ impl Isle {
             ui: Ui::default(), pics: Default::default(), grab: None, glow: (0, Tw::at(0.0)), sensing: false, keep: keep.clone(), lite: false, strain: Default::default(), hover: false, press: Tw::at(1.0), down: None, lit: Tw::at(0.0), veil: Tw::at(1.0), mouse: (0.0, 0.0),
             clock: Roll::default(), left: Roll::default(), date: String::new(), vals: Vec::new(), charging: Vec::new(), names: HashMap::new(), rings: None, sys: Value::Null, ring: (Tw::at(0.0), GOOD), timer: None, hand: Tw::at(100.0),
             media: false, playing: false, alive: false, cover: None, bars: [0.2; 4], peak: 1.0, hearing: false,
-            pops: Default::default(), tune: Default::default(), house: Default::default(), loud: Default::default(), launch: Default::default(), shelf: Default::default(), opts: Default::default(), yard: Default::default(), events: Default::default(), sky: Default::default(), games: Default::default(),
+            pops: Default::default(), tune: Default::default(), house: Default::default(), loud: Default::default(), launch: Default::default(), shelf: Default::default(), opts: Default::default(), yard: Default::default(), events: Default::default(), sky: Default::default(), games: Default::default(), mods: Default::default(),
             pet: Pet::new("cloud", "none"), pet_on: true, out: false, love: Map::new(), stroked: (0.0, 0.0), played: -9.0, tapped: -9.0, luck: 0x9e3779b9 ^ std::process::id(),
             #[cfg(debug_assertions)]
             fixed: None,
@@ -599,7 +603,7 @@ impl Isle {
                     Part::Sky => self.sky_due(n),
                     Part::Games => self.games_due(n),
                     Part::Events => self.events_due(n),
-                    Part::Home | Part::Nav | Part::Loud => {}
+                    Part::Home | Part::Nav | Part::Loud | Part::Mods => {}
                 },
                 Due::Nap if self.hover || self.hearing => self.wake(),
                 Due::Nap => {
@@ -737,6 +741,7 @@ impl Isle {
             Tab::Home => (if self.loud.bright.is_none() { 128.0 } else { 164.0 }) + self.home_rows(),
             Tab::Sky => self.sky_tall(),
             Tab::Games => self.games_tall(),
+            Tab::Mods => self.mods_tall(),
             Tab::Music => 190.0,
             // на странице было 120: строка со звуком внизу не помещалась
             Tab::Timer => 146.0,
@@ -803,7 +808,7 @@ impl Isle {
 
     /// Нижняя панель сама настроек не читает: закреплённые программы и вид рассказываем ей.
     fn share(&self) {
-        self.ask(json!({"t": "keep", "pins": self.pref("pins"), "look": self.whole("look"), "dock": self.whole("dock"), "tint": self.paints().json(), "pet": {"id": self.pet.id, "wear": self.pet.wear, "walk": self.pet_on && self.flag("pet.walk", false)}}));
+        self.ask(json!({"t": "keep", "pins": self.pref("pins"), "look": self.whole("look"), "dock": self.whole("dock"), "tint": self.paints().json(), "pet": {"id": self.pet.id, "wear": self.pet.wear, "walk": self.pet_on && self.flag("pet.walk", false)}, "off": self.gone_tools()}));
     }
 
     /// Краски от того, что сейчас на столе: от живых обоев или от картинки Windows.
@@ -906,7 +911,11 @@ impl Isle {
 
     /// Раскрыть на вкладке.
     fn show(&mut self, tab: Tab) {
-        if tab.inner() && !self.tab.inner() {
+        if tab == Tab::Mods {
+            self.from = Tab::Settings;
+        } else if tab.inner() && self.open && self.tab == Tab::Mods {
+            self.from = Tab::Mods;
+        } else if tab.inner() && !self.tab.inner() {
             self.from = if self.open && self.tab == Tab::Home { Tab::Home } else { Tab::Settings };
         }
         if self.tab != tab || !self.open {
@@ -916,6 +925,7 @@ impl Isle {
         self.never(Due::Pop);
         match tab {
             Tab::Games => self.games_open(),
+            Tab::Mods => self.mods_open(),
             Tab::Notes => self.notes_seen(),
             Tab::Shelf => self.shelf_check(),
             // точка «от обоев» показывает настоящий цвет ещё до выбора
@@ -1443,6 +1453,7 @@ impl Isle {
             Part::Yard => self.yard_click(k),
             Part::Sky => self.sky_click(k),
             Part::Games => self.games_click(k),
+            Part::Mods => self.mods_click(k),
             Part::Events => self.events_click(k),
         }
         self.live = true;
@@ -1477,6 +1488,7 @@ impl Isle {
             Part::Options => self.options_scroll(k, d),
             Part::Yard => self.yard_scroll(k, d),
             Part::Games => self.games_scroll(d),
+            Part::Mods => self.mods_scroll(d),
             _ => {}
         }
         self.live = true;
@@ -1530,6 +1542,11 @@ impl Isle {
                 self.near = self.shelf.hint || on;
                 self.go();
             }
+            // полки нет: свой файл (отчёт, вид) показываем в папке
+            "drop" if !self.has("shelf") && (v["style"] == true || v["report"] == true) => {
+                self.report_says(None, 0.0);
+                self.ask(json!({"t": "events", "do": "reveal", "path": v["paths"][0]}));
+            }
             // чужой вид не хранят, а надевают
             "drop" if v["style"] != true && v["paths"].as_array().is_some_and(|l| l.len() == 1 && l[0].as_str().is_some_and(style::is)) => {
                 (self.shelf.hint, self.near, self.over) = (false, false, false);
@@ -1578,6 +1595,7 @@ impl Isle {
                 }
             }
             "sense" => ["temp", "gpu", "fan", "vram", "disk"].into_iter().for_each(|id| self.gauge(id, n(id), None)),
+            "mouse" | "keys" | "phones" if !v["v"].is_null() && !self.has("cells") => {}
             "mouse" | "keys" | "phones" if v["asleep"] != true => {
                 let Some(id) = cells::CELLS.into_iter().find(|id| v["t"] == *id) else { return };
                 self.charging.retain(|c| *c != id);
@@ -1668,7 +1686,7 @@ impl Isle {
         if self.scene == Open || self.views[Open as usize].busy(now) {
             busy |= self.pages.iter().any(|v| v.busy(now));
         }
-        busy |= self.pops_step(dt) | self.tune_step(dt) | self.home_step(dt) | self.launch_step(dt) | self.shelf_step(dt) | self.options_step(dt) | self.yard_step(dt) | self.events_step(dt) | self.games_step(dt);
+        busy |= self.pops_step(dt) | self.tune_step(dt) | self.home_step(dt) | self.launch_step(dt) | self.shelf_step(dt) | self.options_step(dt) | self.yard_step(dt) | self.events_step(dt) | self.games_step(dt) | self.mods_step(dt);
         let (a, b) = (self.dye.0, self.dye.1);
         if (self.look.bg, self.look.main, self.look.shelf) != (b.bg, b.main, b.shelf) {
             let k = self.dye.2.x(now);

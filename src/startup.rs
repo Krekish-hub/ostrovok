@@ -1,6 +1,6 @@
 //! Автозагрузка: те же места и те же отметки «выключено», что у диспетчера Windows, поэтому они всегда совпадают.
 //! Здесь же замена системного диспетчера нашим и всё, для чего нужны права администратора.
-use crate::{manage, start, tasks};
+use crate::{manage, parts, start, tasks};
 use serde_json::{json, Value};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -471,7 +471,13 @@ pub fn watch() {
     unsafe {
         let (Ok(call), Ok(_answer)) = (CreateEventW(None, false, false, CALL), CreateEventW(None, false, false, ANSWER)) else { return };
         while WaitForSingleObject(call, INFINITE) == WAIT_OBJECT_0 {
-            manage::open();
+            if parts::on(parts::Part::Tasks) {
+                manage::open();
+            } else {
+                // наш убрали: помощник пусть не ждёт, откроется настоящий
+                shown();
+                real();
+            }
         }
     }
 }

@@ -267,7 +267,18 @@ impl Isle {
 
     // ---------- уведомления ----------
 
+    /// Модуль убрали: список и число в шапке больше не нужны.
+    pub(super) fn notes_drop(&mut self) {
+        let gone: Vec<String> = std::mem::take(&mut self.pops.list).into_iter().filter_map(|n| n.icon).collect();
+        self.pics.keep(|id| !gone.iter().any(|g| g == id));
+        self.pops.new = 0;
+    }
+
     fn noted(&mut self, v: &Value) {
+        // последнее могло прийти, когда модуль уже убрали
+        if !self.has("notes") {
+            return;
+        }
         let s = |k: &str| v[k].as_str().unwrap_or("").to_string();
         let n = News { app: s("app"), title: s("title"), text: s("text"), at: self.time().clock(), icon: v["icon"].as_str().map(String::from) };
         self.pops.list.insert(0, n.clone());

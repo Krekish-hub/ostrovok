@@ -20,6 +20,7 @@ mod manage;
 mod log;
 mod media;
 mod paint;
+mod parts;
 mod piles;
 mod played;
 mod pose;
@@ -311,6 +312,7 @@ fn main() {
     let mut size = (140.0, 34.0, 0.0);
     // место, экран и размер нужны раньше самого островка: иначе он появился бы посередине и перепрыгнул
     let own = prefs::all();
+    parts::read(&own);
     SHIFT.store(own.get("shift").and_then(Value::as_f64).unwrap_or(0.0) as i32, Ordering::Relaxed);
     *SCREEN.lock().unwrap() = own.get("screen").and_then(Value::as_str).unwrap_or_default().into();
     set_zoom(isle::zoom(&own));
@@ -430,7 +432,7 @@ fn main() {
                     spawn(&proxy, "sys watch_system", sys::watch_system);
                     spawn(&proxy, "sys watch_volume", sys::watch_volume);
                     spawn(&proxy, "audio watch", audio::watch);
-                    spawn(&proxy, "cells watch", cells::watch);
+
                     spawn(&proxy, "sensors watch", sensors::watch);
                     spawn(&proxy, "game heat", |_| game::heat());
                     spawn(&proxy, "tint", tint::watch);
@@ -439,7 +441,7 @@ fn main() {
                     spawn(&proxy, "dock watch_cursor", |_| dock::watch_cursor());
                     spawn(&proxy, "startup watch", |_| startup::watch());
                     spawn(&proxy, "folders", |_| folders::watch());
-                    spawn(&proxy, "folders eye", |_| folders::eye());
+
                     if let Some((wanted, commands, files, updates, starts, hides, docks)) = queues.take() {
                         spawn(&proxy, "dock", move |_| dock::watch(docks));
                         spawn(&proxy, "taskbar", move |p| taskbar::watch(p, hides));
@@ -449,8 +451,7 @@ fn main() {
                         spawn(&proxy, "bright", move |p| bright::watch(p, wanted));
                         spawn(&proxy, "media", move |p| media::watch(p, commands));
                     }
-                    spawn(&proxy, "sys watch_notifications", sys::watch_notifications);
-                    spawn(&proxy, "shelf watch_drops", shelf::watch_drops);
+                    parts::start(&proxy);
                 }
                 "rect" => {
                     OPEN.store(v["open"] == true, Ordering::Relaxed);
@@ -571,7 +572,11 @@ fn main() {
                 }
                 "tasks" => {
                     let boot = v["boot"] == true;
-                    std::thread::spawn(move || manage::open_at(boot));
+                    std::thread::spawn(move || match parts::on(parts::Part::Tasks) {
+                        true => drop(manage::open_at(boot)),
+                        false if boot => sys::open("ms-settings:startupapps"),
+                        false => startup::real(),
+                    });
                 }
                 // строка поиска: файлы, настройки Windows, буфер обмена
                 "seek" => find::heard(&v),
@@ -701,7 +706,10 @@ fn main() {
                     move_to(&mut at);
                     *hit.lock().unwrap() = hit_area(&at, size);
                 }
-                "keeps" => prefs::heard(&v),
+                "keeps" => {
+                    prefs::heard(&v);
+                    parts::heard(&v, &proxy);
+                }
                 "style" => {
                     std::thread::spawn(move || {
                         if let Some(path) = v["open"].as_str() {
