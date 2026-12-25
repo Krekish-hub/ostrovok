@@ -413,10 +413,10 @@ mod tests {
         let v = forecast(&Spot { lat: 55.75, lon: 37.62, name: "Москва".into(), rough: false }).unwrap();
         println!("{v}");
         assert!(v["hours"].as_array().unwrap().len() >= 16 && v["days"].as_array().unwrap().len() == 6);
-        // четверти часа для «Скоро дождь»: идут подряд, первая уже началась
+        // четверти часа для «Скоро дождь»: идут подряд, и нынешняя среди них. Самая первая бывает и прошедшей
         let wet: Vec<f64> = v["wet"].as_array().unwrap().iter().map(|w| w[0].as_f64().unwrap()).collect();
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs_f64() * 1e3;
-        assert!(wet.len() >= 8 && wet.windows(2).all(|w| w[1] - w[0] == 900e3) && (wet[0] - now).abs() < 1000e3, "{wet:?}");
+        assert!(wet.len() >= 8 && wet.windows(2).all(|w| w[1] - w[0] == 900e3) && wet.iter().any(|w| (0.0..900e3).contains(&(now - w))), "{now} {wet:?}");
         assert!(!find("Малаховка")["list"].as_array().unwrap().is_empty());
     }
 }
