@@ -461,8 +461,11 @@ impl Isle {
             (t, true) => format!("≈ {t}"),
             (t, false) => t.to_string(),
         };
+        let room = a.right() - x - 36.0;
         let more = f!("Ощущается {}, ветер {} м/с", "Feels like {}, wind {} m/s", deg(n.feel), n.wind);
-        lines(p, (x, a.y + 31.0), a.right() - x - 36.0, &[(&place, TEXT.size(140).bold(), INK), (meaning(n.code).1, TEXT, DIM), (&more, SMALL, DIM)]);
+        // в мороз и ветер чисел больше: короче, но целиком
+        let more = if p.exact(&more, SMALL) > room { f!("Как {}, ветер {} м/с", "Like {}, wind {} m/s", deg(n.feel), n.wind) } else { more };
+        lines(p, (x, a.y + 31.0), room, &[(&place, TEXT.size(140).bold(), INK), (meaning(n.code).1, TEXT, DIM), (&more, SMALL, DIM)]);
         self.sky_where(p, a);
         // по часам, через один
         let card = r(a.x, a.y + 74.0, a.w, CARD);
