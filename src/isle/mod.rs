@@ -728,7 +728,7 @@ impl Isle {
                 0 => 104.0,
                 n => n as f32 * 86.0 + 50.0,
             },
-            Tab::Home => (if self.loud.bright.is_none() { 128.0 } else { 164.0 }) + if self.sky_on() { 38.0 } else { 0.0 } + if self.spare_cells().is_empty() { 0.0 } else { 38.0 },
+            Tab::Home => (if self.loud.bright.is_none() { 128.0 } else { 164.0 }) + self.home_rows(),
             Tab::Sky => self.sky_tall(),
             Tab::Music => 190.0,
             // на странице было 120: строка со звуком внизу не помещалась
@@ -744,6 +744,15 @@ impl Isle {
             Tab::Dock => 185.0,
             Tab::Rings => 32.0 + 51.0 * self.vals.len().div_ceil(3) as f32,
             Tab::Report => self.report_tall(),
+        }
+    }
+
+    /// Сколько места в «Обзоре» занимают строки с зарядом и погодой. Когда есть обе, стоят плотнее: иначе тень не помещается в окно.
+    fn home_rows(&self) -> f32 {
+        match (self.sky_on(), self.spare_cells().is_empty()) {
+            (true, false) => 72.0,
+            (false, true) => 0.0,
+            _ => 38.0,
         }
     }
 
