@@ -58,7 +58,7 @@ fn rich(name: &'static str) -> Option<Film> {
     let rich = json!({"pet": true, "pet.id": "cat", "sky": {"on": true, "auto": true}, "clip": true, "shot": true, "hours": true, "jot": true, "focus": true, "wall": {"id": "waves", "tone": 1}, "rings": ["cpu", "ram", "batt"]});
     let mut f = Film::new(name, rich)?;
     f.tell(json!({"t": "sys", "cpu": 30, "ram": 50, "batt": 80, "ac": true}));
-    f.tell(json!({"t": "sense", "temp": 61, "gpu": 40, "fan": 35, "vram": 52, "disk": 47}));
+    f.tell(json!({"t": "sense", "temp": 61, "gpu": 40, "fan": 35, "vram": 52, "disk": 47, "net": [12.4, 0.3]}));
     f.tell(json!({"t": "mouse", "v": 60, "name": "MX"}));
     f.tell(json!({"t": "phones", "v": 45, "name": "WH"}));
     f.tell(json!({"t": "vol", "v": 45}));
@@ -122,6 +122,12 @@ fn moods(name: &'static str) -> Option<Vec<String>> {
     f.shot("page-music-on");
     f.i.show(Tab::Home);
     f.shot("page-home-song");
+    f.tell(json!({"t": "keeps", "k": "rings", "v": ["net", "gpu", "fan", "phones"]}));
+    f.shot("page-home-net");
+    f.tell(json!({"t": "keeps", "k": "rings", "v": ["cpu", "net"]}));
+    f.shot("page-home-net-two");
+    f.i.show(Tab::Rings);
+    f.shot("page-rings-net");
     f.i.show(Tab::Focus);
     f.i.focus_go();
     f.shot("page-focus-on");

@@ -122,7 +122,7 @@ static KNOBS: [Knob; 45] = [
     knob("round", Tab::Look, L("Углы", "Corners"), NONE, "скругление|круглые|острые|rounded|sharp", Pick(&[L("Круглые", "Round"), L("Мягкие", "Soft")], |i| Isle::chosen(&i.whole("look"), "round", 2, 0))),
     knob("light", Tab::Look, L("Свет под мышкой", "Glow under cursor"), L("Пятно идёт за курсором", "It follows the cursor"), "блик|подсветка|свечение|курсор|highlight|light", Pick(&[L("Нет", "None"), L("Слабый", "Faint"), L("Яркий", "Bright")], |i| Isle::chosen(&i.whole("look"), "light", 3, 1))),
     knob("move", Tab::Look, L("Движение", "Motion"), L("Насколько всё пружинит", "How springy it feels"), "анимации|пружина|плавность|скорость|animation|spring|smooth|speed", Pick(&[L("Ровное", "Smooth"), L("Живое", "Lively"), L("Упругое", "Springy")], |i| Isle::chosen(&i.whole("look"), "move", 3, 1))),
-    knob("to", Tab::Look, L("Кружки", "Rings"), NONE, "кольца|процессор|память|температура|видеокарта|датчики|заряд|обзор|cpu|memory|temperature|gpu|sensors|gauges|battery|overview", Go(Tab::Rings, "", 0, |i| {
+    knob("to", Tab::Look, L("Кружки", "Rings"), NONE, "кольца|процессор|память|температура|видеокарта|датчики|заряд|обзор|скорость сети|cpu|memory|temperature|gpu|sensors|gauges|battery|overview|network speed", Go(Tab::Rings, "", 0, |i| {
         (i.shown_rings().into_iter().map(|id| ui::gauge_name(id).0).collect::<Vec<_>>().join(", "), false)
     })),
     knob("style", Tab::Look, L("Весь вид одним файлом", "The whole look in one file"), L("Цвета, форма, питомец и обои", "Colors, shape, pet and wallpaper"), "поделиться|отдать другу|экспорт|share|export|friend", Push(|_| (t!("Отдать другу", "Share").into(), false))),

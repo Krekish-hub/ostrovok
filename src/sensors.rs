@@ -1,7 +1,8 @@
 //! Датчики для кружков: видеокарта NVIDIA (библиотека драйвера nvml.dll), остальные видеокарты (`card.rs`)
-//! и заполненность системного диска.
+//! заполненность системного диска и скорость сети (`flow.rs`).
 //! Температуру процессора и кулеры корпуса Windows без драйвера с правами администратора не отдаёт.
 use crate::card::Card;
+use crate::flow::Flow;
 use crate::sys::Flag;
 use crate::Msg;
 use serde_json::{json, Value};
@@ -9,7 +10,7 @@ use std::ffi::c_void;
 use std::io::{BufRead, BufReader, Write};
 use std::os::windows::process::CommandExt;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use tao::event_loop::EventLoopProxy;
 use windows::core::{s, w, PCSTR};
@@ -19,6 +20,8 @@ use windows::Win32::System::LibraryLoader::*;
 
 /// Интерфейсу сейчас нужны эти показания.
 pub static WANTED: Flag = Flag::new();
+/// И видеокарта тоже. Ради одной сети или диска её помощника не держим.
+pub static VIDEO: AtomicBool = AtomicBool::new(false);
 
 type Dev = *mut c_void;
 #[repr(C)]
@@ -189,29 +192,40 @@ impl Video {
     }
 }
 
+/// Насколько заполнен системный диск, в процентах.
+fn disk() -> Option<u64> {
+    let root: Vec<u16> = std::env::var("SystemDrive").unwrap_or("C:".into()).encode_utf16().chain([92, 0]).collect();
+    let (mut all, mut free) = (0, 0);
+    unsafe { GetDiskFreeSpaceExW(windows::core::PCWSTR(root.as_ptr()), None, Some(&mut all), Some(&mut free)) }.ok()?;
+    percent(all.saturating_sub(free), all)
+}
+
 pub fn read(card: &mut Video) -> Value {
     let mut v = card.read().unwrap_or(json!({}));
-    let mut disk = None;
-    unsafe {
-        let root: Vec<u16> = std::env::var("SystemDrive").unwrap_or("C:".into()).encode_utf16().chain([92, 0]).collect();
-        let (mut all, mut free) = (0, 0);
-        if GetDiskFreeSpaceExW(windows::core::PCWSTR(root.as_ptr()), None, Some(&mut all), Some(&mut free)).is_ok() {
-            disk = percent(all.saturating_sub(free), all);
-        }
-    }
     v["t"] = json!("sense");
-    v["disk"] = json!(disk);
+    v["disk"] = json!(disk());
     v
 }
 
 pub fn watch(p: EventLoopProxy<Msg>) {
+    /// Островок часто открывают несколько раз подряд, поэтому помощника отпускаем не сразу.
+    const KEEP: Duration = Duration::from_secs(20);
     let mut sent = Value::Null;
-    let mut card: Option<Video> = None;
+    let mut card: Option<(Video, Instant)> = None;
+    let mut flow = Flow::default();
     std::thread::sleep(Duration::from_secs(3)); // не мешаем запуску
     loop {
-        // первый раз читаем сразу: интерфейсу нужно знать, что вообще есть; в игре на весь экран не читаем
-        if sent.is_null() || WANTED.get() && !crate::HIDDEN.load(Ordering::Relaxed) {
-            let v = read(card.get_or_insert_default());
+        // первый раз читаем сразу и всё: интерфейсу нужно знать, что вообще есть; в игре на весь экран не читаем
+        let first = sent.is_null();
+        if first || WANTED.get() && !crate::HIDDEN.load(Ordering::Relaxed) {
+            let mut v = if first || VIDEO.load(Ordering::Relaxed) {
+                let card = card.get_or_insert_with(|| (Video::default(), Instant::now()));
+                card.1 = Instant::now();
+                read(&mut card.0)
+            } else {
+                json!({"t": "sense", "part": true, "disk": disk()})
+            };
+            v["net"] = json!(flow.read());
             if v != sent {
                 if p.send_event(Msg::ToUi(v.clone())).is_err() {
                     return;
@@ -219,15 +233,13 @@ pub fn watch(p: EventLoopProxy<Msg>) {
                 sent = v;
             }
         }
+        if card.as_ref().is_some_and(|c| c.1.elapsed() >= KEEP) {
+            card = None;
+        }
         if WANTED.get() {
             std::thread::sleep(Duration::from_secs(2));
-        } else if card.is_some() {
-            // островок часто открывают несколько раз подряд, поэтому отпускаем помощника не сразу
-            if !WANTED.wait(Some(Duration::from_secs(20))) {
-                card = None;
-            }
         } else {
-            WANTED.wait(None);
+            WANTED.wait(card.is_some().then_some(KEEP));
         }
     }
 }

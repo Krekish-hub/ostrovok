@@ -259,6 +259,7 @@ pub fn gauge_name(id: &str) -> (&'static str, &'static str) {
         "fan" => (t!("Кулер", "Fan"), ""),
         "vram" => ("VRAM", ""),
         "disk" => (t!("Диск", "Disk"), ""),
+        "net" => (t!("Сеть", "Network"), ""),
         "mouse" => (t!("Мышь", "Mouse"), ""),
         "keys" => (t!("Клавиши", "Keyboard"), ""),
         "phones" => (t!("Наушники", "Headset"), ""),

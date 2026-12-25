@@ -433,7 +433,7 @@ impl Isle {
 
     fn ring_card(&mut self, p: &mut Paint, a: R, n: usize, on: bool) {
         let (key, id) = (Key(Part::Options, "pick", n), GAUGES[n]);
-        let Some((v, c)) = self.vals.iter().find(|g| g.0 == id).map(|g| (g.1.v, g.1.tone)) else { return };
+        let Some((v, c, net)) = self.vals.iter().find(|g| g.0 == id).map(|g| (g.1.v, g.1.tone, g.1.net)) else { return };
         self.ui.hit(a, key, Kind::Push);
         let sink = self.ui.sink(key, 0.95);
         let k = self.ui.tw(key, 0, on as u8 as f32, 0.25, EASE);
@@ -451,10 +451,15 @@ impl Isle {
         p.alpha = was * (0.5 + 0.5 * k);
         p.push(at, (grown, grown), (0.0, 0.0));
         const SIDE: f32 = 30.0 / 36.0;
-        p.arc(at, 15.5 * SIDE, 1.0, FILL, 3.4 * SIDE);
-        p.arc(at, 15.5 * SIDE, part.clamp(0.0, 1.0), c, 3.4 * SIDE);
+        if let Some([_, up]) = net {
+            let up = self.ui.tw(key, 4, rush(up), 0.7, OUT) / 100.0;
+            home::halves(p, at, SIDE, (part, c), up, 3.4);
+        } else {
+            p.arc(at, 15.5 * SIDE, 1.0, FILL, 3.4 * SIDE);
+            p.arc(at, 15.5 * SIDE, part.clamp(0.0, 1.0), c, 3.4 * SIDE);
+        }
         let s = TEXT.size(110).bold().num().show();
-        p.text(&format!("{v}{unit}"), S { align: Align::Mid, ..s }, r(at.0 - 20.0, at.1 - 10.0 - draw::lift(s), 40.0, 20.0), ink);
+        p.text(&net.map_or_else(|| format!("{v}{unit}"), |n| quick(n[0])), S { align: Align::Mid, ..s }, r(at.0 - 20.0, at.1 - 10.0 - draw::lift(s), 40.0, 20.0), ink);
         p.pop();
         p.alpha = was;
         say(p, name, SMALL, r(a.x + 45.0, a.y, a.w - 53.0, a.h), ink);

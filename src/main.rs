@@ -16,6 +16,7 @@ mod events;
 mod field;
 mod files;
 mod find;
+mod flow;
 mod folders;
 mod game;
 mod hours;
@@ -545,7 +546,10 @@ fn main() {
                     isle::roam::Host::hang(&mut pal, &v, spot(&window).map(|s| (s, at.x)), move |v| drop(ask.send_event(Msg::Ipc(v))));
                 }
                 "pal" => to_ui(v),
-                "sense" => sensors::WANTED.set(v["on"] == true),
+                "sense" => {
+                    sensors::VIDEO.store(v["video"] == true, Ordering::Relaxed);
+                    sensors::WANTED.set(v["on"] == true);
+                }
                 "tint" => tint::WANTED.set(true),
                 "mute" => sys::set_mute(v["on"].as_bool().unwrap_or(false)),
                 "autostart" => {

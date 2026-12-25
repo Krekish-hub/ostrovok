@@ -33,15 +33,18 @@ struct Hoop {
     id: &'static str,
     v: Tw,
     tone: (C, C, Tw),
+    /// Отдача, когда это сеть.
+    up: Tw,
 }
 
 impl Hoop {
     fn at(id: &'static str, g: &Gauge) -> Hoop {
-        Hoop { id, v: Tw::at(g.v), tone: (g.tone, g.tone, Tw::at(1.0)) }
+        Hoop { id, v: Tw::at(g.v), tone: (g.tone, g.tone, Tw::at(1.0)), up: Tw::at(g.net.map_or(0.0, |n| rush(n[1]))) }
     }
 
     fn go(&mut self, now: f64, g: &Gauge) {
         self.v.go(now, g.v, 0.7, 0.0, OUT);
+        self.up.go(now, g.net.map_or(0.0, |n| rush(n[1])), 0.7, 0.0, OUT);
         if self.tone.1 != g.tone {
             let mut k = Tw::at(0.0);
             k.go(now, 1.0, 0.3, 0.0, EASE);
@@ -54,7 +57,20 @@ impl Hoop {
     }
 
     fn busy(&self, now: f64) -> bool {
-        self.v.busy(now) || self.tone.2.busy(now)
+        self.v.busy(now) || self.up.busy(now) || self.tone.2.busy(now)
+    }
+}
+
+/// Кружок сети из двух половин: правая заполняется вниз, это загрузка, левая вверх, это отдача. `k`: во сколько раз крупнее 36 точек.
+pub(super) fn halves(p: &mut Paint, at: (f32, f32), k: f32, down: (f32, C), up: f32, bold: f32) {
+    // просветы сверху и снизу, градусы
+    const GAP: f32 = 22.0;
+    let long = (180.0 - GAP) / 360.0;
+    for (from, part, c) in [(0.0, down.0, down.1), (180.0, up, UPWARD)] {
+        p.spin(at, from + GAP / 2.0);
+        p.arc(at, 15.5 * k, long, FILL, bold * k);
+        p.arc(at, 15.5 * k, long * part.clamp(0.002, 1.0), c, bold * k);
+        p.pop();
     }
 }
 
@@ -238,13 +254,22 @@ impl Isle {
             let hoop = &mut self.house.rings[at];
             hoop.go(now, g);
             self.live |= hoop.busy(now);
-            let (part, c) = (hoop.v.x(now) / 100.0 * sweep, hoop.tone(now));
+            let (part, up, c) = (hoop.v.x(now) / 100.0 * sweep, hoop.up.x(now) / 100.0 * sweep, hoop.tone(now));
             // кружки всплывают по очереди
             let (k, by) = self.rise(went, 0.06 + n as f32 * 0.05, 0.55);
             p.alpha = was * k;
             let ((name, unit), k, x) = (ui::gauge_name(id), side / 36.0, x + side / 2.0 + n as f32 * (side + gap));
             let half = p.snap(y) + side / 2.0;
             let mid = (x, half + by);
+            if let Some([down, upped]) = g.net {
+                halves(p, mid, k, (part, c), up, 3.0);
+                // сверху загрузка, снизу отдача, каждая цветом своей половины
+                let s = TEXT.size(120).bold().num().show().mid();
+                line(p, &quick(down), s, r(x - 30.0, half - 14.6, 60.0, 15.6), by, mix(c, INK, 0.35));
+                line(p, &quick(upped), s, r(x - 30.0, half - 1.4, 60.0, 15.6), by, mix(UPWARD, INK, 0.35));
+                line(p, t!("МБ/с", "MB/s"), TEXT.size(size).mid(), r(x - 40.0, y + side + 5.0, 80.0, tall - side - 5.0), by, DIM);
+                continue;
+            }
             p.arc(mid, 15.5 * k, 1.0, FILL, 3.0 * k);
             // при нуле остаётся точка: видно, откуда кружок растёт
             p.arc(mid, 15.5 * k, part.clamp(0.0005, 1.0), c, 3.0 * k);

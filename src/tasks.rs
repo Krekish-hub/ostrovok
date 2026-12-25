@@ -9,7 +9,6 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use windows::core::{w, BOOL, HSTRING, PCWSTR, PWSTR};
 use windows::Win32::Foundation::*;
-use windows::Win32::NetworkManagement::IpHelper::{FreeMibTable, GetIfTable2};
 use windows::Win32::Storage::FileSystem::*;
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::Registry::*;
@@ -337,17 +336,7 @@ fn disk(h: HANDLE) -> Option<(i64, i64, i64, i64)> {
 }
 
 fn net() -> (u64, u64) {
-    unsafe {
-        let mut t = std::ptr::null_mut();
-        if GetIfTable2(&mut t).0 != 0 {
-            return (0, 0);
-        }
-        let rows = std::slice::from_raw_parts((*t).Table.as_ptr(), (*t).NumEntries as usize);
-        // только настоящие адаптеры: виртуальные посчитали бы то же самое второй раз
-        let sum = rows.iter().filter(|r| r.InterfaceAndOperStatusFlags._bitfield & 1 != 0).fold((0, 0), |a, r| (a.0 + r.InOctets, a.1 + r.OutOctets));
-        FreeMibTable(t as _);
-        sum
-    }
+    crate::flow::cards().iter().fold((0, 0), |a, c| (a.0 + c.down, a.1 + c.up))
 }
 
 fn totals(drive: Option<HANDLE>) -> Totals {

@@ -345,10 +345,32 @@ impl Roll {
 struct Gauge {
     v: f32,
     tone: C,
+    /// Сеть: загрузка и отдача, МБ/с.
+    net: Option<[f32; 2]>,
+}
+
+/// Отдача в кружке сети.
+const UPWARD: C = 0xff9d7aff;
+
+/// Скорость как доля кружка, в процентах. Шкала не прямая: 0,1 МБ/с это четверть, 1 половина, 100 весь кружок.
+/// На прямой всё, кроме самых больших загрузок, было бы точкой у начала.
+fn rush(mb: f32) -> f32 {
+    ((mb.max(0.01) * 100.0).log10() * 25.0).min(100.0)
+}
+
+/// «0,3», «12»: МБ/с.
+fn quick(mb: f32) -> String {
+    if mb < 0.05 {
+        "0".into()
+    } else if mb < 9.95 {
+        format!("{mb:.1}").replace('.', t!(",", "."))
+    } else {
+        format!("{mb:.0}")
+    }
 }
 
 /// Имена показаний в том порядке, в каком их предлагают настройки.
-const GAUGES: [&str; 11] = ["cpu", "ram", "temp", "gpu", "fan", "vram", "disk", "mouse", "keys", "phones", "batt"];
+const GAUGES: [&str; 12] = ["cpu", "ram", "temp", "gpu", "fan", "vram", "disk", "net", "mouse", "keys", "phones", "batt"];
 
 fn tone(id: &str, v: f32) -> C {
     let full = |c| if v >= 90.0 { WARN } else { c };
@@ -360,6 +382,7 @@ fn tone(id: &str, v: f32) -> C {
         "fan" => 0x8fd3ffff,
         "vram" => full(0xffd166ff),
         "disk" => full(0xc3c7d1ff),
+        "net" => 0x8f9bffff,
         "mouse" | "keys" | "phones" => if v <= 15.0 { WARN } else if v < 30.0 { AMBER } else { GOOD },
         _ => GOOD,
     }
@@ -501,7 +524,8 @@ pub struct Isle {
     /// Цветной свет слева за содержимым.
     glow: (C, Tw),
     /// Датчики видеокарты и диска опрашивают.
-    sensing: bool,
+    /// Просим ли показания датчиков и нужна ли среди них видеокарта.
+    sensing: (bool, bool),
     /// Все настройки из `island.json`.
     keep: Map<String, Value>,
     /// Без размытия и мягких теней: компьютеру тяжело.
@@ -584,7 +608,7 @@ impl Isle {
             h, spot, act, still, born: Instant::now(), now: 0.0, last: 0.0, p: None, live: true, easy: 1, eyes: 1, calm: 1, shown: false, solid: false, due: Vec::new(),
             look: Look::read(&Value::Null, tint::GRAY), tint: tint::GRAY, dye: (Look::read(&Value::Null, tint::GRAY), Look::read(&Value::Null, tint::GRAY), Tw::at(1.0)), edge: Tw::at(0.0), frost: None, clear: !frost::allowed(), w: Spring::at(140.0), tall: Spring::at(34.0), round: Spring::at(17.0), sat: Spring::at(0.0), force: (260.0, 23.0),
             scene: Idle, tab: Tab::Home, from: Tab::Settings, trail: Vec::new(), open: false, pop: None, near: false, over: false, views: SCENES.map(|s| View::new(s == Idle)), pages: TABS.map(|t| Page::new(t == Tab::Home)),
-            ui: Ui::default(), pics: Default::default(), grab: None, glow: (0, Tw::at(0.0)), sensing: false, keep: keep.clone(), lite: false, strain: Default::default(), hover: false, press: Tw::at(1.0), down: None, lit: Tw::at(0.0), veil: Tw::at(1.0), mouse: (0.0, 0.0),
+            ui: Ui::default(), pics: Default::default(), grab: None, glow: (0, Tw::at(0.0)), sensing: (false, false), keep: keep.clone(), lite: false, strain: Default::default(), hover: false, press: Tw::at(1.0), down: None, lit: Tw::at(0.0), veil: Tw::at(1.0), mouse: (0.0, 0.0),
             clock: Roll::default(), left: Roll::default(), date: String::new(), feast: None, vals: Vec::new(), charging: Vec::new(), names: HashMap::new(), rings: None, sys: Value::Null, ring: (Tw::at(0.0), GOOD), timer: None, hand: Tw::at(100.0),
             media: false, playing: false, alive: false, cover: None, bars: [0.2; 4], peak: 1.0, hearing: false,
             pops: Default::default(), tune: Default::default(), house: Default::default(), loud: Default::default(), launch: Default::default(), shelf: Default::default(), opts: Default::default(), knobs: Default::default(), yard: Default::default(), events: Default::default(), sky: Default::default(), games: Default::default(), hours: Default::default(), mods: Default::default(), focus: Default::default(), clip: Default::default(), jot: Default::default(), meet: Default::default(), mixer: Default::default(), code: Default::default(), shot: Default::default(),
@@ -788,7 +812,7 @@ impl Isle {
         let sensing = self.wants_sense();
         if sensing != self.sensing {
             self.sensing = sensing;
-            self.ask(json!({"t": "sense", "on": sensing}));
+            self.ask(json!({"t": "sense", "on": sensing.0, "video": sensing.1}));
         }
         self.settle();
         self.tune_scene();
@@ -861,12 +885,16 @@ impl Isle {
         }
     }
 
-    /// Датчики видеокарты и диска опрашиваем, только пока они на виду.
-    fn wants_sense(&self) -> bool {
-        let deep = |id: &String| ["temp", "gpu", "fan", "vram", "disk"].contains(&id.as_str());
+    /// Датчики видеокарты, диск и сеть опрашиваем, только пока они на виду. Второе: нужна ли видеокарта.
+    fn wants_sense(&self) -> (bool, bool) {
+        let video = |id: &String| ["temp", "gpu", "fan", "vram"].contains(&id.as_str());
+        let deep = |id: &String| video(id) || id == "disk" || id == "net";
         let picked = self.rings.as_deref().unwrap_or(&[]);
         let open = self.scene == Open;
-        open && self.tab == Tab::Rings || open && self.tab == Tab::Home && picked.iter().any(deep) || picked.first().is_some_and(deep)
+        // в покое на виду только первый кружок
+        let seen = if open && self.tab == Tab::Home { picked } else { &picked[..picked.len().min(1)] };
+        let all = open && self.tab == Tab::Rings;
+        (all || seen.iter().any(deep), all || seen.iter().any(video))
     }
 
     /// Просьба программе.
@@ -1129,8 +1157,23 @@ impl Isle {
     // ---------- показания ----------
 
     fn gauge(&mut self, id: &'static str, v: Option<f32>, c: Option<C>) {
+        self.measure(id, v.map(|v| Gauge { v, tone: c.unwrap_or_else(|| tone(id, v)), net: None }));
+    }
+
+    /// Скорость сети дрожит всегда: в покое ради мелочи кадр не рисуем.
+    fn flow(&mut self, v: &Value) {
+        let n = |n: usize| v[n].as_f64().map(|v| v.max(0.0) as f32);
+        let new = n(0).zip(n(1)).map(|(down, up)| Gauge { v: rush(down).round(), tone: tone("net", 0.0), net: Some([down, up]) });
+        let was = self.vals.iter().find(|g| g.0 == "net").map(|g| g.1.v);
+        if self.scene != Open && was.zip(new.as_ref()).is_some_and(|(was, new)| (was - new.v).abs() < 8.0 && new.v > 0.0) {
+            return;
+        }
+        self.measure("net", new);
+    }
+
+    fn measure(&mut self, id: &'static str, new: Option<Gauge>) {
         let had = self.vals.len();
-        let new = v.map(|v| (id, Gauge { v, tone: c.unwrap_or_else(|| tone(id, v)) }));
+        let new = new.map(|g| (id, g));
         match (self.vals.iter().position(|g| g.0 == id), new) {
             (Some(n), Some(g)) => {
                 // показания на виду: в раскрытом «Обзоре» и на странице кружков
@@ -1765,7 +1808,12 @@ impl Isle {
                     self.power_told(&was);
                 }
             }
-            "sense" => ["temp", "gpu", "fan", "vram", "disk"].into_iter().for_each(|id| self.gauge(id, n(id), None)),
+            "sense" => {
+                // `part`: видеокарту не спрашивали, прежние её показания остаются
+                let all = ["temp", "gpu", "fan", "vram", "disk"].into_iter().skip(if v["part"] == true { 4 } else { 0 });
+                all.for_each(|id| self.gauge(id, n(id), None));
+                self.flow(&v["net"]);
+            }
             "mouse" | "keys" | "phones" if !v["v"].is_null() && !self.has("cells") => {}
             "mouse" | "keys" | "phones" if v["asleep"] != true => {
                 let Some(id) = cells::CELLS.into_iter().find(|id| v["t"] == *id) else { return };
@@ -1955,6 +2003,30 @@ mod tests {
         assert_eq!((i.main(), i.ring.0.b), ("ram", 50.0));
         i.heard(&json!({"t": "keeps", "k": "rings", "v": ["temp"]}));
         assert_eq!(i.main(), "cpu", "датчик ещё молчит");
+    }
+
+    /// Кружок сети: видеокарту ради него не будим, в покое по мелочам не рисуем.
+    #[test]
+    fn network() {
+        assert_eq!([0.0, 0.01, 0.1, 1.0, 10.0, 100.0, 900.0].map(|v| rush(v).round()), [0.0, 0.0, 25.0, 50.0, 75.0, 100.0, 100.0]);
+        assert_eq!([0.0, 0.04, 0.05, 1.26, 9.94, 9.96, 112.4].map(quick), ["0", "0", "0,1", "1,3", "9,9", "10", "112"]);
+        let mut i = isle(json!({"rings": ["net", "gpu"]}));
+        assert_eq!(i.sensing, (true, false), "в покое виден только первый");
+        i.heard(&json!({"t": "sense", "gpu": 40, "disk": 50, "net": [1.0, 0.1]}));
+        assert_eq!((i.main(), i.ring.0.b), ("net", 50.0));
+        i.heard(&json!({"t": "sense", "part": true, "disk": 50, "net": [1.5, 0.1]}));
+        assert_eq!((i.ring.0.b, i.vals.iter().any(|g| g.0 == "gpu")), (50.0, true), "видеокарта никуда не делась");
+        i.heard(&json!({"t": "sense", "part": true, "disk": 50, "net": [0.0, 0.0]}));
+        assert_eq!(i.ring.0.b, 0.0, "затихла: это видно сразу");
+        i.show(Tab::Home);
+        assert_eq!(i.sensing, (true, true));
+        i.heard(&json!({"t": "sense", "gpu": 41, "net": [1.5, 0.2]}));
+        assert_eq!(i.vals.iter().find(|g| g.0 == "net").unwrap().1.net, Some([1.5, 0.2]));
+        for net in [json!(null), json!("x"), json!([1])] {
+            i.heard(&json!({"t": "sense", "net": net}));
+            assert!(!i.vals.iter().any(|g| g.0 == "net"), "карт нет, и кружка нет");
+        }
+        assert_eq!(isle(json!({})).sensing, (false, false));
     }
 
     #[test]
