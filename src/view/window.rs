@@ -643,6 +643,11 @@ pub fn easy(h: HWND) -> u32 {
     rate(h).map_or(1, |hz| (hz / 100).clamp(1, 4))
 }
 
+/// То же для глаз питомца, который ничем не занят: им хватает 50–75 кадров в секунду.
+pub fn eyes(h: HWND) -> u32 {
+    rate(h).map_or(1, |hz| (hz.saturating_add(5) / 50).clamp(1, 4))
+}
+
 /// То же для движений, которые идут долго: не больше 60 кадров в секунду.
 pub fn calm(h: HWND) -> u32 {
     rate(h).map_or(1, |hz| hz.saturating_sub(5).div_ceil(60).clamp(1, 4))

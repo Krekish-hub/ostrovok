@@ -516,11 +516,37 @@ fn journal() -> Option<(u64, SystemTime)> {
     Some((m.len(), m.modified().ok()?))
 }
 
+/// Когда спрашивать у Windows список уведомлений. Каждый вопрос заметно нагружает процессор, а отметка журнала меняется сразу,
+/// как в него записали, поэтому без неё сверяемся редко. События папки не годятся: пока файл держат открытым, Windows о записи молчит.
+#[derive(Default)]
+struct Asks {
+    mark: Option<(u64, SystemTime)>,
+    /// Журнал молчит, и после последней записи список уже сверили: она могла появиться раньше самого уведомления.
+    calm: bool,
+}
+
+impl Asks {
+    /// `passed`: сколько прошло с прошлого вопроса.
+    fn due(&mut self, now: Option<(u64, SystemTime)>, passed: Duration) -> bool {
+        let moved = now != self.mark;
+        let late = match (now, self.calm) {
+            (None, _) => 700, // журнала нет, узнать больше неоткуда
+            (_, false) => 15_000,
+            _ => 60_000,
+        };
+        let due = moved || passed > Duration::from_millis(late);
+        if due {
+            (self.mark, self.calm) = (now, !moved);
+        }
+        due
+    }
+}
+
 pub fn watch_notifications(p: Proxy) {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
     }
-    let mut mark = None;
+    let mut asks = Asks::default();
     let mut asked = Instant::now();
     let mut seen: Option<HashSet<u32>> = None; // None: первый проход, старые уведомления не показываем
     let mut allowed = None;
@@ -554,13 +580,9 @@ pub fn watch_notifications(p: Proxy) {
             }
         }
         seen = Some(ids);
-        // список уведомлений Windows собирает долго, поэтому спрашиваем его, когда в журнале что-то появилось
         while parts::on(parts::Part::Notes) {
             sleep(Duration::from_millis(500));
-            let now = journal();
-            let late = if now.is_some() { 15_000 } else { 700 };
-            if now != mark || asked.elapsed() > Duration::from_millis(late) {
-                mark = now;
+            if asks.due(journal(), asked.elapsed()) {
                 asked = Instant::now();
                 break;
             }
@@ -630,6 +652,20 @@ mod tests {
         // рабочий стол после «Свернуть всё», переключатель окон, обычная игра, папка по F11
         assert!(scenery("WorkerW", true) && scenery("Progman", true) && scenery("WorkerW", false) && scenery("XamlExplorerHostIslandWindow", true));
         assert!(!scenery("UnityWndClass", false) && !scenery("Chrome_WidgetWin_1", false) && !scenery("CabinetWClass", true));
+    }
+
+    #[test]
+    fn asking() {
+        let (mut a, s) = (Asks::default(), Duration::from_secs);
+        let mark = |n| Some((n, SystemTime::UNIX_EPOCH));
+        assert!(a.due(mark(1), s(0)) && !a.due(mark(1), s(14)), "журнал только что увидели");
+        assert!(a.due(mark(1), s(16)), "скорая сверка после записи");
+        assert!(!a.due(mark(1), s(59)) && a.due(mark(1), s(61)) && !a.due(mark(1), s(59)), "дальше раз в минуту");
+        // записали: спрашиваем сразу, и снова скорая сверка
+        assert!(a.due(mark(2), s(0)) && !a.due(mark(2), s(1)) && a.due(mark(2), s(16)) && !a.due(mark(2), s(16)));
+        // журнал пропал: служба уведомлений перезапускается
+        assert!(a.due(None, s(0)) && !a.due(None, Duration::from_millis(500)) && a.due(None, s(1)) && a.due(None, s(1)));
+        assert!(a.due(mark(2), s(0)));
     }
 
     #[test]
