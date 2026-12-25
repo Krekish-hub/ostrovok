@@ -37,6 +37,8 @@ pub enum Act {
     Focus(u32, u32),
     /// Записать заметку.
     Note(Note),
+    /// Показать эти слова QR-кодом.
+    Code(String),
 }
 
 /// Первая строка: ответ на пример, перевод единиц или таймер.
@@ -186,6 +188,13 @@ pub fn answer(q: &str) -> Option<Answer> {
     })
 }
 
+/// «https://…» или «qr слова»: показать кодом, чтобы открыть телефоном.
+fn code_answer(q: &str) -> Option<Answer> {
+    let text = code::asked(q)?;
+    let also = crate::clips::link(&text).unwrap_or(&text).chars().take(80).collect();
+    Some(Answer { big: t!("QR-код", "QR code").into(), unit: String::new(), also, act: Act::Code(text), sure: true })
+}
+
 /// Как набрано и в другой раскладке: что раньше подошло.
 fn twice<T>(q: &str, f: impl Fn(&str) -> Option<T>) -> Option<T> {
     f(q).or_else(|| f(&turned(q)))
@@ -227,7 +236,7 @@ impl Isle {
     pub(super) fn seek_sift(&mut self) {
         let q = self.launch.find.string();
         let low = q.trim().to_lowercase();
-        let new = self.focus_answer(q.trim()).or_else(|| self.jot_answer(q.trim())).or_else(|| answer(q.trim()));
+        let new = self.focus_answer(q.trim()).or_else(|| self.jot_answer(q.trim())).or_else(|| code_answer(q.trim())).or_else(|| answer(q.trim()));
         let (now, still) = (self.now, self.still);
         let s = &mut self.launch.seek;
         if let Some(a) = &new {
@@ -442,6 +451,12 @@ impl Isle {
                 self.focus_keep(work, rest);
                 self.focus_go();
             }
+            Act::Code(text) => {
+                self.launch.keep = false;
+                self.code_show(text);
+                // открыли с клавиатуры: курсора здесь может не быть вовсе
+                self.later(Due::Forget, 20.0);
+            }
             Act::Note(note) => {
                 self.launch_close(false);
                 // видно, как заметка легла в список, и островок закрывается сам
@@ -501,6 +516,7 @@ impl Isle {
             _ if copied => t!("Скопировано", "Copied"),
             _ if !wait => t!("Enter скопирует", "Enter copies"),
             _ if matches!(s.act, Act::Note(..)) => t!("Enter запишет", "Enter saves"),
+            _ if matches!(s.act, Act::Code(..)) => t!("Enter покажет", "Enter shows it"),
             _ => match (lap, self.timer.is_some(), self.focusing().is_some()) {
                 (false, true, false) => t!("Enter заменит идущий", "Enter replaces the running one"),
                 (false, _, true) => t!("Enter заменит фокус", "Enter replaces focus"),
@@ -513,7 +529,7 @@ impl Isle {
         let unit = TEXT.size(150);
         let tail = if s.unit.is_empty() { 0.0 } else { p.exact(&s.unit, unit) + 7.0 };
         // «10:00 каждое воскресенье» важнее длинного текста: он уступает место и кончается многоточием
-        let most = if matches!(s.act, Act::Note(..)) { (a.w - 104.0 - tail).clamp(96.0, 210.0) } else { 210.0 };
+        let most = if matches!(s.act, Act::Note(..) | Act::Code(..)) { (a.w - 104.0 - tail).clamp(96.0, 210.0) } else { 210.0 };
         let side = if s.also.is_empty() { 0.0 } else { p.exact(&s.also, TEXT) }.max(p.exact(&hint, HINT)).min(most) + 2.0;
         let (right, y) = (a.right() - 14.0, a.mid().1);
         let line = |p: &mut Paint, t: &str, s: S, y: f32, c: C| p.drift(t, S { align: Align::Right, ..s }, r(right - side, y - 9.0, side, 18.0), up, c);
@@ -667,12 +683,26 @@ mod tests {
         }
     }
 
+    /// Ссылка целиком, даже длинная, и любые слова после «qr».
+    #[test]
+    fn codes() {
+        let code = |q: &str| match code_answer(q).map(|a| (a.act, a.also)) {
+            Some((Act::Code(t), also)) => format!("{t} | {also}"),
+            _ => "-".into(),
+        };
+        let long = format!("https://example.com/{}", "a".repeat(300));
+        assert_eq!(code("https://example.com/a"), "https://example.com/a | example.com/a");
+        assert_eq!(code("qr Привет, мир"), "Привет, мир | Привет, мир");
+        assert!(code(&long).starts_with(&format!("{long} | example.com/a")));
+        assert_eq!(["qr код", "chrome", "2+2"].map(code), ["-"; 3]);
+    }
+
     #[test]
     fn copying() {
         let copy = |q: &str| match answer(q).unwrap().act {
             Act::Copy(t) => t,
             Act::Wait(n, name) => format!("{n} {name}"),
-            Act::Focus(..) | Act::Note(..) => String::new(),
+            Act::Focus(..) | Act::Note(..) | Act::Code(..) => String::new(),
         };
         // без пробелов между тысячами: чтобы вставлялось и в таблицу, и в калькулятор
         assert_eq!([copy("1290*1000"), copy("10/4"), copy("5-10"), copy("таймер 90 сек Пицца")], ["1290000", "2,5", "-5", "90 Пицца"]);

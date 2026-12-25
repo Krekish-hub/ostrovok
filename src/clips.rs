@@ -84,7 +84,7 @@ pub fn heard(v: &Value) {
     }
 }
 
-/// Просьба островка: `put`, `paste`, `pin`, `drop`, `clear`. От «Скриншотов» приходит `text`: положить в буфер эти слова.
+/// Просьба островка: `put`, `paste`, `pin`, `drop`, `clear`, `code` (показать ссылку кодом). От «Скриншотов» приходит `text`: положить в буфер эти слова.
 pub fn asked(v: &Value) {
     ASKS.lock().unwrap().push_back(v.clone());
     ring(WM_APP);
@@ -199,12 +199,19 @@ fn number(b: &[u8], at: usize) -> Option<u32> {
 }
 
 /// Адрес сайта без «https://».
-fn link(t: &str) -> Option<&str> {
+pub fn link(t: &str) -> Option<&str> {
     // байтами: в «http://пример.рф» восьмой приходится на середину буквы
     let starts = |s: &str| t.as_bytes().get(..s.len()).is_some_and(|b| b.eq_ignore_ascii_case(s.as_bytes()));
     let skip = ["https://", "http://"].into_iter().find(|s| starts(s)).map(str::len).or(starts("www.").then_some(0))?;
     let rest = t[skip..].trim_end_matches('/');
     (rest.contains('.') && !t.contains(char::is_whitespace)).then_some(rest)
+}
+
+/// Ссылка целиком, какой её откроет телефон.
+pub fn whole(t: &str) -> Option<String> {
+    let t = t.trim();
+    link(t)?;
+    Some(if t.as_bytes()[..4].eq_ignore_ascii_case(b"www.") { format!("https://{t}") } else { t.into() })
 }
 
 /// Начало текста в одну строку.
@@ -851,6 +858,12 @@ fn serve(file: Option<PathBuf>, seen: &dyn Fn(Option<&Store>)) {
                             // вставить некуда или нельзя: запись хотя бы в буфере, и строка так и скажет
                             if what == "paste" && !paste() {
                                 isle::tell(json!({"t": "clips", "kept": id}));
+                            }
+                        }
+                        // островок знает только начало записи, а в код нужна вся
+                        "code" => {
+                            if let Some(What::Text(t)) = all.at(id).map(|n| &all.list[n].what) {
+                                isle::tell(json!({"t": "code", "text": whole(t).unwrap_or(t.trim().into())}));
                             }
                         }
                         "pin" => {

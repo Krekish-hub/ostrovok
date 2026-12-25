@@ -44,7 +44,8 @@ pub fn copy(text: &[u16]) -> bool {
 
 const CF_UNICODETEXT: windows::Win32::System::Ole::CLIPBOARD_FORMAT = windows::Win32::System::Ole::CF_UNICODETEXT;
 
-fn paste() -> Vec<u16> {
+/// Первая строка из буфера обмена.
+pub fn paste() -> Vec<u16> {
     let mut out = Vec::new();
     unsafe {
         if OpenClipboard(None).is_ok() {

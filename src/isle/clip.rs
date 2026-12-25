@@ -23,6 +23,8 @@ const TAIL: f32 = 38.0;
 const EMPTY: f32 = 100.0;
 /// Место справа в строке: сколько времени назад, кнопки или ответ на нажатие.
 const SIDE: f32 = 106.0;
+/// У ссылки кнопок на одну больше.
+const CODE: f32 = 29.0;
 /// Пружина, на которой ездят строки.
 const FORCE: (f32, f32) = (280.0, 26.0);
 /// Сколько держится ответ на нажатие и сколько «Очистить» ждёт второго.
@@ -350,6 +352,7 @@ impl Isle {
                 self.ask(ask("paste"));
                 self.clip_say(id, Said::Pasted);
             }
+            "code" => self.ask(ask("code")),
             "pin" => self.clip_pin(id),
             "drop" => {
                 self.ask(ask("drop"));
@@ -403,6 +406,7 @@ impl Isle {
             "open" => t!("Буфер обмена", "Clipboard"),
             "paste" => t!("Вставить в окно, где вы работаете", "Paste into the window you work in"),
             "pin" => if pin { t!("Открепить", "Unpin") } else { t!("Закрепить: останется и после перезапуска", "Pin: stays after a restart") },
+            "code" => t!("Показать QR-кодом для телефона", "Show as a QR code for your phone"),
             "drop" => t!("Убрать", "Remove"),
             _ => return None,
         })
@@ -550,7 +554,7 @@ impl Isle {
         if live && part.h > CARD * 0.35 {
             self.ui.hit(part, key("row"), Kind::Push);
         }
-        let mine = |k: Option<Key>| live && k.is_some_and(|k| k.0 == Part::Clip && k.2 == id && ["row", "paste", "pin", "drop"].contains(&k.1));
+        let mine = |k: Option<Key>| live && k.is_some_and(|k| k.0 == Part::Clip && k.2 == id && ["row", "code", "paste", "pin", "drop"].contains(&k.1));
         let over = mine(self.ui.over) && (self.ui.held.is_none() || mine(self.ui.held));
         let hot = self.ui.tw(key("row"), 0, over as u8 as f32, 0.22, EASE);
         let sink = self.ui.sink(key("row"), 0.985);
@@ -571,8 +575,9 @@ impl Isle {
         }
         p.fill(b, 12.0, mix(fade(FILL, 0.5 + 0.4 * hot + 0.3 * lift), fade(self.look.main, 0.2), good));
         let x = self.clip_face(p, b, row);
-        self.clip_words(p, r(x, b.y, b.right() - SIDE - x, b.h), row);
-        self.clip_side(p, r(b.right() - SIDE, b.y, SIDE, b.h), row, view, (hot, told, over && fresh.is_none()), said);
+        let side = SIDE + if row.look == Look::Link { CODE } else { 0.0 };
+        self.clip_words(p, r(x, b.y, b.right() - side - x, b.h), row);
+        self.clip_side(p, r(b.right() - side, b.y, side, b.h), row, view, (hot, told, over && fresh.is_none()), said);
         p.pop();
         p.alpha = was;
     }
@@ -647,9 +652,10 @@ impl Isle {
         let on = ((hot - 0.3) / 0.7).max(0.0) * (1.0 - 2.0 * told).max(0.0);
         if on > 0.004 {
             // выезжают по одной, ближняя к краю первой
-            for (n, (name, icon, side)) in [("paste", ENTER, 15.0), ("pin", PIN, 15.0), ("drop", CROSS, 14.0)].into_iter().enumerate() {
-                let k = (on * 1.4 - 0.2 * (2 - n) as f32).clamp(0.0, 1.0);
-                let b = r(right - 24.0 - 29.0 * (2 - n) as f32 + 7.0 * (1.0 - k), y - 13.0, 26.0, 26.0);
+            let all = [("drop", CROSS, 14.0), ("pin", PIN, 15.0), ("paste", ENTER, 15.0), ("code", super::code::QR, 15.0)];
+            for (n, (name, icon, side)) in all.into_iter().take(if row.look == Look::Link { 4 } else { 3 }).enumerate() {
+                let k = (on * 1.4 - 0.2 * n as f32).clamp(0.0, 1.0);
+                let b = r(right - 24.0 - 29.0 * n as f32 + 7.0 * (1.0 - k), y - 13.0, 26.0, 26.0);
                 let ink = if name == "pin" && row.pin { self.look.main } else { INK };
                 p.alpha = was * k;
                 let deaf = self.ui.deaf;

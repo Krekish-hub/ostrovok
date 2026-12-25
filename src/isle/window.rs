@@ -696,6 +696,8 @@ impl Isle {
         all["hours"] = self.hours_report();
         all["focus"] = self.focus_report();
         all["clip"] = self.clip_report();
+        all["mixer"] = self.mixer_report();
+        all["code"] = self.code_report();
         all["jot"] = self.jot_report();
         all["mods"] = self.mods_report();
         all["knobs"] = self.knobs_report();

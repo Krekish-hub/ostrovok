@@ -18,6 +18,7 @@ mod cells;
 pub mod anim;
 mod chart;
 mod clip;
+mod code;
 mod cover;
 mod draw;
 mod events;
@@ -172,10 +173,12 @@ enum Tab {
     Jot,
     /// Громкость программ.
     Loud,
+    /// QR-код ссылки.
+    Code,
     /// Знакомство: без шапки и не из настроек.
     Meet,
 }
-const TABS: [Tab; 23] = [Tab::Start, Tab::Home, Tab::Music, Tab::Timer, Tab::Shelf, Tab::Notes, Tab::Settings, Tab::Look, Tab::Pet, Tab::Wall, Tab::Dock, Tab::Alerts, Tab::Rings, Tab::Report, Tab::Sky, Tab::Games, Tab::Mods, Tab::Hours, Tab::Focus, Tab::Clip, Tab::Jot, Tab::Loud, Tab::Meet];
+const TABS: [Tab; 24] = [Tab::Start, Tab::Home, Tab::Music, Tab::Timer, Tab::Shelf, Tab::Notes, Tab::Settings, Tab::Look, Tab::Pet, Tab::Wall, Tab::Dock, Tab::Alerts, Tab::Rings, Tab::Report, Tab::Sky, Tab::Games, Tab::Mods, Tab::Hours, Tab::Focus, Tab::Clip, Tab::Jot, Tab::Loud, Tab::Code, Tab::Meet];
 
 impl Tab {
     /// Открывается из настроек: в шапке горят они.
@@ -207,6 +210,7 @@ impl Tab {
             Tab::Clip => t!("Буфер обмена", "Clipboard"),
             Tab::Jot => t!("Заметки", "Notes"),
             Tab::Loud => t!("Громкость", "Volume"),
+            Tab::Code => t!("QR-код", "QR code"),
             Tab::Meet => t!("Знакомство", "Introduction"),
         }
     }
@@ -552,6 +556,7 @@ pub struct Isle {
     jot: jot::Jot,
     meet: meet::Meet,
     mixer: mixer::Mixer,
+    code: code::Sheet,
     shot: shot::Card,
 
     pet: Pet,
@@ -580,7 +585,7 @@ impl Isle {
             ui: Ui::default(), pics: Default::default(), grab: None, glow: (0, Tw::at(0.0)), sensing: false, keep: keep.clone(), lite: false, strain: Default::default(), hover: false, press: Tw::at(1.0), down: None, lit: Tw::at(0.0), veil: Tw::at(1.0), mouse: (0.0, 0.0),
             clock: Roll::default(), left: Roll::default(), date: String::new(), feast: None, vals: Vec::new(), charging: Vec::new(), names: HashMap::new(), rings: None, sys: Value::Null, ring: (Tw::at(0.0), GOOD), timer: None, hand: Tw::at(100.0),
             media: false, playing: false, alive: false, cover: None, bars: [0.2; 4], peak: 1.0, hearing: false,
-            pops: Default::default(), tune: Default::default(), house: Default::default(), loud: Default::default(), launch: Default::default(), shelf: Default::default(), opts: Default::default(), knobs: Default::default(), yard: Default::default(), events: Default::default(), sky: Default::default(), games: Default::default(), hours: Default::default(), mods: Default::default(), focus: Default::default(), clip: Default::default(), jot: Default::default(), meet: Default::default(), mixer: Default::default(), shot: Default::default(),
+            pops: Default::default(), tune: Default::default(), house: Default::default(), loud: Default::default(), launch: Default::default(), shelf: Default::default(), opts: Default::default(), knobs: Default::default(), yard: Default::default(), events: Default::default(), sky: Default::default(), games: Default::default(), hours: Default::default(), mods: Default::default(), focus: Default::default(), clip: Default::default(), jot: Default::default(), meet: Default::default(), mixer: Default::default(), code: Default::default(), shot: Default::default(),
             pet: Pet::new("cloud", "none"), pet_on: true, out: false, love: Map::new(), stroked: (0.0, 0.0), played: -9.0, tapped: -9.0, luck: 0x9e3779b9 ^ std::process::id(),
             #[cfg(any(debug_assertions, test))]
             fixed: None,
@@ -666,7 +671,7 @@ impl Isle {
                     Part::Clip => self.clip_due(n),
                     Part::Jot => self.jot_due(n),
                     Part::Shot => self.shot_due(n),
-                    Part::Home | Part::Nav | Part::Loud | Part::Mods => {}
+                    Part::Home | Part::Nav | Part::Loud | Part::Mods | Part::Code => {}
                 },
                 Due::Nap if self.hover || self.hearing || self.hushed() => self.wake(),
                 Due::Nap => {
@@ -821,6 +826,7 @@ impl Isle {
             Tab::Clip => self.clip_tall(),
             Tab::Jot => self.jot_tall(),
             Tab::Loud => self.mixer_tall(),
+            Tab::Code => self.code_tall(),
             Tab::Meet => self.meet_tall(),
             Tab::Music => 190.0,
             // на странице было 120: строка со звуком внизу не помещалась
@@ -1000,6 +1006,8 @@ impl Isle {
                 Tab::Focus | Tab::Jot => self.trail = vec![Tab::Timer],
                 Tab::Clip => self.trail = vec![if self.open && here == Tab::Shelf { Tab::Shelf } else { Tab::Home }],
                 Tab::Loud => self.trail = vec![if self.open && here == Tab::Music { Tab::Music } else { Tab::Home }],
+                Tab::Code if self.open && here == Tab::Clip => self.trail.push(Tab::Clip),
+                Tab::Code => self.trail = vec![Tab::Home],
                 _ if self.open && here == Tab::Home => self.trail = vec![Tab::Home],
                 Tab::Rings => self.trail = vec![Tab::Settings, Tab::Look],
                 _ => self.trail = vec![Tab::Settings],
@@ -1007,7 +1015,7 @@ impl Isle {
         }
         self.from = self.trail.last().copied().unwrap_or(Tab::Settings);
         // о буфере обмена в отчёт не идёт ничего, даже сколько раз его открывали
-        if (self.tab != tab || !self.open) && tab != Tab::Clip {
+        if (self.tab != tab || !self.open) && !matches!(tab, Tab::Clip | Tab::Code) {
             crate::log::more::used(&format!("страница {}", tab.name()));
         }
         (self.tab, self.open, self.pop) = (tab, true, None);
@@ -1018,6 +1026,7 @@ impl Isle {
             Tab::Mods => self.mods_open(was.is_some() || same),
             Tab::Clip => self.clip_open(),
             Tab::Notes => self.notes_seen(),
+            Tab::Code => self.code_open(),
             Tab::Meet => self.meet_open(),
             Tab::Shelf => self.shelf_check(),
             t if knobs::listed(t) => {
@@ -1353,7 +1362,7 @@ impl Isle {
             self.yard_let_go();
             self.ui.over = None;
             if self.open {
-                self.later(Due::Leave, 0.45);
+                self.later(Due::Leave, self.code_stays().max(0.45));
             }
         }
         if on && self.on_event(self.mouse.0, self.mouse.1) {
@@ -1594,6 +1603,7 @@ impl Isle {
             Part::Jot => self.jot_click(k),
             Part::Shot => self.shot_click(k),
             Part::Meet => self.meet_click(k),
+            Part::Code => self.code_click(k),
         }
         self.live = true;
     }
@@ -1706,6 +1716,8 @@ impl Isle {
             }
             "style" => self.style_heard(v),
             "mixer" => self.mixer_heard(v),
+            // «Буфер обмена» прислал ссылку целиком
+            "code" => self.code_show(v["text"].as_str().unwrap_or("").into()),
             "drop" => {
                 (self.shelf.hint, self.near, self.over) = (false, false, false);
                 if self.pop != Some(Done) {
@@ -1841,7 +1853,7 @@ impl Isle {
         if self.scene == Open || self.views[Open as usize].busy(now) {
             busy |= self.pages.iter().any(|v| v.busy(now));
         }
-        busy |= self.pops_step(dt) | self.tune_step(dt) | self.home_step(dt) | self.launch_step(dt) | self.shelf_step(dt) | self.options_step(dt) | self.knobs_step(dt) | self.yard_step(dt) | self.events_step(dt) | self.games_step(dt) | self.hours_step(dt) | self.mods_step(dt) | self.focus_step(dt) | self.clip_step(dt) | self.jot_step(dt) | self.shot_step(dt) | self.meet_step(dt) | self.mixer_step(dt);
+        busy |= self.pops_step(dt) | self.tune_step(dt) | self.home_step(dt) | self.launch_step(dt) | self.shelf_step(dt) | self.options_step(dt) | self.knobs_step(dt) | self.yard_step(dt) | self.events_step(dt) | self.games_step(dt) | self.hours_step(dt) | self.mods_step(dt) | self.focus_step(dt) | self.clip_step(dt) | self.jot_step(dt) | self.shot_step(dt) | self.meet_step(dt) | self.mixer_step(dt) | self.code_step();
         let (a, b) = (self.dye.0, self.dye.1);
         if (self.look.bg, self.look.main, self.look.shelf) != (b.bg, b.main, b.shelf) {
             let k = self.dye.2.x(now);

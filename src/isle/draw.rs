@@ -381,6 +381,7 @@ impl Isle {
                 Tab::Clip => self.clip_page(p, a),
                 Tab::Jot => self.jot_page(p, a),
                 Tab::Loud => self.mixer_page(p, a),
+                Tab::Code => self.code_page(p, a),
                 Tab::Meet => self.meet_page(p, a),
             });
             p.pop();

@@ -33,6 +33,7 @@ mod piles;
 mod played;
 mod pose;
 mod prefs;
+mod qr;
 mod quick;
 mod sensors;
 mod shelf;
