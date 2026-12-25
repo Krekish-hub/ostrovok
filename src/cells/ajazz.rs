@@ -48,8 +48,8 @@ fn apex(f: &Face) -> Level {
     }
     std::thread::sleep(Duration::from_millis(30));
     let got = port.feature(5, f.feature)?;
-    // сразу после пробуждения перед зарядом бывает мусор
-    (got[0] == 5 && got[1] == 0 && got[2] == 0 && (1..=100).contains(&got[3])).then(|| (got[3], got[10] == 1))
+    // сразу после пробуждения перед зарядом бывает мусор; тройка: спарена и клавиатура, это её заряд
+    (got[0] == 5 && got[1] == 0 && (got[2] == 0 || got[7] == 3) && (1..=100).contains(&got[3])).then(|| (got[3], got[10] == 1))
 }
 
 fn ask_33(f: &Face) -> Level {

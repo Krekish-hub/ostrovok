@@ -102,15 +102,15 @@ fn sober(c: Cell) -> Cell {
     Cell { state, ..c }
 }
 
-/// Спросить не чаще раза в `mins` минут: у части наушников от вопросов трещит звук или рвётся связь.
-fn seldom(key: &str, mins: u64, ask: impl FnOnce() -> State) -> State {
+/// Спросить не чаще раза в столько-то минут: когда заряд известен и когда вещь молчит.
+/// У части наушников от вопросов трещит звук или рвётся связь.
+fn seldom(key: &str, (known, silent): (u64, u64), ask: impl FnOnce() -> State) -> State {
     static HEARD: Mutex<Vec<(String, Instant, State)>> = Mutex::new(Vec::new());
-    if mins == 0 {
+    if known == 0 {
         return ask();
     }
     let mut heard = HEARD.lock().unwrap_or_else(|e| e.into_inner());
-    // молчат или выключены: спросим раньше, но тоже не сразу
-    let fresh = |at: &Instant, s: &State| at.elapsed().as_secs() < 60 * if matches!(s, State::Level(..)) { mins } else { mins.min(5) };
+    let fresh = |at: &Instant, s: &State| at.elapsed().as_secs() < 60 * if matches!(s, State::Level(..)) { known } else { silent };
     if let Some((_, _, s)) = heard.iter().find(|h| h.0 == key && fresh(&h.1, &h.2)) {
         return *s;
     }
@@ -233,13 +233,13 @@ pub mod tests {
     fn rests() {
         let mut asked = 0;
         for _ in 0..3 {
-            seldom("проверка", 10, || {
+            seldom("проверка", (10, 5), || {
                 asked += 1;
                 State::Level(50, false)
             });
         }
         assert_eq!(asked, 1);
-        assert_eq!(seldom("проверка", 0, || State::Off), State::Off);
+        assert_eq!(seldom("проверка", (0, 0), || State::Off), State::Off);
     }
 
     #[test]

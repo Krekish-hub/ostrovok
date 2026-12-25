@@ -28,7 +28,7 @@ fn second(f: &Face) -> Option<State> {
     }
     let third = matches!(f.pid, 0x057A | 0x0577);
     // от частых вопросов у BlackShark V3 рвётся радиосвязь
-    Some(seldom(&f.path, if third { 10 } else { 0 }, || {
+    Some(seldom(&f.path, if third { (10, 5) } else { (0, 0) }, || {
         let Some(port) = talk(&f.path) else { return State::Asleep };
         if third {
             for what in [2, CABLE] {

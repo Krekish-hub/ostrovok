@@ -12,21 +12,21 @@ struct Model {
     part: u8,
     ask: &'static [u8],
     read: fn(&[u8]) -> Option<State>,
-    /// Как часто можно спрашивать, минут: у Nova 5 от вопросов трещит звук.
-    rest: u64,
+    /// Как редко спрашивать, минут: у Nova 5 от вопросов трещит звук.
+    rest: (u64, u64),
 }
 
 const NOVA: (u16, u16) = (0xFFC0, 1);
 const LIST: &[Model] = &[
-    Model { pids: &[0x12B3, 0x12B6, 0x12D7, 0x12D5], face: (0xFF43, 0x0202), part: 3, ask: &[6, 0x12], read: one, rest: 0 },
-    Model { pids: &[0x1260, 0x12AD], face: (0xFF43, 0x0202), part: 5, ask: &[6, 0x18], read: seven, rest: 0 },
-    Model { pids: &[0x12C2, 0x12C4], face: (0, 0), part: 0, ask: &[0, 0x20], read: nine, rest: 0 },
-    Model { pids: &[0x220E, 0x2212, 0x2216, 0x2236, 0x2202, 0x2206, 0x220A, 0x223A, 0x227A, 0x22A4], face: NOVA, part: 3, ask: &[0, 0xB0], read: steps, rest: 0 },
-    Model { pids: &[0x22A1, 0x227E, 0x2258, 0x229E, 0x22AD, 0x22A9, 0x22A5, 0x22A7, 0x2298, 0x22AB], face: NOVA, part: 3, ask: &[0, 0xB0], read: nova7, rest: 0 },
-    Model { pids: &[0x2232, 0x2253, 0x2255, 0x2264, 0x2269, 0x226D], face: NOVA, part: 3, ask: &[0, 0xB0], read: nova5, rest: 15 },
-    Model { pids: &[0x12E0, 0x12E5, 0x225D], face: NOVA, part: 4, ask: &[6, 0xB0], read: pro, rest: 0 },
-    Model { pids: &[0x2244, 0x2246, 0x2249, 0x2270, 0x2290], face: NOVA, part: 3, ask: &[1, 0xB0], read: omni, rest: 0 },
-    Model { pids: &[0x230A], face: NOVA, part: 3, ask: &[0, 0xB0], read: buds, rest: 0 },
+    Model { pids: &[0x12B3, 0x12B6, 0x12D7, 0x12D5], face: (0xFF43, 0x0202), part: 3, ask: &[6, 0x12], read: one, rest: (0, 0) },
+    Model { pids: &[0x1260, 0x12AD], face: (0xFF43, 0x0202), part: 5, ask: &[6, 0x18], read: seven, rest: (0, 0) },
+    Model { pids: &[0x12C2, 0x12C4], face: (0, 0), part: 0, ask: &[0, 0x20], read: nine, rest: (0, 0) },
+    Model { pids: &[0x220E, 0x2212, 0x2216, 0x2236, 0x2202, 0x2206, 0x220A, 0x223A, 0x227A, 0x22A4], face: NOVA, part: 3, ask: &[0, 0xB0], read: steps, rest: (0, 0) },
+    Model { pids: &[0x22A1, 0x227E, 0x2258, 0x229E, 0x22AD, 0x22A9, 0x22A5, 0x22A7, 0x2298, 0x22AB], face: NOVA, part: 3, ask: &[0, 0xB0], read: nova7, rest: (0, 0) },
+    Model { pids: &[0x2232, 0x2253, 0x2255, 0x2264, 0x2269, 0x226D], face: NOVA, part: 3, ask: &[0, 0xB0], read: nova5, rest: (15, 5) },
+    Model { pids: &[0x12E0, 0x12E5, 0x225D], face: NOVA, part: 4, ask: &[6, 0xB0], read: pro, rest: (0, 0) },
+    Model { pids: &[0x2244, 0x2246, 0x2249, 0x2270, 0x2290], face: NOVA, part: 3, ask: &[1, 0xB0], read: omni, rest: (0, 0) },
+    Model { pids: &[0x230A], face: NOVA, part: 3, ask: &[0, 0xB0], read: buds, rest: (0, 0) },
 ];
 
 /// Arctis 1, 7X, 7P. О зарядке они не говорят.
