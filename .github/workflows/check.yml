@@ -40,6 +40,36 @@ jobs:
           name: film
           path: ${{ runner.temp }}\film\*.png
           retention-days: 7
+      # «[лист]» в сообщении коммита: те же снимки одной картинкой прямо в журнале
+      - name: Лист
+        if: always() && contains(github.event.head_commit.message, '[лист]')
+        run: |
+          foreach ($part in @('ru-page-*', 'ru-pop-*'), @('en-page-*', 'en-pop-*'), @('ru-knobs-*', 'ru-rates-*', 'ru-code-*', 'ru-loud-*', 'ru-meet-*', 'ru-find-*', 'ru-dock-*', 'ru-tasks-*')) {
+            .github\sheet.ps1 -Dir "$env:RUNNER_TEMP\film" -Names $part -Cols 6
+          }
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - name: Отладочная сборка
+        run: cargo build --locked
+      - name: Окна
+        run: .github\shots.ps1 -Exe target\debug\ostrovok.exe -Out "$env:RUNNER_TEMP\windows"
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5.0.0
+        if: always()
+        with:
+          name: windows
+          path: ${{ runner.temp }}\windows\*.png
+          retention-days: 7
+      - name: Лист
+        if: always() && contains(github.event.head_commit.message, '[лист]')
+        run: .github\sheet.ps1 -Dir "$env:RUNNER_TEMP\windows" -Cols 3 -Wide 600
   setup:
     runs-on: windows-latest
     timeout-minutes: 30
