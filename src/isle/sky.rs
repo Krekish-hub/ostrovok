@@ -9,7 +9,6 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{VIRTUAL_KEY, VK_ESCAPE, VK_RET
 
 const BIG: S = TEXT.size(460).bold().show();
 const SMALL: S = TEXT.size(110);
-const FIND: S = TEXT.size(140);
 /// Высота карточки с часами или днями и строки с найденным местом.
 const CARD: f32 = 64.0;
 const ROW: f32 = 38.0;
@@ -30,7 +29,6 @@ const CRESCENT: &str = "M20 14.7A8.5 8.5 0 1 1 9.3 4a6.9 6.9 0 0 0 10.7 10.7z";
 const CLOUD: &str = "M7.2 18.6a4.6 4.6 0 0 1-.6-9.16A6.1 6.1 0 0 1 18.3 9.8a4.45 4.45 0 0 1-.5 8.8z";
 const BOLT: &str = "M13.4 13.2l-4.6 5.6h3.1l-1.2 4.4 5.1-6.2h-3.2l1.9-3.8z";
 const PIN: &str = "M12 21c4.2-4.6 6.5-8 6.5-11a6.5 6.5 0 0 0-13 0c0 3 2.3 6.4 6.5 11zM12 12.2a2.3 2.3 0 1 0 0-4.6 2.3 2.3 0 0 0 0 4.6z";
-const LENS: &str = "M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM16 16l4.5 4.5";
 const NEXT: &str = "M9.5 6l6 6-6 6";
 const WEEK: [L; 7] = [L("пн", "Mon"), L("вт", "Tue"), L("ср", "Wed"), L("чт", "Thu"), L("пт", "Fri"), L("сб", "Sat"), L("вс", "Sun")];
 
@@ -310,7 +308,7 @@ impl Isle {
         let fresh = !self.sky.held;
         self.sky_take();
         if let Some(mut p) = self.p.take() {
-            self.sky.field.press(&mut p, FIND, x * FIELD.1, !fresh && self.ui.held.is_some() && !_done);
+            self.sky.field.press(&mut p, ui::TYPED, x * ui::FIELD.1, !fresh && self.ui.held.is_some() && !_done);
             self.p = Some(p);
         }
     }
@@ -512,22 +510,11 @@ impl Isle {
 
     fn sky_setup(&mut self, p: &mut Paint, a: R) {
         // поле
-        let (key, box_) = (Isle::sky_key("find", 0), r(a.x, a.y, a.w, 34.0));
-        let on = self.sky.held;
-        let ring = self.ui.tw(key, 0, on as u8 as f32, 0.25, EASE);
-        p.fill(box_, 17.0, FILL);
-        if ring > 0.0 {
-            p.border(box_.grow(1.5), 18.5, 1.5, fade(0x6ea8ff90, ring));
-        }
-        p.icon(LENS, r(a.x + 12.0, a.y + 9.75, 15.0, 15.0), if on { INK } else { DIM }, 1.8);
-        let b = r(a.x + FIELD.0, a.y - 0.9, FIELD.1, 34.0);
-        self.ui.hit(b, key, Kind::Slide);
-        if self.sky.field.text.is_empty() {
-            p.text(t!("Город или посёлок", "City or town"), FIND, b, DIM);
-        }
-        let wait = self.sky.field.draw(p, b, FIND, on, INK);
-        if on && !self.ui.deaf {
-            self.later(Due::Own(Part::Sky, BLINK), wait as f64);
+        let mut field = std::mem::take(&mut self.sky.field);
+        let wait = self.find_box(p, r(a.x, a.y, a.w, 34.0), Isle::sky_key("find", 0), &mut field, self.sky.held, t!("Город или посёлок", "City or town"));
+        self.sky.field = field;
+        if let Some(wait) = wait {
+            self.later(Due::Own(Part::Sky, BLINK), wait);
         }
         let mut y = a.y + 42.0;
         if !self.sky.field.text.is_empty() {
@@ -581,9 +568,6 @@ impl Isle {
             "now": self.sky_now().map(|n| json!({"v": deg(n.v), "place": n.place, "word": meaning(n.code).1})), "spin": self.sky_spin()})
     }
 }
-
-/// Поле: отступ слева и ширина.
-const FIELD: (f32, f32) = (36.0, 318.0);
 
 /// Подпись и рисунок одного часа или дня. `x`: середина, `y`: верх карточки.
 fn cell(p: &mut Paint, (x, y): (f32, f32), wide: f32, name: &str, code: u32, day: bool) {

@@ -235,7 +235,7 @@ impl Isle {
 
     /// Можно ли раскрыться самим. Важнее всё, чем человек занят, уведомления и таймер.
     fn events_may(&self) -> bool {
-        !self.hover && !self.open && !self.near && !self.spot.covered && matches!(self.pop, None | Some(Track | Live)) && !self.launch_held() && !self.sky_held()
+        !self.hover && !self.open && !self.near && !self.spot.covered && matches!(self.pop, None | Some(Track | Live)) && !self.launch_held() && !self.sky_held() && !self.knobs_held()
     }
 
     // ---------- сообщения ----------

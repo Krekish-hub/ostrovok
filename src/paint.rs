@@ -240,6 +240,8 @@ pub struct Paint {
     /// Кисти для `light` по цветам.
     lamps: HashMap<C, ID2D1RadialGradientBrush>,
     moved: Vec<Matrix3x2>,
+    /// Рамки `clip`, которые сейчас обрезают рисунок, и сдвиг, при котором каждую поставили.
+    clips: std::cell::RefCell<Vec<(R, Matrix3x2)>>,
     /// Холст для картинок, которые рисуются отдельно от кадра.
     aside: Option<ID2D1DeviceContext>,
     /// Для проверок: надписи, которые не поместились, и сколько им нужно места.
@@ -333,7 +335,7 @@ impl Paint {
             let mut me = Paint {
                 scale, alpha: 1.0, frame: 0, pace: 1, free: Default::default(), name: log::name(h), due: log::period(), from: Instant::now(), last: None, stood: Default::default(), took: 0.0, hush: false, #[cfg(debug_assertions)] stuck: 0, size, d2, dc, swap, ready, _hold: hold, brush, round, write, fluent,
                 family: if fluent { "Segoe UI Variable Text" } else { "Segoe UI" }.into(),
-                formats: HashMap::new(), words: HashMap::new(), shapes: HashMap::new(), folders: HashMap::new(), casts: HashMap::new(), stills: Default::default(), sketches: HashMap::new(), stickers: HashMap::new(), pane: None, mists: Default::default(), haze: None, plain: false, firm: false, lamps: HashMap::new(), moved: Vec::new(), aside: None,
+                formats: HashMap::new(), words: HashMap::new(), shapes: HashMap::new(), folders: HashMap::new(), casts: HashMap::new(), stills: Default::default(), sketches: HashMap::new(), stickers: HashMap::new(), pane: None, mists: Default::default(), haze: None, plain: false, firm: false, lamps: HashMap::new(), moved: Vec::new(), clips: Default::default(), aside: None,
                 #[cfg(test)]
                 cut: Default::default(),
             };
@@ -602,10 +604,12 @@ impl Paint {
     }
 
     pub fn clip(&self, a: R) {
+        self.clips.borrow_mut().push((a, self.moved.last().copied().unwrap_or(Matrix3x2::identity())));
         unsafe { self.dc.PushAxisAlignedClip(&a.d2d(), D2D1_ANTIALIAS_MODE_ALIASED) };
     }
 
     pub fn unclip(&self) {
+        self.clips.borrow_mut().pop();
         unsafe { self.dc.PopAxisAlignedClip() };
     }
 
@@ -648,7 +652,7 @@ impl Paint {
     }
 
     /// Рисунок размером `w` на `h`, который не меняется: рисуется один раз на своей картинке, вдвое плотнее экрана,
-    /// и дальше берётся готовым. Кладут его `crop`: чуть увеличенный, он остаётся резким. Звать вне `clip`.
+    /// и дальше берётся готовым. Кладут его `crop`: чуть увеличенный, он остаётся резким.
     pub fn sketch(&mut self, key: (&'static str, usize), (w, h): (f32, f32), f: impl FnOnce(&mut Paint)) -> Option<ID2D1Bitmap1> {
         let now = self.frame;
         if let Some(s) = self.sketches.get_mut(&key) {
@@ -660,6 +664,9 @@ impl Paint {
         unsafe {
             let was = self.dc.GetTarget().ok()?;
             let alpha = std::mem::replace(&mut self.alpha, 1.0);
+            // рамки кадра обрезали бы и этот лист
+            let clips = self.clips.take();
+            clips.iter().for_each(|_| self.dc.PopAxisAlignedClip());
             let m = Matrix3x2 { M11: 2.0, M12: 0.0, M21: 0.0, M22: 2.0, M31: 0.0, M32: 0.0 };
             self.moved.push(m);
             self.dc.SetTarget(&b);
@@ -667,6 +674,11 @@ impl Paint {
             self.dc.Clear(Some(&color(0, 1.0)));
             f(self);
             self.dc.SetTarget(&was);
+            for (a, m) in &clips {
+                self.dc.SetTransform(m);
+                self.dc.PushAxisAlignedClip(&a.d2d(), D2D1_ANTIALIAS_MODE_ALIASED);
+            }
+            self.clips.replace(clips);
             self.pop();
             self.alpha = alpha;
         }

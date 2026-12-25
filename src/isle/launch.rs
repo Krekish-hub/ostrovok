@@ -19,7 +19,6 @@ mod wait;
 pub(super) mod again;
 pub(super) mod when;
 
-const FIND: S = TEXT.size(140);
 const NAME: S = TEXT.size(110).mid();
 
 /// Сетка: пять в ряд, видно два ряда. Шаг вправо и вниз больше самой плитки на промежуток.
@@ -28,7 +27,6 @@ const CELL: (f32, f32) = (73.6, 66.0);
 const STEP: (f32, f32) = (77.6, 70.0);
 const VIEW: f32 = 136.0;
 
-const LENS: &str = "O11 11 6.5M16 16l4 4";
 const OFF: &str = "M12 4v7M7.5 6.8a7 7 0 1 0 9 0";
 const BAR: &str = "M12 4v8M8.5 7.5 12 4l3.5 3.5Q3.5 15.5 17 5 2";
 /// Кнопки питания: что просим у программы, подпись, значок.
@@ -168,6 +166,12 @@ fn swap(q: &str) -> String {
     const RU: &str = "йцукенгшщзхъфывапролджэячсмитьбюё";
     let to = |c: char, a: &str, b: &str| a.chars().position(|x| x == c).and_then(|n| b.chars().nth(n));
     q.chars().map(|c| to(c, RU, EN).or_else(|| to(c, EN, RU)).unwrap_or(c)).collect()
+}
+
+/// Подходит ли название к набранному, тем же умом, каким ищет «Пуск»: чем больше, тем лучше, 0: совсем нет.
+pub(super) fn fits(name: crate::lang::L, also: &str, q: &str) -> u32 {
+    let q = q.trim().to_lowercase().replace('ё', "е");
+    if q.is_empty() { 0 } else { pages::rate(name, also, &q) }
 }
 
 /// 3: имя начинается с `q`, 2: с него начинается слово, 1: встречается где-то внутри.
@@ -600,18 +604,18 @@ impl Isle {
             return;
         }
         let Some(mut p) = self.p.take() else { return };
-        let (l, x) = (&mut self.launch, x * TYPE.w);
+        let (l, x) = (&mut self.launch, x * TYPE);
         match l.pick {
             _ if done => l.pick = None,
             None => {
-                l.find.press(&mut p, FIND, x, false);
+                l.find.press(&mut p, ui::TYPED, x, false);
                 let twice = self.now - l.tapped < 0.5;
                 if twice {
                     l.find.pick_word();
                 }
                 (l.pick, l.tapped) = (Some(twice), self.now);
             }
-            Some(false) => l.find.press(&mut p, FIND, x, true),
+            Some(false) => l.find.press(&mut p, ui::TYPED, x, true),
             Some(true) => {}
         }
         self.p = Some(p);
@@ -690,21 +694,11 @@ impl Isle {
 
     fn launch_search(&mut self, p: &mut Paint, a: R) {
         let key = Key(Part::Launch, "find", 0);
-        let on = self.launch.held && !self.launch.away;
-        let ring = self.ui.tw(key, 0, on as u8 as f32, 0.25, EASE);
-        p.fill(a, 17.0, FILL);
-        if ring > 0.0 {
-            p.border(a.grow(1.5), 18.5, 1.5, fade(0x6ea8ff90, ring));
-        }
-        p.icon(LENS, r(a.x + 12.0, a.y + 9.75, 15.0, 15.0), if on { INK } else { DIM }, 1.8);
-        let b = r(a.x + TYPE.x, a.y - 0.9, TYPE.w, a.h);
-        self.ui.hit(b, key, Kind::Slide);
-        if self.launch.find.text.is_empty() {
-            p.text(t!("Поиск, пример или таймер", "Search, math or a timer"), FIND, b, DIM);
-        }
-        let wait = self.launch.find.draw(p, b, FIND, on, INK);
-        if on && !self.ui.deaf {
-            self.later(Due::Own(Part::Launch, BLINK), wait as f64);
+        let mut field = std::mem::take(&mut self.launch.find);
+        let wait = self.find_box(p, a, key, &mut field, self.launch.held && !self.launch.away, t!("Поиск, пример или таймер", "Search, math or a timer"));
+        self.launch.find = field;
+        if let Some(wait) = wait {
+            self.later(Due::Own(Part::Launch, BLINK), wait);
         }
     }
 
@@ -919,8 +913,8 @@ fn badge(p: &Paint, b: &windows::Win32::Graphics::Direct2D::ID2D1Bitmap1, (x, y)
 
 /// Чьи переходы между списком и кнопками питания.
 const PANEL: Key = Key(Part::Launch, "panel", 0);
-/// Где в поле поиска сам текст: отступ слева и ширина.
-const TYPE: R = r(36.0, 0.0, 278.0, 34.0);
+/// Ширина самого текста в поле поиска, см. `find_box`.
+const TYPE: f32 = 276.0;
 const SMALL: S = TEXT.size(115);
 const FAINT: C = 0xffffff14;
 const HOT: C = 0xffffff2b;

@@ -1,5 +1,5 @@
 //! Настройки, вид островка, живые обои, нижняя панель, кружки.
-use super::ui::{fade, gauge_name, say, Key, Kind, Part, Skin, NEW, PLAIN};
+use super::ui::{fade, gauge_name, say, Key, Kind, Part, Skin, PLAIN};
 use super::*;
 use crate::paint::{mix, r, Align, R, S, TEXT};
 use crate::lang::L;
@@ -8,10 +8,12 @@ use crate::wall::sun::DAY;
 const SMALL: S = TEXT.size(120);
 /// Фон выбранного: такой же, как у движка в `seg`.
 const PICKED: C = 0x5a5a61ff;
-const LOADS: &str = "*downloads";
+pub(super) const LOADS: &str = "*downloads";
 /// Настройка `lang`; пусто: как в Windows.
-const LANGS: [Option<&str>; 3] = [None, Some("ru"), Some("en")];
+pub(super) const LANGS: [Option<&str>; 3] = [None, Some("ru"), Some("en")];
 const BARS: [&str; 3] = ["win", "none", "dock"];
+/// Слова кнопки обновлений, пока сказать нечего.
+pub(super) const UPDATES: L = L("Обновления", "Updates");
 
 /// Живые обои: имя для программы, подпись и рисунок в клетке 120 на 64. Толщина 0: заливка.
 pub(super) type Art = &'static [(&'static str, C, f32)];
@@ -51,7 +53,7 @@ pub(super) const WALLS: [(&str, L, Art); 6] = [
         ("M0 56C20 46 40 62 60 57C80 52 100 46 120 58", 0x9d7de8ff, 1.3),
     ]),
 ];
-const TONES: [C; 5] = [0x3f64c8ff, 0x8455c9ff, 0x2f9478ff, 0xc2584fff, 0x7a8194ff];
+pub(super) const TONES: [C; 5] = [0x3f64c8ff, 0x8455c9ff, 0x2f9478ff, 0xc2584fff, 0x7a8194ff];
 
 /// Главный цвет живых обоев. None: стоят обычные обои Windows.
 pub(super) fn wall_color(wall: &Value, sky: C) -> Option<C> {
@@ -107,10 +109,10 @@ pub struct Options {
     /// Какой кружок не принял нажатие и когда.
     no: Option<(usize, f64)>,
     /// Слова на кнопке отчёта, пока он собирается.
-    report: Option<&'static str>,
+    pub report: Option<&'static str>,
     /// Отчётам есть куда уходить самим, и номер этого компьютера в них.
-    can: bool,
-    code: String,
+    pub can: bool,
+    pub code: String,
 }
 
 impl Isle {
@@ -131,8 +133,11 @@ impl Isle {
         self.opts.auto = v["on"] == true;
     }
 
-    pub(super) fn options_due(&mut self, _n: u8) {
-        self.opts.report = None;
+    pub(super) fn options_due(&mut self, n: u8) {
+        match n {
+            super::knobs::BLINK => self.live = true,
+            _ => self.opts.report = None,
+        }
     }
 
     /// Отчёт готов (`None`) или ещё нет: слова на его кнопке на `long` секунд.
@@ -153,11 +158,17 @@ impl Isle {
                 self.opts.auto = !self.opts.auto;
                 self.ask(json!({"t": "autostart", "on": self.opts.auto}));
             }
+            // уведомления убраны из модулей: переключатель возвращает и сам модуль
+            "notes" if !self.has("notes") => {
+                self.store("notes", json!(true));
+                self.mod_turn("notes");
+            }
             "notes" | "track" => drop(self.flip(k.1, true)),
             "events" => {
                 let on = self.flip("events", true);
                 self.events_flip(on);
             }
+            "lead" => self.knob_lead(n),
             "win" => {
                 let on = self.flip("win", false);
                 self.ask(json!({"t": "instead", "on": on}));
@@ -232,9 +243,11 @@ impl Isle {
             "pick" => self.pick(n),
             _ => {}
         }
+        // от выбранного зависит, какие строки стоят ниже
+        if self.open && super::knobs::listed(self.tab) {
+            self.go();
+        }
     }
-
-    pub(super) fn options_scroll(&mut self, _k: Key, _d: f32) {}
 
     /// Перевернуть настройку «да или нет». Возвращает, что вышло.
     fn flip(&mut self, k: &str, usual: bool) -> bool {
@@ -251,7 +264,7 @@ impl Isle {
     }
 
     /// Номер выбранного в настройке `k`; испорченный: обычный.
-    fn chosen(v: &Value, k: &str, all: usize, usual: usize) -> usize {
+    pub(super) fn chosen(v: &Value, k: &str, all: usize, usual: usize) -> usize {
         v[k].as_u64().map(|n| n as usize).filter(|n| *n < all).unwrap_or(usual)
     }
 
@@ -302,7 +315,7 @@ impl Isle {
     }
 
     /// Папки с диска, стоящие в доке. Пока их не трогали, там одни «Загрузки».
-    fn stacks(&self) -> Vec<String> {
+    pub(super) fn stacks(&self) -> Vec<String> {
         match self.pref("dock")["stacks"].as_array() {
             Some(l) => l.iter().filter_map(|k| k.as_str().map(String::from)).collect(),
             None => vec![LOADS.into()],
@@ -333,141 +346,27 @@ impl Isle {
     // ---------- страницы ----------
 
     /// Имя кнопки этого файла.
-    fn own(name: &'static str) -> Key {
+    pub(super) fn own(name: &'static str) -> Key {
         Key(Part::Options, name, 0)
     }
 
-    pub(super) fn settings_page(&mut self, p: &mut Paint, a: R) {
-        let row = |n: f32| r(a.x, a.y + 26.0 * n, a.w, 26.0);
-        let list = [
-            ("auto", t!("Запускать вместе с Windows", "Start with Windows"), self.opts.auto, 0.0),
-            ("win", t!("Клавиша Win открывает наш «Пуск»", "Win key opens our Start"), self.flag("win", false), 3.0),
-            ("upd", t!("Обновляться без вопросов", "Update without asking"), self.flag("upd", true), 4.0),
-        ];
-        for (key, name, on, n) in list {
-            self.toggle_row(p, row(n), Isle::own(key), name, on);
-        }
-        let show = row(1.0);
-        self.label(p, show, t!("Показывать", "Show"));
-        let mut x = a.right();
-        for (key, name) in [("events", t!("События", "Events")), ("track", t!("Треки", "Tracks")), ("notes", t!("Уведомления", "Notifications"))] {
-            // модуль убрали: выключать нечего
-            if key == "notes" && !self.has("notes") {
-                continue;
-            }
-            let (w, on) = (p.exact(name, SMALL) + 22.0, self.flag(key, true));
-            self.tick_pill(p, Isle::own(key), r(x - w, show.y + 1.0, w, 24.0), name, on);
-            x -= w + 6.0;
-        }
-        let (bar, mode) = (row(2.0), self.bar_mode());
-        self.label(p, bar, t!("Панель внизу", "Bottom bar"));
-        self.seg(p, Isle::own("bar"), (a.right(), bar.mid().1), &["Windows", t!("Нет", "None"), t!("Док", "Dock")], BARS.iter().position(|b| *b == mode).unwrap_or(0));
-        if mode == "dock" {
-            let s = TEXT.size(110);
-            let b = r(a.x + p.exact(t!("Панель внизу", "Bottom bar"), TEXT) + 7.0, bar.y + 3.0, p.exact(t!("Настроить", "Set up"), s) + 18.0, 20.0);
-            self.pill(p, Key(Part::Options, "to", Tab::Dock as usize), b, t!("Настроить", "Set up"), Skin { s, ..PLAIN });
-        }
-        let at = LANGS.iter().position(|l| *l == self.pref("lang").as_str()).unwrap_or(0);
-        self.choice(p, row(5.0), "lang", t!("Язык", "Language"), &["Windows", "Русский", "English"], at);
-        let five = (a.w - 24.0) / 5.0;
-        for (n, (to, name)) in [(Tab::Look, t!("Вид", "Look")), (Tab::Pet, t!("Питомец", "Pet")), (Tab::Wall, t!("Обои", "Wallpaper")), (Tab::Rings, t!("Кружки", "Rings")), (Tab::Sky, t!("Погода", "Weather"))].into_iter().enumerate() {
-            self.pill(p, Key(Part::Options, "to", to as usize), r(a.x + (five + 6.0) * n as f32, a.y + 165.0, five, 32.0), name, PLAIN);
-        }
-        // под столбцами верхнего ряда: «Обновления» шириной в два
-        let (y, wide) = (a.y + 203.0, five * 2.0 + 6.0);
-        let (name, new) = self.update_label();
-        self.pill(p, Isle::own("update"), r(a.x, y, wide, 32.0), &name, if new { Skin { bg: self.look.shelf, ..NEW } } else { PLAIN });
-        for (n, (to, name)) in [(Tab::Mods, t!("Модули", "Modules")), (Tab::Report, t!("Отчёт", "Report"))].into_iter().enumerate() {
-            self.pill(p, Key(Part::Options, "to", to as usize), r(a.x + (five + 6.0) * (n + 2) as f32, y, five, 32.0), name, PLAIN);
-        }
-        self.pill(p, Isle::own("quit"), r(a.right() - five, y, five, 32.0), t!("Выход", "Quit"), PLAIN);
+    /// Какие обои стоят: номер в `WALLS`, 0: обои Windows.
+    pub(super) fn wall_at(&self) -> usize {
+        WALLS.iter().position(|w| self.pref("wall")["id"] == w.0).unwrap_or(0)
     }
 
-    pub(super) fn report_tall(&self) -> f32 {
-        90.0 + if !self.opts.can { 0.0 } else if self.flag("share", false) { 68.0 } else { 34.0 }
+    /// Что внизу экрана: номер в `BARS`.
+    pub(super) fn bar_at(&self) -> usize {
+        BARS.iter().position(|b| *b == self.bar_mode()).unwrap_or(0)
     }
 
-    pub(super) fn report_page(&mut self, p: &mut Paint, a: R) {
-        let mut y = a.y;
-        if self.opts.can {
-            self.toggle_row(p, r(a.x, y, a.w, 26.0), Isle::own("share"), t!("Отправлять автору раз в день, не во время игры", "Send to the author once a day, never while you play"), self.flag("share", false));
-            y += 34.0;
-            if self.flag("share", false) {
-                self.toggle_row(p, r(a.x, y, a.w, 26.0), Isle::own("more"), t!("Подробно: USB, экраны, нажатия на островок", "Detailed: USB, displays, clicks on the island"), self.flag("share-more", false));
-                y += 34.0;
-            }
-        }
-        for line in [t!("В отчёте железо, плавность, нагрузка и сбои.", "The report holds hardware, smoothness, load and crashes."), t!("Имён, названий окон, файлов и программ в нём нет.", "No names, window titles, files or programs.")] {
-            say(p, line, TEXT, r(a.x, y, a.w, 17.0), DIM);
-            y += 19.0;
-        }
-        y += 14.0;
-        let t = self.opts.report.unwrap_or(if self.has("shelf") { t!("Положить на полку", "Put on the shelf") } else { t!("Показать файл", "Show the file") });
-        // ширина по самым длинным словам: кнопка не прыгает, пока отчёт собирается
-        let w = p.exact(t!("Положить на полку", "Put on the shelf"), TEXT) + 30.0;
-        self.pill(p, Isle::own("report"), r(a.right() - w, y, w, 32.0), t, PLAIN);
-        if !self.opts.code.is_empty() {
-            p.text(&f!("Этот компьютер: {}", "This computer: {}", self.opts.code), TEXT, r(a.x, y, a.w - w - 8.0, 32.0), DIM);
-        }
-    }
-
-    fn toggle_row(&mut self, p: &mut Paint, a: R, key: Key, name: &str, on: bool) {
-        self.label(p, a, name);
-        self.switch(p, key, (a.right(), a.mid().1), on);
-    }
-
-    /// Строка: подпись и выбор одного из нескольких.
-    fn choice(&mut self, p: &mut Paint, a: R, key: &'static str, name: &str, names: &[&str], at: usize) {
-        self.label(p, a, name);
-        self.seg(p, Isle::own(key), (a.right(), a.mid().1), names, at);
-    }
-
-    /// Строка: подпись и цвета точками.
-    fn colors(&mut self, p: &mut Paint, a: R, key: &'static str, name: &str, list: &[C], at: usize) {
-        self.label(p, a, name);
-        self.dots(p, Isle::own(key), (a.right(), a.mid().1), list, at);
-    }
-
-    pub(super) fn look_page(&mut self, p: &mut Paint, a: R) {
-        let look = self.whole("look");
-        let row = |n: f32| r(a.x, a.y + 28.0 * n, a.w, 28.0);
-        // последняя точка: цвет от обоев
-        let own = self.paints();
-        let (mut bg, mut acc) = (BG.to_vec(), ACC.to_vec());
-        bg.push(own.deep);
-        acc.push(own.acc);
-        self.colors(p, row(0.0), "bg", t!("Цвет островка", "Island color"), &bg, Isle::chosen(&look, "bg", AUTO + 1, 0));
-        self.colors(p, row(1.0), "acc", t!("Цвет кнопок", "Button color"), &acc, Isle::chosen(&look, "acc", AUTO + 1, 0));
-        self.choice(p, row(2.0), "size", t!("Размер", "Size"), &[t!("Обычный", "Normal"), t!("Больше", "Bigger"), t!("Большой", "Large")], Isle::chosen(&look, "size", 3, 0));
-        // форма и углы про одно и то же, им хватает одной строки
-        let (own, ends) = (row(3.0), Isle::own("form"));
-        self.label(p, own, t!("Форма", "Shape"));
-        self.seg(p, ends, (own.x + 180.0, own.mid().1), &[t!("Капсула", "Capsule"), t!("Вырез", "Notch")], Isle::chosen(&look, "form", 2, 0));
-        self.label(p, r(own.right() - 180.0, own.y, 52.0, own.h), t!("Углы", "Corners"));
-        self.seg(p, Isle::own("round"), (own.right(), own.mid().1), &[t!("Круглые", "Round"), t!("Мягкие", "Soft")], Isle::chosen(&look, "round", 2, 0));
-        self.choice(p, row(4.0), "light", t!("Свет под мышкой", "Glow under cursor"), &[t!("Нет", "None"), t!("Слабый", "Faint"), t!("Яркий", "Bright")], Isle::chosen(&look, "light", 3, 1));
-        self.choice(p, row(5.0), "move", t!("Движение", "Motion"), &[t!("Ровное", "Smooth"), t!("Живое", "Lively"), t!("Упругое", "Springy")], Isle::chosen(&look, "move", 3, 1));
-        self.rest_row(p, row(6.0));
-        let own = row(7.0);
-        self.label(p, own, t!("Весь вид одним файлом", "The whole look in one file"));
-        let w = p.exact(t!("Отдать другу", "Share"), TEXT) + 24.0;
-        self.pill(p, Isle::own("style"), r(own.right() - w, own.y + 2.0, w, 26.0), t!("Отдать другу", "Share"), PLAIN);
-    }
-
-    pub(super) fn wall_page(&mut self, p: &mut Paint, a: R) {
-        let wall = self.whole("wall");
-        let at = WALLS.iter().position(|w| wall["id"] == w.0).unwrap_or(0);
-        let tone = Isle::chosen(&wall, "tone", DAY + 1, 0);
-        let one = (a.w - 14.0) / 3.0;
+    pub(super) fn wall_cards(&mut self, p: &mut Paint, a: R) {
+        let tone = Isle::chosen(&self.whole("wall"), "tone", DAY + 1, 0);
+        let (at, one) = (self.wall_at(), (a.w - 14.0) / 3.0);
         for n in 0..WALLS.len() {
             let b = r(a.x + (one + 7.0) * (n % 3) as f32, a.y + 71.0 * (n / 3) as f32, one, 64.0);
             self.wall_card(p, b, n, tone, n == at);
         }
-        // последняя точка: небо по часам
-        let mut tones = TONES.to_vec();
-        tones.push(self.sky());
-        self.colors(p, r(a.x, a.y + 144.0, a.w, 30.0), "tone", t!("Оттенок", "Tint"), &tones, tone);
-        self.choice(p, r(a.x, a.y + 174.0, a.w, 30.0), "calm", t!("Движение", "Motion"), &[t!("Тихо", "Calm"), t!("Живо", "Lively")], (wall["calm"] != true) as usize);
     }
 
     fn wall_card(&mut self, p: &mut Paint, a: R, n: usize, tone: usize, on: bool) {
@@ -503,46 +402,6 @@ impl Isle {
         }
         say(p, &name, TEXT.size(110).mid(), r(a.x, a.y + 45.7, a.w, 14.3), INK);
         p.pop();
-    }
-
-    pub(super) fn dock_page(&mut self, p: &mut Paint, a: R) {
-        let dock = self.whole("dock");
-        let row = |n: f32| r(a.x, a.y + 26.0 * n, a.w, 26.0);
-        let (hide, beside) = (dock["hide"] == true, dock["tray"] == "dock");
-        self.toggle_row(p, row(0.0), Isle::own("hide"), t!("Прятать панель", "Hide the dock"), hide);
-        self.choice(p, row(1.0), "tall", t!("Размер", "Size"), &[t!("Малый", "Small"), t!("Средний", "Medium"), t!("Большой", "Large")], Isle::chosen(&dock, "size", 3, 1));
-        self.choice(p, row(2.0), "grow", t!("Увеличение", "Magnify"), &[t!("Нет", "None"), t!("Немного", "A little"), t!("Сильное", "Strong")], Isle::chosen(&dock, "grow", 3, 2));
-        self.choice(p, row(3.0), "shape", t!("Форма значков", "Icon shape"), &[t!("Своя", "Own"), t!("Плитка", "Tile")], (dock["shape"] == "even") as usize);
-        self.choice(p, row(4.0), "tray", t!("Программы в фоне", "Background apps"), &[t!("Стрелка", "Arrow"), t!("В доке", "In the dock")], beside as usize);
-        let last = row(5.0);
-        self.label(p, last, t!("Показывать", "Show"));
-        let (t, loads) = (self.time(), self.stacks().iter().any(|k| k == LOADS));
-        // снег только с середины декабря до середины января
-        let snow = t.month == 12 && t.day >= 15 || t.month == 1 && t.day <= 14;
-        let mut x = a.right();
-        for (key, name, on) in [("snow", t!("Снег", "Snow"), dock["snow"] != false), ("load", t!("Загрузки", "Downloads"), loads), ("live", t!("Метки", "Badges"), dock["live"] != false)] {
-            if key == "snow" && !snow {
-                continue;
-            }
-            let w = p.exact(name, SMALL) + 22.0;
-            self.tick_pill(p, Isle::own(key), r(x - w, last.y + 1.0, w, 24.0), name, on);
-            x -= w + 6.0;
-        }
-        let hint = if beside {
-            t!("Колечко под значком: открыта в фоне. Правая кнопка: её меню", "A ring under an icon: running in the background. Right-click: its menu")
-        } else if hide {
-            t!("Подведите курсор к нижнему краю, и она выедет", "Move the cursor to the bottom edge and it slides out")
-        } else {
-            t!("Под панель внизу экрана выделено место", "Space at the bottom of the screen is reserved for the dock")
-        };
-        say(p, hint, SMALL, r(a.x, a.y + 162.0, a.w, 15.6), DIM);
-    }
-
-    /// Кнопка, которая остаётся нажатой.
-    fn tick_pill(&mut self, p: &mut Paint, key: Key, a: R, name: &str, on: bool) {
-        let k = self.ui.tw(key, 0, on as u8 as f32, 0.2, EASE);
-        let bg = |c| mix(c, PICKED, k);
-        self.pill(p, key, a, name, Skin { bg: bg(FILL), hot: bg(PLAIN.hot), ink: if on { INK } else { DIM }, s: SMALL });
     }
 
     pub(super) fn rings_page(&mut self, p: &mut Paint, a: R) {

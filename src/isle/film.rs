@@ -1,6 +1,7 @@
 //! Снимки: рисуем страницы и плашки на обоих языках и смотрим, все ли надписи поместились.
 //! С `OSTROVOK_FILM=папка` кадры складываются туда, по ним видно и то, чего словами не проверить.
 
+use super::ui::{Key, Part};
 use super::*;
 use crate::lang;
 use windows::Win32::UI::Input::KeyboardAndMouse::VK_A;
@@ -95,6 +96,7 @@ fn pages(name: &'static str) -> Option<Vec<String>> {
 
 fn moods(name: &'static str) -> Option<Vec<String>> {
     let mut f = rich(name)?;
+    f.i.jot_away();
     f.i.keep.remove("sky");
     f.i.show(Tab::Sky);
     f.shot("page-sky-new");
@@ -112,6 +114,34 @@ fn moods(name: &'static str) -> Option<Vec<String>> {
         f.i.launch_key(VK_A, true, false);
         q.encode_utf16().for_each(|c| f.i.launch_letter(c));
         f.shot(&format!("find-{n}"));
+    }
+    Some(f.cut)
+}
+
+/// Настройки: длинные страницы сверху и снизу, поиск, док и отчёты.
+fn knobs(name: &'static str) -> Option<Vec<String>> {
+    let mut f = rich(name)?;
+    // просроченное напоминание закрыло бы страницу
+    f.i.jot_away();
+    f.tell(json!({"t": "share", "can": true, "code": "AB12-CD34"}));
+    for (k, v) in [("bar", json!("dock")), ("share", json!(true)), ("rest", json!("drop"))] {
+        f.i.keep.insert(k.into(), v);
+    }
+    for t in [Tab::Settings, Tab::Look, Tab::Dock, Tab::Mods, Tab::Report] {
+        f.i.show(t);
+        f.run();
+        let k = Key(if t == Tab::Mods { Part::Mods } else { Part::Options }, "list", 0);
+        for n in 0..2 {
+            f.shot(&format!("knobs-{}-{n}", format!("{t:?}").to_lowercase()));
+            f.i.scrolled(k, -3000.0);
+        }
+    }
+    for (n, q) in ["размер", "size", "док", "погода", "weather", "zzzz"].into_iter().enumerate() {
+        f.i.show(Tab::Settings);
+        f.i.knobs_slid(0.0, true);
+        f.i.knobs_key(VK_A, true, false);
+        q.encode_utf16().for_each(|c| f.i.knobs_letter(c));
+        f.shot(&format!("knobs-find-{n}"));
     }
     Some(f.cut)
 }
@@ -164,6 +194,11 @@ fn pages_fit() {
 #[test]
 fn moods_fit() {
     fits(moods);
+}
+
+#[test]
+fn knobs_fit() {
+    fits(knobs);
 }
 
 #[test]

@@ -287,7 +287,12 @@ impl Isle {
     /// Запасное место питомца, в шапке.
     pub(super) fn nav_nest(&mut self) -> Option<(f32, f32, f32)> {
         let mut p = self.p.take()?;
-        let gap = self.header(&mut p).1;
+        let mut gap = self.header(&mut p).1;
+        if self.tab.inner() {
+            // длинное название страницы под питомца не прячем
+            let end = STAGE.0 / 2.0 - 160.0 + p.exact(self.from.name(), TEXT) + 34.0 + 11.0 + p.exact(self.tab.name(), TEXT.bold()) + 5.0;
+            gap = r(gap.x.max(end), gap.y, gap.right() - gap.x.max(end), gap.h);
+        }
         self.p = Some(p);
         (gap.w >= 22.0).then_some((gap.mid().0 - STAGE.0 / 2.0, 27.0, 24.0))
     }
@@ -362,13 +367,9 @@ impl Isle {
                 Tab::Timer => self.timer_page(p, a),
                 Tab::Shelf => self.shelf_page(p, a),
                 Tab::Notes => self.notes_page(p, a),
-                Tab::Settings => self.settings_page(p, a),
-                Tab::Look => self.look_page(p, a),
+                Tab::Settings | Tab::Look | Tab::Wall | Tab::Dock | Tab::Alerts | Tab::Report => self.knobs_page(p, t, a),
                 Tab::Pet => self.pet_page(p, a),
-                Tab::Wall => self.wall_page(p, a),
-                Tab::Dock => self.dock_page(p, a),
                 Tab::Rings => self.rings_page(p, a),
-                Tab::Report => self.report_page(p, a),
                 Tab::Sky => self.sky_page(p, a),
                 Tab::Games => self.games_page(p, a),
                 Tab::Mods => self.mods_page(p, a),
@@ -401,7 +402,7 @@ impl Isle {
         p.text(name, TEXT, r(b.x + 23.0, b.y, b.w, b.h), INK);
         p.pop();
         let at = if self.tab.inner() { self.tab } else { self.last_inner() };
-        p.text(at.name(), TEXT.bold(), r(b.right() + 11.0, b.y, 160.0, b.h), INK);
+        p.text(at.name(), TEXT.bold(), r(b.right() + 11.0, b.y, 176.0, b.h), INK);
     }
 
     /// Страница из настроек, которая ещё исчезает.

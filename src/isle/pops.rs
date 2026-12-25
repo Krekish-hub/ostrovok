@@ -275,7 +275,7 @@ impl Isle {
             "yes" => {
                 self.store("share", json!(true));
                 self.store("share-more", json!(true));
-                self.updated(t!("Спасибо, это помогает", "Thank you, this helps"), t!("Выключить можно в настройках, «Отчёт»", "You can turn it off in Settings, Report"), Mode::Fresh, 5.0);
+                self.updated(t!("Спасибо, это помогает", "Thank you, this helps"), t!("Выключить: «Обновления и отчёты»", "To turn it off: Updates and reports"), Mode::Fresh, 5.0);
             }
             "no" => {
                 self.store(if self.pops.more { "share-more" } else { "share" }, json!(false));
@@ -447,7 +447,7 @@ impl Isle {
         match (self.pops.said, &self.pops.newer) {
             (Some(t), _) => (t.into(), false),
             (None, Some(v)) => (f!("Обновить до {v}", "Update to {v}"), true),
-            _ => (t!("Обновления", "Updates").into(), false),
+            _ => (options::UPDATES.t().into(), false),
         }
     }
 

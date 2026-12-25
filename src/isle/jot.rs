@@ -750,7 +750,7 @@ impl Isle {
         }
         // человек пишет или несёт файл: даём закончить, но не вечно
         let since = *self.jot.polite.get_or_insert(self.now);
-        if (self.launch_held() || self.sky_held() || self.jot.held || self.near) && self.now - since < POLITE {
+        if (self.launch_held() || self.sky_held() || self.knobs_held() || self.jot.held || self.near) && self.now - since < POLITE {
             return self.later(Due::Own(Part::Jot, WHEN), 2.0);
         }
         self.jot.polite = None;

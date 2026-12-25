@@ -315,11 +315,20 @@ impl Isle {
                     self.jot_letter(c);
                     self.live = true;
                 }
+                Ev::Key(k, ctrl, shift) if self.knobs_held() => {
+                    self.knobs_key(k, ctrl, shift);
+                    self.live = true;
+                }
+                Ev::Letter(c) if self.knobs_held() => {
+                    self.knobs_letter(c);
+                    self.live = true;
+                }
                 Ev::Key(..) | Ev::Letter(_) => {}
                 Ev::Blur => {
                     self.launch_blur();
                     self.sky_drop(true);
                     self.jot_drop(true);
+                    self.knobs_drop(true);
                 }
                 #[cfg(debug_assertions)]
                 Ev::Test(v) => self.test(&v),
@@ -536,6 +545,14 @@ impl Isle {
                 v["text"].as_str().unwrap_or("").encode_utf16().for_each(|c| self.jot_letter(c));
                 self.live = true;
             }
+            "key" if self.knobs_held() => {
+                self.knobs_key(VIRTUAL_KEY(n("k") as u16), v["ctrl"] == true, v["shift"] == true);
+                self.live = true;
+            }
+            "type" if self.knobs_held() => {
+                v["text"].as_str().unwrap_or("").encode_utf16().for_each(|c| self.knobs_letter(c));
+                self.live = true;
+            }
             "key" => {
                 self.launch_key(VIRTUAL_KEY(n("k") as u16), v["ctrl"] == true, v["shift"] == true);
                 self.live = true;
@@ -547,6 +564,7 @@ impl Isle {
             "blur" => {
                 self.launch_blur();
                 self.jot_drop(true);
+                self.knobs_drop(true);
             }
             // навести на кнопку по имени и номеру, нажать её, отпустить: `press` и `tap`
             "to" | "press" | "tap" => {
@@ -679,6 +697,7 @@ impl Isle {
         all["clip"] = self.clip_report();
         all["jot"] = self.jot_report();
         all["mods"] = self.mods_report();
+        all["knobs"] = self.knobs_report();
         all["edge"] = json!([self.edge.x(now), self.edge.b, self.lift()]);
         all["skin"] = json!(self.skin());
         all["lite"] = json!(self.lite);

@@ -9,9 +9,9 @@ use crate::lang::L;
 use crate::parts;
 
 const SMALL: S = TEXT.size(110);
-const ROW: f32 = 42.0;
-/// Видно четыре строки с половиной: понятно, что ниже есть ещё.
-const VIEW: f32 = 190.0;
+pub(super) const ROW: f32 = 42.0;
+/// Видно пять строк с половиной: понятно, что ниже есть ещё.
+const VIEW: f32 = 232.0;
 /// Кнопка «Добавить» или «Убрать».
 const WIDE: f32 = 78.0;
 
@@ -21,26 +21,28 @@ struct Mod {
     hint: L,
     /// Что скажет кнопка «Убрать», если на ней задержаться.
     away: L,
+    /// По каким ещё словам искать, через черту.
+    also: &'static str,
     icon: &'static str,
 }
 
 const MODS: [Mod; 16] = [
-    Mod { id: "dock", name: L("Док", "Dock"), hint: L("Своя панель внизу вместо панели Windows", "Our own bar instead of the Windows taskbar"), away: L("Вернётся панель Windows", "The Windows taskbar will be back"), icon: "Q3 8.5 18 8 4M7.500 12.500h.01M12 12.500h.01M16.500 12.500h.01" },
-    Mod { id: "files", name: L("Проводник", "Files"), hint: L("Папки и файлы в окне островка", "Folders and files in our own window"), away: L("Папки будет открывать Windows", "Windows will open folders"), icon: "M3.5 7.5A2 2 0 0 1 5.5 5.5h4l2 2.5h7a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z" },
-    Mod { id: "tasks", name: L("Диспетчер задач", "Task manager"), hint: L("Кто грузит компьютер, и автозагрузка", "What loads the computer, and startup apps"), away: L("Останется диспетчер Windows", "The Windows one will stay"), icon: "M3.5 12.5h4l2.5-7 4 13 2.5-6h4" },
-    Mod { id: "wall", name: L("Живые обои", "Live wallpaper"), hint: L("Движутся на рабочем столе", "They move on your desktop"), away: L("Останутся обои Windows", "Windows wallpaper will stay"), icon: "Q4 5 16 14 2.500M4 16l5-5 5 5 2.500-2.500L20 17O15.500 9 1.300" },
-    Mod { id: "pet", name: L("Питомец", "Pet"), hint: L("Живёт на островке, в доке или на столе", "Lives on the island, dock or desktop"), away: L("Наряд и дружба сохранятся", "Outfit and friendship are kept"), icon: "O7 11 1.600O10.500 7.500 1.600O14.500 7.500 1.600O17.500 11 1.600M12 12c2.500 0 4.500 2.500 4 4.500-.500 2-2.500 1.500-4 1.500-1.500 0-3.500.500-4-1.500-.500-2 1.500-4.500 4-4.500z" },
-    Mod { id: "sky", name: L("Погода", "Weather"), hint: L("Прогноз в «Обзоре» и на своей странице", "A forecast in Overview and on its own page"), away: L("Город запомним", "We’ll remember the city"), icon: "O12 12 4M12 3.500v2M12 18.500v2M3.500 12h2M18.500 12h2M6 6l1.400 1.400M16.600 16.600 18 18M18 6l-1.400 1.400M7.400 16.600 6 18" },
-    Mod { id: "games", name: L("История игр", "Game history"), hint: L("Во что и сколько играли, по дням", "What you played and how long, by day"), away: L("Записанное сохранится", "Records are kept"), icon: "M8 7h8a5 5 0 0 1 5 5.500c0 5-2.500 6-4.500 3.500L15 14H9l-1.500 2C5.500 18.500 3 17.500 3 12.500A5 5 0 0 1 8 7zM8 9.500v2.500M6.750 10.750h2.500M15.500 11h.01" },
-    Mod { id: "hours", name: L("Экранное время", "Screen time"), hint: L("Сколько часов ушло на каждую программу", "How many hours each app took"), away: L("Записанное сохранится", "Records are kept"), icon: "Q3.500 4.500 17 12 2.500M9 20h6M12 16.500v3.500M12 7.500v3.200l2.200 1.300" },
-    Mod { id: "focus", name: L("Фокус", "Focus"), hint: L("Круги работы и отдыха, а сообщения ждут", "Work and rest rounds, messages wait"), away: L("Длина кругов запомнится", "Round lengths are kept"), icon: "O12 12 8.500O12 12 4.500M12 12h.01" },
-    Mod { id: "jot", name: L("Заметки", "Notes"), hint: L("Дела с галочками и напоминания вовремя", "To-dos and reminders on time"), away: L("Записанное сохранится", "Records are kept"), icon: "M3.500 7l2 2 3.500-4M3.500 16l2 2 3.500-4M12.500 7.500h8M12.500 16.500h8" },
-    Mod { id: "events", name: L("Живые события", "Live events"), hint: L("Загрузки, копирование, звонки, микрофон", "Downloads, copying, calls, microphone"), away: L("Загрузки и звонки не покажем", "No downloads or calls on the island"), icon: "M13 3.500 5.500 13.500H11L10 20.500 18.500 10H13z" },
-    Mod { id: "notes", name: L("Уведомления", "Notifications"), hint: L("Плашки и список пропущенных", "Banners and a list of missed ones"), away: L("Останутся уведомления Windows", "Windows notifications will stay"), icon: "M6 10a6 6 0 0 1 12 0c0 5 2 6 2 7H4c0-1 2-2 2-7M10 20.500h4" },
-    Mod { id: "shelf", name: L("Полка", "Shelf"), hint: L("Подержать файлы по дороге", "Holds files on the way"), away: L("Сами файлы останутся на месте", "The files stay where they are"), icon: "M4 13.500h4.500l1 2.500h5l1-2.500H20M4 13.500 6.500 6h11L20 13.500V19H4z" },
-    Mod { id: "clip", name: L("Буфер обмена", "Clipboard"), hint: L("Всё, что вы копировали, под рукой", "Everything you copied, at hand"), away: L("Журнал сотрётся, закреплённое останется", "History is erased, pinned items stay"), icon: super::clip::BOARD },
-    Mod { id: "shot", name: L("Скриншоты", "Screenshots"), hint: L("Снимок экрана прилетает на островок", "A screenshot lands on the island"), away: L("Останутся «Ножницы» Windows", "Windows Snipping Tool will stay"), icon: super::shot::FRAME },
-    Mod { id: "cells", name: L("Заряд устройств", "Device battery"), hint: L("Мышь, клавиатура и наушники", "Mouse, keyboard and headphones"), away: L("Устройства опрашивать перестанем", "We’ll stop asking the devices"), icon: "Q3 8 15 8 2M21 11v2M6 11v2M9 11v2" },
+    Mod { id: "dock", name: L("Док", "Dock"), hint: L("Своя панель внизу вместо панели Windows", "Our own bar instead of the Windows taskbar"), away: L("Вернётся панель Windows", "The Windows taskbar will be back"), also: "панель внизу|панель задач|taskbar|bar", icon: "Q3 8.5 18 8 4M7.500 12.500h.01M12 12.500h.01M16.500 12.500h.01" },
+    Mod { id: "files", name: L("Проводник", "Files"), hint: L("Папки и файлы в окне островка", "Folders and files in our own window"), away: L("Папки будет открывать Windows", "Windows will open folders"), also: "папки|файлы|folders|explorer", icon: "M3.5 7.5A2 2 0 0 1 5.5 5.5h4l2 2.5h7a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z" },
+    Mod { id: "tasks", name: L("Диспетчер задач", "Task manager"), hint: L("Кто грузит компьютер, и автозагрузка", "What loads the computer, and startup apps"), away: L("Останется диспетчер Windows", "The Windows one will stay"), also: "процессы|автозагрузка|processes|startup", icon: "M3.5 12.5h4l2.5-7 4 13 2.5-6h4" },
+    Mod { id: "wall", name: L("Живые обои", "Live wallpaper"), hint: L("Движутся на рабочем столе", "They move on your desktop"), away: L("Останутся обои Windows", "Windows wallpaper will stay"), also: "обои|фон|background", icon: "Q4 5 16 14 2.500M4 16l5-5 5 5 2.500-2.500L20 17O15.500 9 1.300" },
+    Mod { id: "pet", name: L("Питомец", "Pet"), hint: L("Живёт на островке, в доке или на столе", "Lives on the island, dock or desktop"), away: L("Наряд и дружба сохранятся", "Outfit and friendship are kept"), also: "зверь|кот|cat", icon: "O7 11 1.600O10.500 7.500 1.600O14.500 7.500 1.600O17.500 11 1.600M12 12c2.500 0 4.500 2.500 4 4.500-.500 2-2.500 1.500-4 1.500-1.500 0-3.500.500-4-1.500-.500-2 1.500-4.500 4-4.500z" },
+    Mod { id: "sky", name: L("Погода", "Weather"), hint: L("Прогноз в «Обзоре» и на своей странице", "A forecast in Overview and on its own page"), away: L("Город запомним", "We’ll remember the city"), also: "прогноз|дождь|температура|градусы|forecast|rain|temperature", icon: "O12 12 4M12 3.500v2M12 18.500v2M3.500 12h2M18.500 12h2M6 6l1.400 1.400M16.600 16.600 18 18M18 6l-1.400 1.400M7.400 16.600 6 18" },
+    Mod { id: "games", name: L("История игр", "Game history"), hint: L("Во что и сколько играли, по дням", "What you played and how long, by day"), away: L("Записанное сохранится", "Records are kept"), also: "сколько играл|games|how long played", icon: "M8 7h8a5 5 0 0 1 5 5.500c0 5-2.500 6-4.500 3.500L15 14H9l-1.500 2C5.500 18.500 3 17.500 3 12.500A5 5 0 0 1 8 7zM8 9.500v2.500M6.750 10.750h2.500M15.500 11h.01" },
+    Mod { id: "hours", name: L("Экранное время", "Screen time"), hint: L("Сколько часов ушло на каждую программу", "How many hours each app took"), away: L("Записанное сохранится", "Records are kept"), also: "сколько времени|статистика|statistics|usage", icon: "Q3.500 4.500 17 12 2.500M9 20h6M12 16.500v3.500M12 7.500v3.200l2.200 1.300" },
+    Mod { id: "focus", name: L("Фокус", "Focus"), hint: L("Круги работы и отдыха, а сообщения ждут", "Work and rest rounds, messages wait"), away: L("Длина кругов запомнится", "Round lengths are kept"), also: "помодоро|сосредоточиться|pomodoro|work timer", icon: "O12 12 8.500O12 12 4.500M12 12h.01" },
+    Mod { id: "jot", name: L("Заметки", "Notes"), hint: L("Дела с галочками и напоминания вовремя", "To-dos and reminders on time"), away: L("Записанное сохранится", "Records are kept"), also: "дела|список|напоминания|todo|reminders|tasks", icon: "M3.500 7l2 2 3.500-4M3.500 16l2 2 3.500-4M12.500 7.500h8M12.500 16.500h8" },
+    Mod { id: "events", name: L("Живые события", "Live events"), hint: L("Загрузки, копирование, звонки, микрофон", "Downloads, copying, calls, microphone"), away: L("Загрузки и звонки не покажем", "No downloads or calls on the island"), also: "звонок|скачивание|call|download", icon: "M13 3.500 5.500 13.500H11L10 20.500 18.500 10H13z" },
+    Mod { id: "notes", name: L("Уведомления", "Notifications"), hint: L("Плашки и список пропущенных", "Banners and a list of missed ones"), away: L("Останутся уведомления Windows", "Windows notifications will stay"), also: "сообщения|плашки|messages|banners", icon: "M6 10a6 6 0 0 1 12 0c0 5 2 6 2 7H4c0-1 2-2 2-7M10 20.500h4" },
+    Mod { id: "shelf", name: L("Полка", "Shelf"), hint: L("Подержать файлы по дороге", "Holds files on the way"), away: L("Сами файлы останутся на месте", "The files stay where they are"), also: "файлы|files", icon: "M4 13.500h4.500l1 2.500h5l1-2.500H20M4 13.500 6.500 6h11L20 13.500V19H4z" },
+    Mod { id: "clip", name: L("Буфер обмена", "Clipboard"), hint: L("Всё, что вы копировали, под рукой", "Everything you copied, at hand"), away: L("Журнал сотрётся, закреплённое останется", "History is erased, pinned items stay"), also: "скопированное|журнал буфера|copied|clipboard history", icon: super::clip::BOARD },
+    Mod { id: "shot", name: L("Скриншоты", "Screenshots"), hint: L("Снимок экрана прилетает на островок", "A screenshot lands on the island"), away: L("Останутся «Ножницы» Windows", "Windows Snipping Tool will stay"), also: "снимок экрана|ножницы|print screen|snipping", icon: super::shot::FRAME },
+    Mod { id: "cells", name: L("Заряд устройств", "Device battery"), hint: L("Мышь, клавиатура и наушники", "Mouse, keyboard and headphones"), away: L("Устройства опрашивать перестанем", "We’ll stop asking the devices"), also: "мышь|наушники|клавиатура|батарея|mouse|headphones|keyboard", icon: "Q3 8 15 8 2M21 11v2M6 11v2M9 11v2" },
 ];
 
 #[derive(Default)]
@@ -48,6 +50,16 @@ pub struct Mods {
     /// Когда страницу открыли: строки появляются одна за другой.
     since: f64,
     roll: Roller,
+}
+
+/// Модули, подходящие к набранному: насколько и номер.
+pub(super) fn find(q: &str) -> Vec<(u32, usize)> {
+    MODS.iter().enumerate().map(|(n, m)| (super::launch::fits(m.name, m.also, q), n)).filter(|f| f.0 > 0).collect()
+}
+
+#[cfg(test)]
+pub(super) fn name(n: usize) -> &'static str {
+    MODS[n].name.t()
 }
 
 /// Высота списка. Под последней строкой остаётся место, чтобы она не прилипала к краю островка.
@@ -92,7 +104,7 @@ impl Isle {
         json!(["files", "tasks"].into_iter().filter(|id| !self.has(id)).map(|id| format!("#{id}")).collect::<Vec<_>>())
     }
 
-    fn mod_turn(&mut self, id: &'static str) {
+    pub(super) fn mod_turn(&mut self, id: &'static str) {
         let on = !self.has(id);
         crate::log::more::used(&format!("модуль {} {id}", if on { "добавлен" } else { "убран" }));
         match id {
@@ -180,7 +192,7 @@ impl Isle {
             "focus" => Tab::Focus,
             "clip" => Tab::Clip,
             "jot" => Tab::Jot,
-            "notes" => Tab::Notes,
+            "notes" | "events" => Tab::Alerts,
             "shelf" => Tab::Shelf,
             "cells" => Tab::Rings,
             "files" | "tasks" => {
@@ -192,10 +204,27 @@ impl Isle {
         self.show(tab);
     }
 
-    pub(super) fn mods_open(&mut self) {
-        self.mods.since = self.now;
-        self.mods.roll.home();
+    /// `back`: вернулись из настроек части, список стоит там же.
+    pub(super) fn mods_open(&mut self, back: bool) {
+        if !back {
+            self.mods.since = self.now;
+            self.mods.roll.home();
+        }
         self.mods.roll.fit(tall() - VIEW);
+    }
+
+    /// Сколько частей стоит и сколько их всего.
+    pub(super) fn mods_count(&self) -> (usize, usize) {
+        (MODS.iter().filter(|m| self.has(m.id)).count(), MODS.len())
+    }
+
+    /// Часть нашли поиском: к её настройкам, а убранную или без настроек показываем в списке.
+    pub(super) fn mod_lead(&mut self, n: usize) {
+        if self.has(MODS[n].id) && MODS[n].id != "shot" {
+            return self.mod_open(MODS[n].id);
+        }
+        self.show(Tab::Mods);
+        self.mods.roll.reveal(ROW * n as f32, ROW * (n + 1) as f32 + 8.0, VIEW);
     }
 
     pub(super) fn mods_step(&mut self, dt: f32) -> bool {
@@ -228,11 +257,12 @@ impl Isle {
     pub(super) fn mods_page(&mut self, p: &mut Paint, a: R) {
         say(p, t!("Убранное не запускается, а настройки остаются", "Removed parts don’t run, their settings stay"), TEXT, r(a.x, a.y - 2.0, a.w, 17.0), DIM);
         let view = r(a.x, a.y + 24.0, a.w, VIEW);
+        self.ui.view = Some(view);
         self.ui.hit(view, Key(Part::Mods, "list", 0), Kind::Scroll);
         let shift = p.snap(self.mods.roll.x());
         let (was, went) = (p.alpha, if self.still { 9.0 } else { (self.now - self.mods.since) as f32 });
         p.clip(view);
-        for (n, m) in MODS.iter().enumerate() {
+        for n in 0..MODS.len() {
             let b = r(a.x, view.y + ROW * n as f32 - shift, a.w, ROW - 4.0);
             if b.bottom() < view.y || b.y > view.bottom() {
                 continue;
@@ -240,22 +270,23 @@ impl Isle {
             let (rise, by) = self.rise(went, 0.05 + 0.045 * n.min(5) as f32, 0.45);
             p.alpha = was * rise;
             p.push((0.0, 0.0), (1.0, 1.0), (0.0, by));
-            self.mod_row(p, b, view, n, m);
+            self.mod_row(p, b, n);
             p.pop();
             p.alpha = was;
         }
         p.unclip();
+        self.ui.view = None;
+        self.thumb(p, Key(Part::Mods, "list", 0), view, tall() - VIEW, self.mods.roll.x());
     }
 
-    fn mod_row(&mut self, p: &mut Paint, b: R, view: R, n: usize, m: &Mod) {
+    pub(super) fn mod_row(&mut self, p: &mut Paint, b: R, n: usize) {
+        let m = &MODS[n];
         let on = self.has(m.id);
         let (row, turn) = (Key(Part::Mods, "row", n), Key(Part::Mods, "turn", n));
         let k = self.ui.tw(turn, 0, on as u8 as f32, 0.3, EASE);
-        let leads = on && !matches!(m.id, "events" | "shot");
-        // нажать можно только то, что видно, а краешек кнопки не в счёт
-        let seen = |a: R| Some(r(a.x, a.y.max(view.y), a.w, a.bottom().min(view.bottom()) - a.y.max(view.y))).filter(|s| s.h > a.h * 0.4);
-        if let Some(a) = seen(b).filter(|_| leads) {
-            self.ui.hit(a, row, Kind::Push);
+        let leads = on && m.id != "shot";
+        if leads {
+            self.ui.hit(b, row, Kind::Push);
         }
         let hot = if leads { self.ui.warm(row) } else { 0.0 };
         p.fill(b, 12.0, fade(FILL, 0.28 + 0.32 * k + 0.4 * hot));
@@ -268,10 +299,13 @@ impl Isle {
         p.pop();
         let pill = r(b.right() - WIDE - 7.0, b.mid().1 - 12.0, WIDE, 24.0);
         lines(p, (b.x + 41.0, b.mid().1), pill.x - b.x - 47.0, &[(&m.name, TEXT.bold(), mix(fade(INK, 0.72), INK, k)), (&m.hint, SMALL, DIM)]);
-        // слова на кнопке сменяют друг друга, проезжая вверх
-        if let Some(a) = seen(pill) {
-            self.ui.hit(a, turn, Kind::Push);
+        if leads {
+            // стрелка у названия: внутри есть что настроить
+            let x = b.x + 42.0 + p.exact(&m.name, TEXT.bold());
+            p.icon(super::knobs::NEXT, r(x + 2.0 * hot, b.y + 5.5, 11.0, 11.0), mix(DIM, INK, hot), 2.4);
         }
+        // слова на кнопке сменяют друг друга, проезжая вверх
+        self.ui.hit(pill, turn, Kind::Push);
         let (over, sink) = (self.ui.warm(turn), self.ui.sink(turn, 0.92));
         let (off, off_hot) = (fade(self.look.main, 0.9), self.look.main);
         p.push(pill.mid(), (sink, sink), (0.0, 0.0));
@@ -398,6 +432,12 @@ mod tests {
         assert!(log.lock().unwrap().iter().all(|v| v["t"] != "files") && i.open, "убранное не открывается");
         i.mods_click(Key(Part::Mods, "row", at("pet")));
         assert_eq!((i.tab, i.from), (Tab::Pet, Tab::Mods));
+        i.show(i.from);
+        for id in ["events", "notes"] {
+            i.mods_click(Key(Part::Mods, "row", at(id)));
+            assert_eq!((i.tab, i.from), (Tab::Alerts, Tab::Mods), "{id}");
+            i.show(i.from);
+        }
         i.show(Tab::Mods);
         i.mods_click(Key(Part::Mods, "row", at("tasks")));
         assert!(log.lock().unwrap().contains(&json!({"t": "tasks"})) && !i.open);

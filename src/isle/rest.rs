@@ -1,8 +1,8 @@
 //! Каким островок бывает в покое: часы, капелька, один питомец или совсем ничего.
 //! Наведение, плашки и раскрытие от этого не меняются: спрятать можно только покой.
-use super::ui::{Key, Part};
+use super::ui::{fade, say, Key, Kind, Part};
 use super::*;
-use crate::paint::{r, R};
+use crate::paint::{mix, r, Align, R, S, TEXT};
 use crate::lang::L;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -18,7 +18,7 @@ const ALL: [(Rest, &str, L, L); 4] = [
     (Rest::Full, "full", L("Часы", "Clock"), L("Часы, музыка и таймер всегда на виду", "Clock, music and timer always in view")),
     (Rest::Drop, "drop", L("Капелька", "Drop"), L("Маленькая капля, часы по наведению", "A small drop, the clock on hover")),
     (Rest::Pet, "pet", L("Питомец", "Pet"), L("Только питомец, часы по наведению", "Only the pet, the clock on hover")),
-    (Rest::None, "none", L("Скрыт", "Hidden"), L("Не виден, пока не подведёте курсор к верхнему краю", "Out of sight until the cursor reaches the top edge")),
+    (Rest::None, "none", L("Скрыт", "Hidden"), L("Появится, когда курсор у верхнего края", "Shows up when the cursor is at the top edge")),
 ];
 
 /// Спрятанный островок ловит курсор полоской в две точки у самого края экрана: заголовкам окон она не мешает.
@@ -95,11 +95,67 @@ impl Isle {
         Some(if own.0 == Rest::Pet && self.rest_away() { t!("Питомец гуляет по столу, пока за него капелька", "The pet is out on the desktop, a drop stands in") } else { own.3.t() })
     }
 
-    /// Строка в «Виде островка».
-    pub(super) fn rest_row(&mut self, p: &mut Paint, a: R) {
-        let at = if self.rest_away() { 2 } else { ALL.iter().position(|m| m.0 == self.resting()).unwrap_or(0) };
-        self.label(p, a, t!("В покое", "At rest"));
-        self.seg(p, Key(Part::Options, "rest", 0), (a.right(), a.mid().1), &ALL.map(|m| m.2.t()), at);
+    /// Как называется то, что сейчас в покое.
+    pub(super) fn rest_name(&self) -> &'static str {
+        ALL[self.rest_at()].2.t()
+    }
+
+    fn rest_at(&self) -> usize {
+        if self.rest_away() { 2 } else { ALL.iter().position(|m| m.0 == self.resting()).unwrap_or(0) }
+    }
+
+    /// Выбор в «Виде»: на карточках маленький экран, и видно, что останется наверху.
+    pub(super) fn rest_cards(&mut self, p: &mut Paint, a: R) {
+        let at = self.rest_at();
+        self.label(p, r(a.x, a.y + 2.0, 100.0, 18.0), t!("В покое", "At rest"));
+        let hint = self.rest_about(at).unwrap_or_default();
+        say(p, hint, S { align: Align::Right, ..TEXT.size(110) }, r(a.x + 60.0, a.y + 2.0, a.w - 60.0, 18.0), DIM);
+        let one = (a.w - 21.0) / 4.0;
+        for n in 0..ALL.len() {
+            self.rest_card(p, r(a.x + (one + 7.0) * n as f32, a.y + 26.0, one, 48.0), n, n == at);
+        }
+    }
+
+    fn rest_card(&mut self, p: &mut Paint, a: R, n: usize, on: bool) {
+        let key = Key(Part::Options, "rest", n);
+        self.ui.hit(a, key, Kind::Push);
+        let (hot, sink) = (self.ui.warm(key), self.ui.sink(key, 0.95));
+        let ring = self.ui.tw(key, 1, on as u8 as f32, 0.25, EASE);
+        p.push(a.mid(), (sink, sink), (0.0, 0.0));
+        p.fill(a, 12.0, mix(0x222c44ff, 0x2d3a5aff, hot.max(ring)));
+        let (mid, top) = (a.mid().0, if self.look.notch { a.y } else { a.y + 4.0 });
+        // капсула того же цвета и той же формы, что настоящая
+        let own = |p: &Paint, w: f32, h: f32| {
+            let b = r(mid - w / 2.0, top, w, h);
+            p.fill(b, h / 2.0 * self.look.round.max(0.6), self.look.bg | 0xd0);
+            p.border(b, h / 2.0 * self.look.round.max(0.6), 0.75, 0xffffff30);
+        };
+        match ALL[n].0 {
+            Rest::Full => {
+                own(p, 48.0, 15.0);
+                say(p, &self.clock.text, TEXT.size(80).bold().num(), r(mid - 17.0, top, 30.0, 15.0), INK);
+                p.arc((mid + 15.5, top + 7.5), 3.4, 1.0, FILL, 1.6);
+                p.arc((mid + 15.5, top + 7.5), 3.4, self.ring.0.x(self.now) / 100.0, self.ring.1, 1.6);
+            }
+            Rest::Drop => own(p, 22.0, 6.0),
+            Rest::Pet => {
+                let kind = yard::KINDS.iter().position(|k| *k == self.pet.id).unwrap_or(0);
+                if let Some(b) = p.sketch(("rest", kind), (24.0, 24.0), |p| {
+                    p.push((0.0, 0.0), (0.66, 0.66), (1.5, 1.5));
+                    pet::portrait(p, yard::KINDS[kind], "none");
+                    p.pop();
+                }) {
+                    p.crop(&b, r(p.snap(mid - 12.0), p.snap(a.y + 3.0), 24.0, 24.0), 0.0, 1.0);
+                }
+            }
+            // никого, только курсор у края
+            Rest::None => p.icon("M5 3.500 11 19l2.300-6.700L20 10z", r(mid - 6.0, a.y + 7.0, 13.0, 13.0), fade(INK, 0.55), 2.0),
+        }
+        say(p, &ALL[n].2, TEXT.size(110).mid(), r(a.x, a.bottom() - 18.0, a.w, 14.0), mix(DIM, INK, hot.max(ring)));
+        if ring > 0.0 {
+            p.border(a.grow(2.0 * ring), 12.0 + 2.0 * ring, 2.0 * ring, fade(self.look.main, ring));
+        }
+        p.pop();
     }
 
     pub(super) fn rest_pick(&mut self, n: usize) {

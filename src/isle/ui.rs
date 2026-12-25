@@ -78,6 +78,8 @@ pub struct Ui {
     pub hits: Vec<(R, Key, Kind)>,
     /// Рисуется вид, который уходит: нажимать в нём нельзя.
     pub deaf: bool,
+    /// Окошко списка: что за его краем, того не нажать, а краешек кнопки не в счёт.
+    pub view: Option<R>,
     pub over: Option<Key>,
     pub held: Option<Key>,
     tws: HashMap<(Key, u8), Tw>,
@@ -102,8 +104,9 @@ impl Default for Tip {
 
 impl Ui {
     pub fn hit(&mut self, a: R, key: Key, kind: Kind) {
-        if !self.deaf {
-            self.hits.push((a, key, kind));
+        let seen = self.view.map_or(a, |v| super::launch::cut(a, v));
+        if !self.deaf && seen.h > a.h * 0.4 {
+            self.hits.push((seen, key, kind));
         }
     }
 
@@ -233,6 +236,11 @@ pub const MAIN: Skin = Skin { bg: AMBER, hot: 0xffb859ff, ink: 0x241400ff, s: TE
 /// Обновление.
 pub const NEW: Skin = Skin { bg: 0x6ea8ffff, hot: 0x8dbbffff, ink: 0x04142eff, s: TEXT.bold() };
 
+/// Поле поиска: буквы, отступ слева и ширина места под них.
+pub const TYPED: S = TEXT.size(140);
+pub const FIELD: (f32, f32) = (36.0, 318.0);
+const LENS: &str = "M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM16 16l4.5 4.5";
+
 /// Имена показаний и их единицы.
 pub fn gauge_name(id: &str) -> (&'static str, &'static str) {
     match id {
@@ -270,19 +278,9 @@ impl Isle {
             (Part::Launch, "power", _) => t!("Выключить или перезагрузить", "Shut down or restart"),
             (Part::Launch, "peek", _) => t!("Показать панель Windows", "Show the Windows taskbar"),
             (Part::Options, "bar", n) => [t!("Обычная панель задач", "The usual taskbar"), t!("Внизу пусто", "Nothing at the bottom"), t!("Своя панель с крупными значками", "Our own bar with large icons")].get(n)?,
-            (Part::Options, "notes", _) => t!("Уведомления программ и Windows", "Notifications from apps and Windows"),
-            (Part::Options, "track", _) => t!("Новая песня на пару секунд", "A new song for a couple of seconds"),
-            (Part::Options, "events", _) => t!("Загрузки, копирование и звонки", "Downloads, copying and calls"),
-            (Part::Options, "live", _) => t!("Счётчики и ход загрузки на значках", "Counters and progress on icons"),
-            (Part::Options, "load", _) => t!("Папка «Загрузки» в доке", "The Downloads folder in the dock"),
-            (Part::Options, "tray", n) => [t!("За стрелкой у часов", "Behind the arrow by the clock"), t!("Рядом с остальными, с колечком", "Next to the others, with a ring")].get(n)?,
-            (Part::Options, "calm", n) => [t!("Двигаются, только пока ведёте курсор", "They move only while the cursor moves"), t!("Двигаются всегда", "They always move")].get(n)?,
-            (Part::Options, "quit", _) => t!("Выключить островок", "Turn the island off"),
             (Part::Options, "bg" | "acc", AUTO) => t!("Цвет от ваших обоев", "Color from your wallpaper"),
             (Part::Options, "bg", GLASS) => if self.clear { t!("Прозрачный", "Transparent") } else { t!("Стекло: размывает то, что под ним", "Glass: blurs what is behind") },
-            (Part::Options, "style", _) => t!("Цвета, форма, питомец и обои", "Colors, shape, pet and wallpaper"),
             (Part::Options, "rest", n) => self.rest_about(n)?,
-            (Part::Options, "form", 1) => t!("Прирастает к верхнему краю экрана", "Grows out of the top edge of the screen"),
             (Part::Options, "tone", DAY) => t!("По часам: утро, день, закат и ночь", "By the clock: morning, day, sunset, night"),
             (Part::Yard, name, n) => yard::about(name, n)?,
             (Part::Sky, "where", _) => self.sky_about(),
@@ -434,6 +432,37 @@ impl Isle {
             self.ui.tw(key, 1, v, 0.18, OUT)
         };
         self.track(p, r(a.x, a.y + 11.0 - h / 2.0, a.w, h), v, c);
+    }
+
+    /// Поле поиска высотой 34. `on`: клавиатура у него, `hint`: что написано в пустом.
+    /// Возвращает, через сколько секунд мигнуть кареткой.
+    pub(super) fn find_box(&mut self, p: &mut Paint, a: R, key: Key, field: &mut crate::field::Field, on: bool, hint: &str) -> Option<f64> {
+        let ring = self.ui.tw(key, 0, on as u8 as f32, 0.25, EASE);
+        p.fill(a, 17.0, FILL);
+        if ring > 0.0 {
+            p.border(a.grow(1.5), 18.5, 1.5, fade(0x6ea8ff90, ring));
+        }
+        p.icon(LENS, r(a.x + 12.0, a.y + 9.75, 15.0, 15.0), if on { INK } else { DIM }, 1.8);
+        let b = r(a.x + FIELD.0, a.y - 0.9, a.right() - 14.0 - a.x - FIELD.0, a.h);
+        self.ui.hit(b, key, Kind::Slide);
+        if field.text.is_empty() {
+            p.text(hint, TYPED, b, DIM);
+        }
+        let wait = field.draw(p, b, TYPED, on, INK);
+        (on && !self.ui.deaf).then_some(wait as f64)
+    }
+
+    /// Где мы в длинном списке: тонкая полоска у правого края. `more`: сколько списка не помещается, `at`: сколько прокрутили.
+    pub(super) fn thumb(&mut self, p: &mut Paint, key: Key, view: R, more: f32, at: f32) {
+        if more <= 1.0 {
+            return;
+        }
+        // снизу у островка круглый угол: до самого края полоска не доходит
+        let way = r(view.right() + 7.0, view.y + 3.0, 3.0, view.h - 21.0);
+        let tall = (way.h * view.h / (view.h + more)).max(26.0);
+        let (x, y) = self.point();
+        let hot = self.ui.tw(key, 0, view.has(x, y) as u8 as f32, 0.3, EASE);
+        p.fill(r(way.x, way.y + (way.h - tall) * (at / more).clamp(0.0, 1.0), way.w, tall), 1.5, fade(0xffffffff, 0.16 + 0.14 * hot));
     }
 
     /// Просто полоса, без мыши.
