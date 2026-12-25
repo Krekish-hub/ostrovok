@@ -163,7 +163,7 @@ impl Isle {
             }
             "device" => self.plugged(v),
             "charge" => self.charged(v),
-            "mouse" => self.moused(v),
+            "mouse" | "keys" | "phones" => self.drained(v),
             "update" => self.updating(v),
             // не под руку: программа спросит ещё раз
             "share" if !self.hover && self.pop.is_none() && !self.engaged() => {

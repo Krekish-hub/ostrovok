@@ -230,6 +230,8 @@ pub fn gauge_name(id: &str) -> (&'static str, &'static str) {
         "vram" => ("VRAM", ""),
         "disk" => ("Диск", ""),
         "mouse" => ("Мышь", ""),
+        "keys" => ("Клавиши", ""),
+        "phones" => ("Наушники", ""),
         _ => ("Заряд", ""),
     }
 }
@@ -250,7 +252,7 @@ impl Isle {
         Some(match (k.0, k.1, k.2) {
             (Part::Nav, "tab", n) if [Tab::Start, Tab::Notes, Tab::Settings].contains(&TABS[n]) => TABS[n].name(),
             (Part::Loud, "mute", _) => if self.loud.mute { "Включить звук" } else { "Выключить звук" },
-            (Part::Home, "rings", _) => "Выбрать, что показывать",
+            (Part::Home, "rings" | "cell", _) => "Выбрать, что показывать",
             (Part::Launch, "power", _) => "Выключить или перезагрузить",
             (Part::Launch, "peek", _) => "Показать панель Windows",
             (Part::Options, "bar", n) => ["Обычная панель задач", "Внизу пусто", "Своя панель с крупными значками"].get(n)?,

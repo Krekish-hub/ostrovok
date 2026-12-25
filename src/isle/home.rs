@@ -118,7 +118,7 @@ impl Isle {
 
     pub(super) fn home_click(&mut self, k: Key) {
         match k.1 {
-            "rings" => self.show(Tab::Rings),
+            "rings" | "cell" => self.show(Tab::Rings),
             "step" => {
                 let n = (self.mins() + k.2 as u32 * 2).saturating_sub(1).clamp(1, 600);
                 self.store("mins", json!(n));
@@ -234,6 +234,10 @@ impl Isle {
         }
         p.alpha = was;
         let mut row = row;
+        if !self.spare_cells().is_empty() {
+            self.cells_row(p, r(a.x, a.y + row + 10.0, a.w, 30.0), went);
+            row += 38.0;
+        }
         if self.sky_on() {
             self.sky_row(p, r(a.x, a.y + row + 10.0, a.w, 30.0));
             row += 38.0;

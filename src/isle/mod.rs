@@ -8,10 +8,12 @@ use crate::tint::{self, Tint};
 use anim::*;
 use pet::Pet;
 use serde_json::{json, Map, Value};
+use std::collections::HashMap;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use windows::Win32::Foundation::HWND;
 
 mod after;
+mod cells;
 pub mod anim;
 mod cover;
 mod draw;
@@ -305,7 +307,7 @@ struct Gauge {
 }
 
 /// Имена показаний в том порядке, в каком их предлагают настройки.
-const GAUGES: [&str; 9] = ["cpu", "ram", "temp", "gpu", "fan", "vram", "disk", "mouse", "batt"];
+const GAUGES: [&str; 11] = ["cpu", "ram", "temp", "gpu", "fan", "vram", "disk", "mouse", "keys", "phones", "batt"];
 
 fn tone(id: &str, v: f32) -> C {
     let full = |c| if v >= 90.0 { WARN } else { c };
@@ -317,7 +319,7 @@ fn tone(id: &str, v: f32) -> C {
         "fan" => 0x8fd3ffff,
         "vram" => full(0xffd166ff),
         "disk" => full(0xc3c7d1ff),
-        "mouse" => if v <= 15.0 { WARN } else if v < 30.0 { AMBER } else { GOOD },
+        "mouse" | "keys" | "phones" => if v <= 15.0 { WARN } else if v < 30.0 { AMBER } else { GOOD },
         _ => GOOD,
     }
 }
@@ -467,6 +469,9 @@ pub struct Isle {
     left: Roll,
     date: String,
     vals: Vec<(&'static str, Gauge)>,
+    /// Какие вещи сейчас на зарядке и как называется каждая.
+    charging: Vec<&'static str>,
+    names: HashMap<&'static str, String>,
     rings: Option<Vec<String>>,
     sys: Value,
     ring: (Tw, C),
@@ -516,7 +521,7 @@ impl Isle {
             look: Look::read(&Value::Null, tint::GRAY), tint: tint::GRAY, dye: (Look::read(&Value::Null, tint::GRAY), Look::read(&Value::Null, tint::GRAY), Tw::at(1.0)), edge: Tw::at(0.0), frost: None, clear: !frost::allowed(), w: Spring::at(140.0), tall: Spring::at(34.0), round: Spring::at(17.0), sat: Spring::at(0.0), force: (260.0, 23.0),
             scene: Idle, tab: Tab::Home, from: Tab::Settings, open: false, pop: None, near: false, over: false, views: SCENES.map(|s| View::new(s == Idle)), pages: TABS.map(|t| Page::new(t == Tab::Home)),
             ui: Ui::default(), pics: Default::default(), grab: None, glow: (0, Tw::at(0.0)), sensing: false, keep: keep.clone(), lite: false, strain: Default::default(), hover: false, press: Tw::at(1.0), down: None, lit: Tw::at(0.0), veil: Tw::at(1.0), mouse: (0.0, 0.0),
-            clock: Roll::default(), left: Roll::default(), date: String::new(), vals: Vec::new(), rings: None, sys: Value::Null, ring: (Tw::at(0.0), GOOD), timer: None, hand: Tw::at(100.0),
+            clock: Roll::default(), left: Roll::default(), date: String::new(), vals: Vec::new(), charging: Vec::new(), names: HashMap::new(), rings: None, sys: Value::Null, ring: (Tw::at(0.0), GOOD), timer: None, hand: Tw::at(100.0),
             media: false, playing: false, alive: false, cover: None, bars: [0.2; 4], peak: 1.0, hearing: false,
             pops: Default::default(), tune: Default::default(), house: Default::default(), loud: Default::default(), launch: Default::default(), shelf: Default::default(), opts: Default::default(), yard: Default::default(), events: Default::default(), sky: Default::default(),
             pet: Pet::new("cloud", "none"), pet_on: true, out: false, love: Map::new(), stroked: (0.0, 0.0), played: -9.0, tapped: -9.0, luck: 0x9e3779b9 ^ std::process::id(),
@@ -723,7 +728,7 @@ impl Isle {
                 0 => 104.0,
                 n => n as f32 * 86.0 + 50.0,
             },
-            Tab::Home => (if self.loud.bright.is_none() { 128.0 } else { 164.0 }) + if self.sky_on() { 38.0 } else { 0.0 },
+            Tab::Home => (if self.loud.bright.is_none() { 128.0 } else { 164.0 }) + if self.sky_on() { 38.0 } else { 0.0 } + if self.spare_cells().is_empty() { 0.0 } else { 38.0 },
             Tab::Sky => self.sky_tall(),
             Tab::Music => 190.0,
             // на странице было 120: строка со звуком внизу не помещалась
@@ -746,7 +751,7 @@ impl Isle {
     fn shown_rings(&self) -> Vec<&'static str> {
         let has = |id: &&str| self.vals.iter().any(|g| g.0 == *id);
         match &self.rings {
-            None => ["cpu", "ram", "mouse", "batt"].into_iter().filter(has).collect(),
+            None => ["cpu", "ram"].into_iter().chain(self.first_cell()).chain(["batt"]).filter(has).collect(),
             Some(l) => l.iter().filter_map(|id| GAUGES.into_iter().find(|g| g == id)).filter(has).take(4).collect(),
         }
     }
@@ -1548,8 +1553,14 @@ impl Isle {
                 }
             }
             "sense" => ["temp", "gpu", "fan", "vram", "disk"].into_iter().for_each(|id| self.gauge(id, n(id), None)),
-            "mouse" if v["asleep"] != true => {
-                self.gauge("mouse", n("v"), (v["charging"] == true).then_some(GOOD));
+            "mouse" | "keys" | "phones" if v["asleep"] != true => {
+                let Some(id) = cells::CELLS.into_iter().find(|id| v["t"] == *id) else { return };
+                self.charging.retain(|c| *c != id);
+                if v["charging"] == true {
+                    self.charging.push(id);
+                }
+                self.names.insert(id, v["name"].as_str().unwrap_or("").into());
+                self.gauge(id, n("v"), (v["charging"] == true).then_some(GOOD));
                 self.pops_heard(v);
             }
             "vol" | "bright" => self.loud_heard(v),
