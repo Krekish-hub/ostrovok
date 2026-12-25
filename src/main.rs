@@ -13,6 +13,7 @@ mod files;
 mod find;
 mod folders;
 mod game;
+mod hours;
 mod instead;
 mod isle;
 mod legacy;
@@ -360,6 +361,7 @@ fn main() {
         if let Event::LoopDestroyed = event {
             isle = None;
             prefs::save();
+            hours::save();
             close(&mut dock);
             pal = None;
             wall = None;
@@ -452,6 +454,7 @@ fn main() {
                         spawn(&proxy, "media", move |p| media::watch(p, commands));
                     }
                     parts::start(&proxy);
+                    hours::turn(prefs::all().get("hours") == Some(&json!(true)));
                 }
                 "rect" => {
                     OPEN.store(v["open"] == true, Ordering::Relaxed);
@@ -709,6 +712,7 @@ fn main() {
                 "keeps" => {
                     prefs::heard(&v);
                     parts::heard(&v, &proxy);
+                    hours::heard(&v);
                 }
                 "style" => {
                     std::thread::spawn(move || {

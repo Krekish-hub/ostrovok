@@ -367,6 +367,7 @@ impl Isle {
                 Tab::Sky => self.sky_page(p, a),
                 Tab::Games => self.games_page(p, a),
                 Tab::Mods => self.mods_page(p, a),
+                Tab::Hours => self.hours_page(p, a),
             });
             p.pop();
         }

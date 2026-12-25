@@ -1,6 +1,6 @@
 //! Модули: части островка, которые можно убрать. Служба убранной части не запускается вовсе, а настройки остаются на месте.
 //! Страница, где их добавляют и убирают: `isle/parts.rs`. Здесь те, у кого есть своя служба или своё окно, остальные
-//! (погода, обои, события, док, питомец, история игр) и раньше жили, только пока включены.
+//! (погода, обои, события, док, питомец, история игр, экранное время) и так живут, только пока включены.
 use crate::{cells, folders, prefs, shelf, sys, Msg};
 use serde_json::{json, Map, Value};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::SeqCst};
@@ -23,7 +23,7 @@ pub const PARTS: [Part; 5] = [Part::Cells, Part::Notes, Part::Shelf, Part::Files
 /// Папки Windows открывались у нас, когда проводник убрали: вернут его, вернём и это.
 const OURS: &str = "part.files.ours";
 
-struct Kept {
+pub struct Kept {
     off: AtomicBool,
     /// Служба идёт.
     live: AtomicBool,
@@ -31,7 +31,22 @@ struct Kept {
     turn: AtomicU32,
 }
 
-static KEPT: [Kept; PARTS.len()] = [const { Kept { off: AtomicBool::new(false), live: AtomicBool::new(false), turn: AtomicU32::new(0) } }; PARTS.len()];
+impl Kept {
+    pub const fn new(off: bool) -> Kept {
+        Kept { off: AtomicBool::new(off), live: AtomicBool::new(false), turn: AtomicU32::new(0) }
+    }
+
+    /// Вернуть или убрать. false: так и было.
+    pub fn flip(&self, on: bool) -> bool {
+        if self.off.swap(!on, SeqCst) != on {
+            return false;
+        }
+        self.turn.fetch_add(!on as u32, SeqCst);
+        true
+    }
+}
+
+static KEPT: [Kept; PARTS.len()] = [const { Kept::new(false) }; PARTS.len()];
 
 impl Part {
     /// Ключ в файле настроек. Нет его: часть стоит.
@@ -84,7 +99,7 @@ fn run(p: Part, proxy: &EventLoopProxy<Msg>) {
 }
 
 /// Одна служба на часть. Убрали и сразу вернули: прежняя ещё уходит, и новую начинает тот же поток.
-fn keep(k: &'static Kept, name: &str, work: impl Fn() + Send + 'static) {
+pub fn keep(k: &'static Kept, name: &str, work: impl Fn() + Send + 'static) {
     if k.off.load(SeqCst) || k.live.swap(true, SeqCst) {
         return;
     }
@@ -106,11 +121,8 @@ fn keep(k: &'static Kept, name: &str, work: impl Fn() + Send + 'static) {
 pub fn heard(v: &Value, proxy: &EventLoopProxy<Msg>) {
     let Some(p) = PARTS.into_iter().find(|p| v["k"] == p.key()) else { return };
     let want = v["v"] != false;
-    if p.kept().off.swap(!want, SeqCst) != want {
+    if !p.kept().flip(want) {
         return;
-    }
-    if !want {
-        p.kept().turn.fetch_add(1, SeqCst);
     }
     match p {
         Part::Shelf if !want => shelf::leave(),
@@ -157,7 +169,7 @@ mod tests {
     /// Убрали, вернули, снова убрали: служба всегда одна, и после «убрать» её нет.
     #[test]
     fn turning() {
-        static K: Kept = Kept { off: AtomicBool::new(false), live: AtomicBool::new(false), turn: AtomicU32::new(0) };
+        static K: Kept = Kept::new(false);
         let (tx, rx) = channel();
         let go = || {
             let tx = tx.clone();
@@ -171,10 +183,7 @@ mod tests {
                 tx.send(-1).unwrap();
             })
         };
-        let off = |v: bool| {
-            K.off.store(v, SeqCst);
-            K.turn.fetch_add(v as u32, SeqCst);
-        };
+        let off = |v: bool| assert!(K.flip(!v) && !K.flip(!v), "второй раз подряд ничего не меняет");
         let wait = || rx.recv_timeout(Duration::from_secs(5)).unwrap();
         go();
         go();
@@ -198,7 +207,7 @@ mod tests {
     /// Службе не дали работать: второй раз сама не пробует.
     #[test]
     fn failing() {
-        static K: Kept = Kept { off: AtomicBool::new(false), live: AtomicBool::new(false), turn: AtomicU32::new(0) };
+        static K: Kept = Kept::new(false);
         let (tx, rx) = channel();
         keep(&K, "проба", move || tx.send(()).unwrap());
         rx.recv_timeout(Duration::from_secs(5)).unwrap();

@@ -15,11 +15,13 @@ use windows::Win32::Foundation::HWND;
 mod after;
 mod cells;
 pub mod anim;
+mod chart;
 mod cover;
 mod draw;
 mod events;
 mod frost;
 mod games;
+mod hours;
 mod mods;
 mod gear;
 mod home;
@@ -152,8 +154,9 @@ enum Tab {
     Sky,
     Games,
     Mods,
+    Hours,
 }
-const TABS: [Tab; 16] = [Tab::Start, Tab::Home, Tab::Music, Tab::Timer, Tab::Shelf, Tab::Notes, Tab::Settings, Tab::Look, Tab::Pet, Tab::Wall, Tab::Dock, Tab::Rings, Tab::Report, Tab::Sky, Tab::Games, Tab::Mods];
+const TABS: [Tab; 17] = [Tab::Start, Tab::Home, Tab::Music, Tab::Timer, Tab::Shelf, Tab::Notes, Tab::Settings, Tab::Look, Tab::Pet, Tab::Wall, Tab::Dock, Tab::Rings, Tab::Report, Tab::Sky, Tab::Games, Tab::Mods, Tab::Hours];
 
 impl Tab {
     /// Открывается из настроек: в шапке горят они.
@@ -179,6 +182,7 @@ impl Tab {
             Tab::Sky => "Погода",
             Tab::Games => "История игр",
             Tab::Mods => "Модули",
+            Tab::Hours => "Экранное время",
         }
     }
 }
@@ -502,6 +506,7 @@ pub struct Isle {
     yard: yard::Yard,
     sky: sky::Sky,
     games: games::Games,
+    hours: hours::Hours,
     mods: mods::Mods,
     events: events::Events,
 
@@ -531,7 +536,7 @@ impl Isle {
             ui: Ui::default(), pics: Default::default(), grab: None, glow: (0, Tw::at(0.0)), sensing: false, keep: keep.clone(), lite: false, strain: Default::default(), hover: false, press: Tw::at(1.0), down: None, lit: Tw::at(0.0), veil: Tw::at(1.0), mouse: (0.0, 0.0),
             clock: Roll::default(), left: Roll::default(), date: String::new(), vals: Vec::new(), charging: Vec::new(), names: HashMap::new(), rings: None, sys: Value::Null, ring: (Tw::at(0.0), GOOD), timer: None, hand: Tw::at(100.0),
             media: false, playing: false, alive: false, cover: None, bars: [0.2; 4], peak: 1.0, hearing: false,
-            pops: Default::default(), tune: Default::default(), house: Default::default(), loud: Default::default(), launch: Default::default(), shelf: Default::default(), opts: Default::default(), yard: Default::default(), events: Default::default(), sky: Default::default(), games: Default::default(), mods: Default::default(),
+            pops: Default::default(), tune: Default::default(), house: Default::default(), loud: Default::default(), launch: Default::default(), shelf: Default::default(), opts: Default::default(), yard: Default::default(), events: Default::default(), sky: Default::default(), games: Default::default(), hours: Default::default(), mods: Default::default(),
             pet: Pet::new("cloud", "none"), pet_on: true, out: false, love: Map::new(), stroked: (0.0, 0.0), played: -9.0, tapped: -9.0, luck: 0x9e3779b9 ^ std::process::id(),
             #[cfg(debug_assertions)]
             fixed: None,
@@ -602,6 +607,7 @@ impl Isle {
                     Part::Yard => self.yard_due(n),
                     Part::Sky => self.sky_due(n),
                     Part::Games => self.games_due(n),
+                    Part::Hours => self.hours_due(n),
                     Part::Events => self.events_due(n),
                     Part::Home | Part::Nav | Part::Loud | Part::Mods => {}
                 },
@@ -721,6 +727,7 @@ impl Isle {
         self.launch_scene(self.scene == Open && self.tab == Tab::Start);
         self.sky_scene();
         self.games_scene();
+        self.hours_scene();
         self.live = true;
         self.events_scene();
     }
@@ -741,6 +748,7 @@ impl Isle {
             Tab::Home => (if self.loud.bright.is_none() { 128.0 } else { 164.0 }) + self.home_rows(),
             Tab::Sky => self.sky_tall(),
             Tab::Games => self.games_tall(),
+            Tab::Hours => self.hours_tall(),
             Tab::Mods => self.mods_tall(),
             Tab::Music => 190.0,
             // на странице было 120: строка со звуком внизу не помещалась
@@ -925,6 +933,7 @@ impl Isle {
         self.never(Due::Pop);
         match tab {
             Tab::Games => self.games_open(),
+            Tab::Hours => self.hours_open(),
             Tab::Mods => self.mods_open(),
             Tab::Notes => self.notes_seen(),
             Tab::Shelf => self.shelf_check(),
@@ -1453,6 +1462,7 @@ impl Isle {
             Part::Yard => self.yard_click(k),
             Part::Sky => self.sky_click(k),
             Part::Games => self.games_click(k),
+            Part::Hours => self.hours_click(k),
             Part::Mods => self.mods_click(k),
             Part::Events => self.events_click(k),
         }
@@ -1488,6 +1498,7 @@ impl Isle {
             Part::Options => self.options_scroll(k, d),
             Part::Yard => self.yard_scroll(k, d),
             Part::Games => self.games_scroll(d),
+            Part::Hours => self.hours_scroll(d),
             Part::Mods => self.mods_scroll(d),
             _ => {}
         }
@@ -1686,7 +1697,7 @@ impl Isle {
         if self.scene == Open || self.views[Open as usize].busy(now) {
             busy |= self.pages.iter().any(|v| v.busy(now));
         }
-        busy |= self.pops_step(dt) | self.tune_step(dt) | self.home_step(dt) | self.launch_step(dt) | self.shelf_step(dt) | self.options_step(dt) | self.yard_step(dt) | self.events_step(dt) | self.games_step(dt) | self.mods_step(dt);
+        busy |= self.pops_step(dt) | self.tune_step(dt) | self.home_step(dt) | self.launch_step(dt) | self.shelf_step(dt) | self.options_step(dt) | self.yard_step(dt) | self.events_step(dt) | self.games_step(dt) | self.hours_step(dt) | self.mods_step(dt);
         let (a, b) = (self.dye.0, self.dye.1);
         if (self.look.bg, self.look.main, self.look.shelf) != (b.bg, b.main, b.shelf) {
             let k = self.dye.2.x(now);

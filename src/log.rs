@@ -229,8 +229,8 @@ fn threads() -> Vec<(u32, String, u64)> {
 }
 
 /// Первые слова имён наших потоков. Чужие программы заводят у нас и свои, а их названиям в отчёте не место.
-const OURS: [&str; 28] = [
-    "audio", "bar", "bright", "cells", "dock", "drag", "events", "find", "folders", "game", "instead", "isle", "log", "media", "pal", "piles", "played", "rescue", "sensors", "shelf", "start", "startup", "sys", "taskbar", "tint", "update", "вопрос", "погода",
+const OURS: [&str; 29] = [
+    "audio", "bar", "bright", "cells", "dock", "drag", "events", "find", "folders", "game", "hours", "instead", "isle", "log", "media", "pal", "piles", "played", "rescue", "sensors", "shelf", "start", "startup", "sys", "taskbar", "tint", "update", "вопрос", "погода",
 ];
 
 /// Кто был занят: первые три потока за `long` мс между двумя списками.

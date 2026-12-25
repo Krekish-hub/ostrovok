@@ -32,6 +32,8 @@ pub enum Part {
     Events,
     /// История игр (`games.rs`).
     Games,
+    /// Экранное время (`hours.rs`).
+    Hours,
     /// Модули (`mods.rs`).
     Mods,
 }
