@@ -664,6 +664,28 @@ pub fn selftest() {
 mod tests {
     use super::*;
 
+    /// Часы `Instant` идут от включения компьютера. Отнять от них минуту в первую минуту после включения нельзя, это сбой:
+    /// так падали обои у тех, у кого островок открывается вместе с Windows. «Ещё не было» это `None`, а не «минуту назад».
+    #[test]
+    fn young_clock() {
+        fn walk(dir: &std::path::Path, out: &mut Vec<String>) {
+            for f in std::fs::read_dir(dir).unwrap().flatten() {
+                match f.path() {
+                    p if p.is_dir() => walk(&p, out),
+                    p => out.push(std::fs::read_to_string(p).unwrap()),
+                }
+            }
+        }
+        let mut all = Vec::new();
+        walk(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut all);
+        assert!(all.len() > 50);
+        for text in &all {
+            for part in text.split(concat!("Instant::now() - Duration::", "from_secs(")).skip(1) {
+                assert!(part[..part.find(')').unwrap()].parse::<u32>().is_ok_and(|n| n < 10), "{}", &part[..part.find('\n').unwrap()]);
+            }
+        }
+    }
+
     #[test]
     fn desktop() {
         // рабочий стол после «Свернуть всё», переключатель окон, обычная игра, папка по F11

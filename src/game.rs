@@ -220,10 +220,10 @@ pub fn heat() {
     loop {
         ON.wait(None);
         let mut card = sensors::Gpu::new();
-        let mut at = Instant::now() - Duration::from_secs(60);
+        let mut at: Option<Instant> = None;
         while ON.get() {
-            if at.elapsed() >= Duration::from_secs(15) {
-                at = Instant::now();
+            if at.is_none_or(|t| t.elapsed() >= Duration::from_secs(15)) {
+                at = Some(Instant::now());
                 if let Some(t) = card.as_mut().and_then(|c| c.temp()) {
                     HOT.fetch_max(t, Ordering::Relaxed);
                 }

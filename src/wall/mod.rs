@@ -438,7 +438,7 @@ unsafe fn run(h: HWND, desk: HWND, icons: Option<HWND>, whole: RECT, all: &[RECT
     let mut mode = DEVMODEW { dmSize: size_of::<DEVMODEW>() as u16, ..Default::default() };
     let _ = EnumDisplaySettingsW(None, ENUM_CURRENT_SETTINGS, &mut mode);
     let refresh = if mode.dmDisplayFrequency > 1 { mode.dmDisplayFrequency } else { 60 };
-    let (mut t, mut last, mut looked, mut powered) = (40.0f32, Instant::now(), Instant::now() - Duration::from_secs(1), Instant::now() - Duration::from_secs(60));
+    let (mut t, mut last, mut looked, mut powered) = (40.0f32, Instant::now(), Instant::now() - Duration::from_secs(1), None::<Instant>);
     let (mut open, mut thrifty, mut held, mut leaving, mut moved) = (true, false, true, false, Instant::now() - Duration::from_secs(9));
     let mut fake: Option<(f32, f32, bool)> = None;
     let mut busy = true;
@@ -482,7 +482,7 @@ unsafe fn run(h: HWND, desk: HWND, icons: Option<HWND>, whole: RECT, all: &[RECT
                     #[cfg(debug_assertions)]
                     if let Some(a) = v["hour"].as_array() {
                         *sun::FAKE.lock().unwrap() = Some((a[0].as_f64().unwrap_or(0.0) as f32, a[1].as_f64().unwrap_or(1.0) as f32));
-                        powered = Instant::now() - Duration::from_secs(60);
+                        powered = None;
                         continue;
                     }
                     let mut new = want.clone();
@@ -501,8 +501,8 @@ unsafe fn run(h: HWND, desk: HWND, icons: Option<HWND>, whole: RECT, all: &[RECT
             }
         }
         let now = Instant::now();
-        if now - powered > Duration::from_secs(5) {
-            powered = now;
+        if powered.is_none_or(|t| now - t > Duration::from_secs(5)) {
+            powered = Some(now);
             let mut s = SYSTEM_POWER_STATUS::default();
             thrifty = GetSystemPowerStatus(&mut s).is_ok() && (s.ACLineStatus == 0 || s.SystemStatusFlag == 1);
             // время идёт: небо светлеет и темнеет
