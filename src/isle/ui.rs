@@ -459,7 +459,8 @@ impl Isle {
         let b = r(a.x + FIELD.0, a.y - 0.9, a.right() - 14.0 - a.x - FIELD.0, a.h);
         self.ui.hit(b, key, Kind::Slide);
         if field.text.is_empty() {
-            p.text(hint, TYPED, b, DIM);
+            // чуть правее каретки: иначе она стоит на первой букве
+            p.text(hint, TYPED, r(b.x + 2.5 * ring, b.y, b.w, b.h), DIM);
         }
         let wait = field.draw(p, b, TYPED, on, INK);
         (on && !self.ui.deaf).then_some(wait as f64)
