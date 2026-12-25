@@ -12,6 +12,7 @@ Ostrovok (Russian “Островок”, “little island”) is a free, open s
 - Optional dock instead of the taskbar, with window previews and a calendar
 - Optional file manager: tabs, search, thumbnails, quick look, archives
 - Optional task manager and live wallpapers
+- Live events from your own scripts: `ostrovok.exe --live "Build" 40 "step 2 of 5"`, then `--live "Build" done` (or `fail`, `wait`, `on`, `off`)
 - A pet that lives in the capsule
 
 Under a full-screen game everything hides and stops drawing.
@@ -54,7 +55,7 @@ Only files built from this repository are signed: `ostrovok.exe` and the install
 ## Build
 ```
 cargo build --release
-ISCC /DAppVersion=2.7.0 installer\ostrovok.iss
+ISCC /DAppVersion=2.8.0 installer\ostrovok.iss
 ```
 You need Rust (MSVC), Visual Studio Build Tools with C++ and Inno Setup 6.
 
