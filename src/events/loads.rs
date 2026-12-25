@@ -196,7 +196,8 @@ impl Loads {
 
     fn done(&mut self, n: usize, file: String, now: f64) -> Option<Value> {
         let l = self.all.remove(n);
-        let size = self.size(&file)?;
+        // готовый файл уже унесли в другую папку: раньше кружок о нём так и висел на островке
+        let Some(size) = self.size(&file) else { return gone(&l) };
         let small = !l.seen || now - l.born < QUICK;
         Some(json!({"t": "event", "id": format!("load:{}", l.id), "kind": "load", "state": "done", "name": file, "path": self.dir.join(&file).to_string_lossy(), "size": size, "small": small}))
     }
@@ -430,6 +431,21 @@ mod tests {
         let v = &l.heard(204.1, news)[0];
         assert_eq!((v["state"].as_str(), v["small"].as_bool(), v["size"].as_f64()), (Some("done"), Some(false), Some(9e7)));
         assert!(v["path"].as_str().unwrap().ends_with("\\Снег.zip") && l.pace().is_none());
+    }
+
+    /// Докачалось, и файл сразу унесли в другую папку или удалили: показанное надо убрать.
+    #[test]
+    fn taken() {
+        let d = Dir::new("taken");
+        let mut l = Loads::new(d.0.clone(), 0.0);
+        d.put("Снег.zip.crdownload", 1);
+        l.heard(0.0, News::Made("Снег.zip.crdownload".into()));
+        d.put("Снег.zip.crdownload", 9_000_000);
+        assert_eq!(l.turn(4.0)[0]["state"], "on");
+        let news = d.turn("Снег.zip.crdownload", "Снег.zip");
+        std::fs::remove_file(d.0.join("Снег.zip")).unwrap();
+        assert_eq!(l.heard(4.1, news), [json!({"t": "event", "id": "load:1", "state": "gone"})]);
+        assert!(l.pace().is_none());
     }
 
     #[test]

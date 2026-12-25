@@ -35,6 +35,12 @@ pub fn read(args: &[String]) -> Option<Value> {
     Some(json!({"own": true, "name": name, "state": state, "part": part, "note": clip(args.get(2).map_or("", |a| a))}))
 }
 
+/// Просьба пришла островку. Прислать её могла и чужая программа, мимо `read`, поэтому длину и долю проверяем ещё раз.
+pub fn sober(v: &Value) -> Option<(String, String, Option<f64>)> {
+    let name = clip(v["name"].as_str()?);
+    (!name.is_empty()).then(|| (name, clip(v["note"].as_str().unwrap_or("")), v["part"].as_f64().map(|p| p.clamp(0.0, 1.0))))
+}
+
 /// Передать работающему островку. Код для сценария: 0 передали, 1 островок закрыт, 2 сказано непонятно.
 pub fn run(args: &[String]) -> i32 {
     match read(args) {
@@ -59,5 +65,12 @@ mod tests {
             assert!(r(bad).is_none(), "{bad:?}");
         }
         assert_eq!(r(&["б".repeat(500).as_str()]).unwrap()["name"].as_str().unwrap().chars().count(), LONG);
+    }
+
+    #[test]
+    fn strangers() {
+        let (name, note, part) = sober(&json!({"name": "а\n".repeat(9000), "note": "\u{7}б", "part": 7.5})).unwrap();
+        assert_eq!((name.chars().count(), note.as_str(), part), (LONG, "б", Some(1.0)));
+        assert!(sober(&json!({"name": " \t "})).is_none() && sober(&json!({"name": 5})).is_none());
     }
 }

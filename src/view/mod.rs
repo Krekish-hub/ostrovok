@@ -155,7 +155,7 @@ fn keep_file() -> std::path::PathBuf {
 
 impl Keep {
     fn load() -> Keep {
-        let v: Value = std::fs::read(keep_file()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        let v: Value = crate::sys::kept(&keep_file()).ok().flatten().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
         let place: Vec<i32> = v["place"].as_array().into_iter().flatten().filter_map(|n| Some(n.as_i64()? as i32)).collect();
         Keep {
             grid: v["grid"] == true,

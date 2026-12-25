@@ -338,10 +338,9 @@ impl Hub {
 
     /// Слово из чужого сценария, см. `word.rs`. Событие узнаём по имени.
     fn word(&mut self, now: f64, v: &Value) -> Option<Value> {
-        let (name, note) = (v["name"].as_str()?, v["note"].as_str().unwrap_or(""));
+        let (name, note, part) = word::sober(v)?;
         let id = format!("own:{name}");
         let at = self.jobs.iter().position(|j| j.id == id);
-        let part = v["part"].as_f64();
         let phase = match v["state"].as_str()? {
             "off" => return self.jobs.remove(at?).end("gone", None),
             // о том, что кончилось, говорим всегда, даже если раньше сценарий молчал
@@ -357,12 +356,12 @@ impl Hub {
             Some(n) => n,
             None if self.jobs.iter().filter(|j| j.heard.is_some()).count() >= word::MANY => return None,
             None => {
-                self.jobs.push(Job { name: name.into(), seen: true, ..Job::new(id, "own", now) });
+                self.jobs.push(Job { name, seen: true, ..Job::new(id, "own", now) });
                 self.jobs.len() - 1
             }
         };
         let j = &mut self.jobs[n];
-        (j.note, j.heard) = (note.into(), Some(now));
+        (j.note, j.heard) = (note, Some(now));
         // пауза без доли оставляет прежнюю
         let part = part.unwrap_or(if phase == Phase::Paused { j.part } else { 0.0 });
         j.set(now, phase, part);

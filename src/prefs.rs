@@ -2,6 +2,7 @@
 
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::sync::{LazyLock, Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -16,16 +17,32 @@ fn file() -> PathBuf {
     crate::sys::data_dir().join("island.json")
 }
 
-/// Испорченный файл (свет погас во время записи) откладываем в сторону.
-fn read(path: &Path) -> Option<Map<String, Value>> {
-    let text = std::fs::read(path).ok()?;
-    match serde_json::from_slice(&text) {
+/// Файл есть, но прочитать его не дали: настройки в памяти неполные, и записать их поверх нельзя.
+static SHUT: AtomicBool = AtomicBool::new(false);
+
+/// Испорченный файл (свет погас во время записи) откладываем в сторону. Ошибка: файл держит другая программа.
+fn read(path: &Path) -> std::io::Result<Option<Map<String, Value>>> {
+    let Some(text) = crate::sys::kept(path)? else { return Ok(None) };
+    Ok(match serde_json::from_slice(&text) {
         Ok(Value::Object(m)) => Some(m),
         _ => {
             let _ = std::fs::rename(path, path.with_extension("bad"));
             None
         }
+    })
+}
+
+/// Записать `all`. `shut`: при запуске файл не дался, и в памяти только то, что сменили с тех пор. Кладём это поверх
+/// прежнего, а если файл всё ещё занят, ждём следующего раза. Возвращает, полны ли теперь настройки.
+fn write(path: &Path, all: &mut Map<String, Value>, shut: bool) -> bool {
+    if shut {
+        let Ok(old) = read(path) else { return false };
+        for (k, v) in old.unwrap_or_default() {
+            all.entry(k).or_insert(v);
+        }
     }
+    crate::sys::keep(path, &serde_json::to_string_pretty(&*all).unwrap_or_default());
+    true
 }
 
 /// Прочитать файл и начать записывать изменения. Пишет отдельный поток, когда изменения на миг стихли.
@@ -40,7 +57,12 @@ pub fn open() {
         });
     }
     let (data, now) = (crate::sys::data_dir(), SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()));
-    let mut all = read(&file()).or_else(|| {
+    let kept = read(&file());
+    SHUT.store(kept.is_err(), Ordering::Relaxed);
+    if kept.is_err() {
+        crate::log::note("настройки не дались: файл держит другая программа");
+    }
+    let mut all = kept.unwrap_or(Some(Map::new())).or_else(|| {
         let mut old = crate::legacy::settings(&data)?;
         old.insert(MOVED.into(), json!(now));
         Some(old)
@@ -79,8 +101,10 @@ pub fn all() -> Map<String, Value> {
 
 pub fn save() {
     // замок держим до конца записи: иначе закрытие программы и поток записали бы файл одновременно
-    let all = ALL.lock().unwrap();
-    crate::sys::keep(&file(), &serde_json::to_string_pretty(&*all).unwrap_or_default());
+    let mut all = ALL.lock().unwrap();
+    if write(&file(), &mut all, SHUT.load(Ordering::Relaxed)) {
+        SHUT.store(false, Ordering::Relaxed);
+    }
 }
 
 /// Просьба островка: запомнить одно изменение.
@@ -120,11 +144,30 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("ostrovok-prefs-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let f = dir.join("island.json");
-        assert!(read(&f).is_none());
+        assert!(read(&f).unwrap().is_none());
         std::fs::write(&f, r#"{"mins": 3}"#).unwrap();
-        assert_eq!(read(&f).unwrap()["mins"], 3);
+        assert_eq!(read(&f).unwrap().unwrap()["mins"], 3);
         std::fs::write(&f, r#"{"mins": 3"#).unwrap();
-        assert!(read(&f).is_none() && !f.exists() && f.with_extension("bad").exists());
+        assert!(read(&f).unwrap().is_none() && !f.exists() && f.with_extension("bad").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// При запуске файл держала другая программа. Раньше островок считал, что настроек нет, и тут же записывал пустые поверх.
+    #[test]
+    fn busy() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = std::env::temp_dir().join(format!("ostrovok-busy-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("island.json");
+        std::fs::write(&f, r#"{"mins": 3, "pet": true}"#).unwrap();
+        let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(&f).unwrap();
+        assert!(read(&f).is_err());
+        let mut all = Map::new();
+        merge(&mut all, &json!({"k": "mins", "v": 7}));
+        assert!(!write(&f, &mut all, true));
+        drop(held);
+        assert!(write(&f, &mut all, true));
+        assert_eq!(Value::Object(read(&f).unwrap().unwrap()), json!({"mins": 7, "pet": true}), "сменили одно, остальное цело");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -327,12 +327,24 @@ fn watch() {
         // место спрашиваем каждый раз: папку могли перенести
         let Some(dir) = folder() else { return };
         match Watch::open(&dir) {
-            Ok(w) => follow(&dir, w, late),
+            Ok(w) => {
+                let since = Instant::now();
+                follow(&dir, w, late);
+                if ON.load(SeqCst) {
+                    unsafe { WaitForSingleObject(bell(), rest(since.elapsed())) };
+                }
+            }
             Err(_) => wait(dir.parent()),
         }
         // папка появилась вместе с первым снимком: его мы проспали
         late = true;
     }
+}
+
+/// Бывает сетевая папка, которая открывается, а о переменах говорить отказывается: без паузы мы спрашивали бы её без конца.
+/// `lived`: сколько за ней удалось проследить. Пауза длиннее `FRESH`, чтобы не показать один снимок дважды.
+fn rest(lived: Duration) -> u32 {
+    if lived < FRESH { 2 * FRESH.as_millis() as u32 } else { 0 }
 }
 
 /// Папки ещё нет: ждём, пока она появится в родительской. Нет и той: ждём, пока нас не выключат.
@@ -637,6 +649,11 @@ mod tests {
         assert_eq!(made(&[News::Made(name("а.png")), News::Made(name("б.PNG")), News::Made(name("в.jpg")), News::Gone(name("г.png"))]).as_deref(), Some("б.PNG"));
         assert_eq!(made(&[News::Renamed(name("а.tmp"), name("а.png"))]).as_deref(), Some("а.png"));
         assert_eq!(made(&[News::Made(name("png")), News::Renamed(name("а.png"), name("а.old"))]), None);
+    }
+
+    #[test]
+    fn resting() {
+        assert!(rest(Duration::ZERO) > FRESH.as_millis() as u32 && rest(Duration::from_secs(3600)) == 0);
     }
 
     #[test]

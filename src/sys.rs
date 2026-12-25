@@ -61,8 +61,25 @@ pub fn single_instance() -> bool {
 pub fn keep(path: &std::path::Path, text: &str) {
     let _ = std::fs::create_dir_all(data_dir());
     let part = path.with_extension("part");
-    if std::fs::write(&part, text).is_ok() && std::fs::rename(&part, path).is_err() {
+    // без `sync_all` имя меняется на диске раньше содержимого: погас свет, и под именем настроек лежат одни нули
+    let write = || std::fs::File::create(&part).and_then(|mut f| std::io::Write::write_all(&mut f, text.as_bytes()).and_then(|_| f.sync_all()));
+    if write().is_ok() && std::fs::rename(&part, path).is_err() {
         let _ = std::fs::write(path, text);
+    }
+}
+
+/// Прочитать свой файл. Его на миг держат антивирус и резервная копия, поэтому пробуем несколько раз.
+/// `Ok(None)`: файла нет. Ошибка: он есть, но не дался, и писать поверх нельзя.
+pub fn kept(path: &std::path::Path) -> std::io::Result<Option<Vec<u8>>> {
+    let mut tries = 0;
+    loop {
+        match std::fs::read(path) {
+            Ok(b) => return Ok(Some(b)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) if tries == 10 => return Err(e),
+            Err(_) => sleep(Duration::from_millis(50)),
+        }
+        tries += 1;
     }
 }
 

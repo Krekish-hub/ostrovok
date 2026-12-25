@@ -365,7 +365,7 @@ fn group(r: &Value) -> Option<Group> {
 
 impl View {
     fn new(h: HWND, (w, tall): (f32, f32), scale: f32, glass: bool, calm: bool, to: Sender<Cmd>, icons: Sender<(String, u32)>) -> View {
-        let v: Value = std::fs::read(keep_file()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        let v: Value = crate::sys::kept(&keep_file()).ok().flatten().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
         let place: Vec<i32> = v["place"].as_array().into_iter().flatten().filter_map(|n| Some(n.as_i64()? as i32)).collect();
         let card = |name, color| Load { name, color, data: VecDeque::new(), text: "…".into(), on: true, small: None, drawn: 0.0 };
         let now = Instant::now();
