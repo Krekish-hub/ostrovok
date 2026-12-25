@@ -784,6 +784,19 @@ pub struct Links {
     sky: ID2D1Bitmap1,
     stars: Vec<Star>,
     nodes: Vec<Node>,
+    /// Где курсор был в прошлый раз и сколько секунд он там лежит.
+    rest: (f32, f32, f32),
+}
+
+/// Насколько курсор притягивает звёзды, если лежит уже столько секунд. Без этого они сбивались вокруг него в кучу,
+/// линий становилось всё больше, и обои не успокаивались никогда.
+fn charm(rest: f32) -> f32 {
+    1.0 - soft((rest - 2.0) / 2.0)
+}
+
+#[test]
+fn charms() {
+    assert_eq!([0.0, 2.0, 3.0, 4.0, 900.0].map(charm), [1.0, 1.0, 0.5, 0.0, 0.0]);
 }
 
 impl Links {
@@ -803,7 +816,7 @@ impl Links {
             let (a, v) = (dice.between(0.0, 6.3), dice.between(4.0, 13.0));
             Node { x: dice.between(0.0, wide), y: dice.between(0.0, TALL), vx: 0.0, vy: 0.0, dx: a.cos() * v, dy: a.sin() * v, size: 1.1 + 1.7 * dice.one().powi(2) }
         }).collect();
-        Ok(Links { wide, k, tone, sky, stars: starry(&mut Dice::new(77), 130, wide, TALL), nodes })
+        Ok(Links { wide, k, tone, sky, stars: starry(&mut Dice::new(77), 130, wide, TALL), nodes, rest: (0.0, 0.0, 9.0) })
     }
 
     fn draw(&mut self, kit: &Kit, p: &Paint, t: f32, dt: f32, m: &Mouse) -> bool {
@@ -811,11 +824,13 @@ impl Links {
         twinkle(kit, p, &self.stars, see(self.tone.light, 0.55 * self.tone.lamp()), t, drift(m, self.wide, 14.0), m);
         let tap = m.taps.last().filter(|q| q.2 < dt * 1.5 + 0.001).copied();
         let mut busy = false;
+        self.rest = (m.x, m.y, if (m.x, m.y) == (self.rest.0, self.rest.1) { self.rest.2 + dt } else { 0.0 });
+        let charm = m.here.x * charm(self.rest.2);
         for a in &mut self.nodes {
             let (dx, dy) = (m.sx.x - a.x, m.sy.x - a.y);
             let d = dx.hypot(dy).max(1.0);
             // рядом с курсором звёзды чуть расступаются, подальше тянутся к нему
-            let k = m.here.x * ((1.0 - d / 330.0).max(0.0) * 70.0 - (1.0 - d / 95.0).max(0.0) * 420.0);
+            let k = charm * ((1.0 - d / 330.0).max(0.0) * 70.0 - (1.0 - d / 95.0).max(0.0) * 420.0);
             a.vx += (dx / d * k - a.vx * 1.6) * dt;
             a.vy += (dy / d * k - a.vy * 1.6) * dt;
             if let Some((tx, ty, _)) = tap {
