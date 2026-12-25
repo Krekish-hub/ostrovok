@@ -840,6 +840,8 @@ mod tests {
         }
     }
 
+    // подставить часы можно только в отладочной сборке
+    #[cfg(debug_assertions)]
     #[test]
     fn midnight() {
         let (mut i, _) = isle(json!({}));
@@ -866,15 +868,15 @@ mod tests {
         let (mut i, _) = isle(lap("work", 45.0, 30.0));
         let note = |i: &mut Isle, n: usize| i.heard(&json!({"t": "note", "app": "Почта", "title": format!("№{n}"), "text": "", "icon": format!("note:{n}")}));
         (0..25).for_each(|n| note(&mut i, n));
-        assert!(i.pop.is_none() && i.focus.missed == 25 && i.pops_report()["list"].as_array().unwrap().len() == 20);
+        assert!(i.pop.is_none() && i.focus.missed == 25 && i.notes_count() == 20);
         finish(&mut i);
         assert_eq!((i.focus.card, i.focus_news()), (Card::Rest, 25));
         i.focus_body();
         assert!(i.open && i.tab == Tab::Notes && i.focus_news() == 0, "нажатие на карточку открывает список");
-        assert_eq!(i.pops_report()["list"].as_array().unwrap().len(), 20, "пока смотрят, список цел");
+        assert_eq!(i.notes_count(), 20, "пока смотрят, список цел");
         i.shut();
         i.pops_due(4);
-        assert_eq!(i.pops_report()["list"].as_array().unwrap().len(), 3);
+        assert_eq!(i.notes_count(), 3);
         note(&mut i, 30);
         assert_eq!(i.pop, Some(Note), "на отдыхе уведомления снова всплывают");
         // остальное не глушится
