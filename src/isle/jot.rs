@@ -1,13 +1,14 @@
 //! «Заметки»: дела с галочками и напоминания. Время человек пишет прямо в тексте («чай через 20 минут»), понимает его `launch/when.rs`.
 //! Хранит `src/jot.rs`. До ближайшего напоминания одно дело на потом, опроса нет. Заметка вне страницы видна только карточкой.
 use super::focus::away;
+use super::launch::again;
 use super::launch::units::plural;
-use super::launch::when::{self, moment, secs};
+use super::launch::when::{self, moment, secs, Told};
 use super::pops::{keys, BELLS};
 use super::ui::{fade, say, Key, Kind, Part, Roller, Skin, MAIN, PLAIN};
 use super::*;
 use crate::field::Field;
-use crate::jot::{neat, Note, LONG, MANY};
+use crate::jot::{neat, Again, Note, LONG, MANY};
 use crate::paint::{r, R, S, TEXT};
 use windows::Win32::Graphics::DirectWrite::{DWRITE_HIT_TEST_METRICS, DWRITE_LINE_METRICS};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
@@ -39,8 +40,10 @@ const ROOM: f32 = 232.0;
 const PLUS: &str = "M12 5.500v13M5.500 12h13";
 const CHECK: &str = "M6.500 12.600l3.700 3.700 7.300-8.100";
 const CROSS: &str = "M7.500 7.500l9 9M16.500 7.500l-9 9";
+/// Две стрелки по кругу: серединой ровно в середине, чтобы проворачивались не вихляя.
+const LOOP: &str = "M5 10.500a7.300 7.300 0 0 1 12.600-3.600l1.900 2M19.500 4.500v4.400h-4.400M19 13.500a7.300 7.300 0 0 1-12.600 3.600l-1.900-2M4.500 19.500v-4.400h4.400";
 
-/// Дела на потом: ближайшее напоминание, каретка, сделанные уезжают вниз, убранные забыты, питомец зовёт, файл был занят, убрать «уже 100».
+/// Дела на потом: ближайшее напоминание, каретка, сделанные уезжают вниз, убранные забыты, питомец зовёт, файл был занят, убрать «уже 100», карточка назвала следующий раз.
 const WHEN: u8 = 0;
 const BLINK: u8 = 1;
 const SINK: u8 = 2;
@@ -48,6 +51,7 @@ const GONE: u8 = 3;
 const CALL: u8 = 4;
 const READ: u8 = 5;
 const FULL: u8 = 6;
+const DONE: u8 = 7;
 
 /// Сколько секунд можно передумать.
 const BACK: f64 = 6.0;
@@ -58,8 +62,14 @@ const SWING: f64 = 2.2;
 const SOON: i64 = 90;
 /// Пишет что-то: столько секунд напоминание подождёт.
 const POLITE: f64 = 20.0;
+/// «Каждые 2 часа» опоздало больше чем на столько секунд: человек отходил или компьютер спал, считаем заново.
+const PAUSE: i64 = 600;
+/// Сколько перелистывается время повтора вместе с остывающим цветом.
+const FLIP: f64 = 1.1;
+/// Сколько карточка повтора стоит после «Готово»: успеть прочесть следующий раз.
+const TELL: f64 = 1.9;
 
-const TRY: [&str; 3] = ["Чай через 20 минут", "Позвонить завтра в 9:00", "Купить молоко"];
+const TRY: [&str; 3] = ["Чай через 20 минут", "Таблетки каждый день в 9:00", "Купить молоко"];
 
 struct Row {
     id: usize,
@@ -78,16 +88,43 @@ struct Row {
     fly: bool,
     /// Сжимается или разворачивается обратно.
     fold: bool,
+    /// Повторяющуюся отметили: с этого времени она зачёркивается, а потом черта убегает обратно.
+    turn: f64,
+    /// Когда у повтора сменилось время и каким оно было: стрелки проворачиваются, новое перелистывается.
+    flip: (f64, Option<i64>),
 }
 
 impl Row {
     fn new(id: usize, note: Note) -> Row {
         let done = note.done as u8 as f32;
-        Row { id, note, gone: false, lines: Vec::new(), y: Spring::at(0.0), h: Spring::at(0.0), tick: Tw::at(done), line: Tw::at(done), born: -9.0, fly: false, fold: false }
+        Row { id, note, gone: false, lines: Vec::new(), y: Spring::at(0.0), h: Spring::at(0.0), tick: Tw::at(done), line: Tw::at(done), born: -9.0, fly: false, fold: false, turn: -9.0, flip: (-9.0, None) }
+    }
+
+    /// Насколько видны галочка и черта.
+    fn marks(&self, now: f64) -> (f32, f32) {
+        let (t, [a, b, c, d]) = ((now - self.turn) as f32, beat(self.lines.len()));
+        if t > d + 0.1 {
+            return (self.tick.x(now), self.line.x(now));
+        }
+        // анимации выключены: отметка просто постоит секунду, чтобы было видно и можно было передумать
+        if self.flip.0 < self.turn {
+            let k = (t < 1.0) as u8 as f32;
+            return (k, k);
+        }
+        (keys(t, &[(0.0, 0.0), (0.4, 1.0), (c, 1.0), (d + 0.1, 0.0)]), strike(t, [a, b, c, d]))
     }
 
     fn waits(&self) -> bool {
         !self.gone && !self.note.done && !self.note.told && self.note.at.is_some()
+    }
+
+    fn due(&self, now: i64) -> bool {
+        self.waits() && self.note.at.is_some_and(|at| at <= now)
+    }
+
+    /// Напоминает каждые столько минут.
+    fn hourly(&self) -> Option<i32> {
+        if let Some(Again::Every(m)) = self.note.again { Some(m) } else { None }
     }
 }
 
@@ -97,6 +134,8 @@ struct Card {
     name: String,
     sub: String,
     lines: f32,
+    /// Повтор отметили: когда и какой раз следующий.
+    won: Option<(f64, String)>,
 }
 
 pub struct Jot {
@@ -112,8 +151,9 @@ pub struct Jot {
     was: String,
     /// Клавиатура у этой страницы.
     held: bool,
-    /// Последние слова рядом с полем: видны, пока гаснут.
+    /// Последние слова рядом с полем: видны, пока гаснут. И со стрелками повтора ли они.
     chip: String,
+    loops: bool,
     roll: Roller,
     view: Spring,
     /// Заметок уже `MANY`: до какого времени об этом говорим.
@@ -135,25 +175,44 @@ pub struct Jot {
 impl Default for Jot {
     fn default() -> Jot {
         Jot {
-            list: Vec::new(), next: 1, ready: false, new: Field::default(), edit: Field::default(), on: (0, false), was: String::new(), held: false, chip: String::new(), roll: Roller::default(), view: Spring::at(0.0),
+            list: Vec::new(), next: 1, ready: false, new: Field::default(), edit: Field::default(), on: (0, false), was: String::new(), held: false, chip: String::new(), loops: false, roll: Roller::default(), view: Spring::at(0.0),
             full: -9.0, lit: (Vec::new(), -9.0), card: None, up: false, since: -9.0, called: -9.0, calls: 0, away: false, polite: None,
         }
     }
 }
 
+/// Ход черты повтора: побежала, дошла, постояла, убежала обратно. Длинный текст зачёркивается дольше.
+fn beat(lines: usize) -> [f32; 4] {
+    let long = 0.18 + 0.13 * lines.clamp(1, 3) as f32;
+    [0.14, 0.14 + long, 0.32 + long, 0.32 + 1.8 * long]
+}
+
+fn strike(t: f32, [a, b, c, d]: [f32; 4]) -> f32 {
+    keys(t, &[(0.0, 0.0), (a, 0.0), (b, 1.0), (c, 1.0), (d, 0.0)])
+}
+
 /// «заметка купить молоко», «напомни в 18:30 позвонить»: что записать и когда напомнить.
-pub fn asked(q: &str, now: &Moment) -> Option<(String, Option<i64>)> {
+pub fn asked(q: &str, now: &Moment) -> Option<Note> {
     let q = neat(q);
     let (first, tail) = q.split_once(' ')?;
     let remind = matches!(first.to_lowercase().trim_end_matches([',', ':']), "напомни" | "напомнить");
     if !remind && !matches!(first.to_lowercase().trim_end_matches([',', ':']), "заметка" | "заметку" | "запиши") {
         return None;
     }
-    let (at, text) = match when::read(if remind { &q } else { tail }, now) {
-        Some((at, t)) => (Some(at), t),
-        None => (None, tail.strip_prefix("мне ").unwrap_or(tail).to_string()),
-    };
-    (at.is_some() || text.chars().any(char::is_alphanumeric) && text != "мне").then(|| (named(text), at))
+    if let Some(t) = when::read(if remind { &q } else { tail }, now) {
+        return Some(noted(t));
+    }
+    let text = tail.strip_prefix("мне ").unwrap_or(tail).to_string();
+    (text.chars().any(char::is_alphanumeric) && text != "мне").then(|| Note { text, ..Default::default() })
+}
+
+fn noted(t: Told) -> Note {
+    Note { text: named(t.text), at: Some(t.at), again: t.again, ..Default::default() }
+}
+
+/// Когда напомнить, словами. Их же дописываем в поле, когда заметку правят.
+fn spell(at: i64, again: Option<Again>, now: &Moment) -> String {
+    again.map_or_else(|| when::say(at, now), again::say)
 }
 
 /// «через 10 минут» и больше ни слова: тоже напоминание.
@@ -195,8 +254,10 @@ impl Isle {
         // пока файл был занят, могли записать и новое: оно сверху
         let fresh = !self.jot.list.is_empty();
         self.jot.ready = true;
-        for n in notes.into_iter().take(MANY.saturating_sub(self.jot.list.len())) {
+        let now = secs(&self.time());
+        for mut n in notes.into_iter().take(MANY.saturating_sub(self.jot.list.len())) {
             let id = self.jot_id();
+            n.at = n.at.or(n.again.map(|a| a.next(now)));
             self.jot.list.push(Row::new(id, n));
         }
         if fresh {
@@ -218,7 +279,7 @@ impl Isle {
             self.jot.up = false;
             self.unpop();
         }
-        [WHEN, BLINK, SINK, GONE, CALL, READ, FULL].into_iter().for_each(|n| self.never(Due::Own(Part::Jot, n)));
+        [WHEN, BLINK, SINK, GONE, CALL, READ, FULL, DONE].into_iter().for_each(|n| self.never(Due::Own(Part::Jot, n)));
         self.jot = Jot::default();
     }
 
@@ -283,7 +344,7 @@ impl Isle {
         let mut p = self.p.take();
         for row in self.jot.list.iter_mut().filter(|r| r.lines.is_empty()) {
             row.lines = match &mut p {
-                Some(p) => rows(p, &row.note.text),
+                Some(p) => rows(p, &row.note.text, BODY, WIDE, STEP),
                 None => vec![WIDE; (row.note.text.chars().count() / 42 + 1).min(3)],
             };
         }
@@ -291,8 +352,8 @@ impl Isle {
     }
 
     /// Новая заметка сверху. `wait`: через сколько секунд она поедет из поля.
-    pub(super) fn jot_put(&mut self, text: String, at: Option<i64>, wait: f64) -> bool {
-        let text = neat(&text);
+    pub(super) fn jot_put(&mut self, note: Note, wait: f64) -> bool {
+        let text = neat(&note.text);
         if text.is_empty() {
             return false;
         }
@@ -302,7 +363,7 @@ impl Isle {
             return false;
         }
         let id = self.jot_id();
-        self.jot.list.insert(0, Row { born: self.now + wait, ..Row::new(id, Note { text, at, ..Default::default() }) });
+        self.jot.list.insert(0, Row { born: self.now + wait, ..Row::new(id, Note { text, ..note }) });
         self.jot_fit(false);
         let row = &mut self.jot.list[0];
         row.h = Spring::at(row.h.to);
@@ -325,6 +386,9 @@ impl Isle {
     fn jot_tick(&mut self, id: usize) {
         let (now, still) = (self.now, self.still);
         let Some(n) = self.jot_at(id) else { return };
+        if let Some(a) = self.jot.list[n].note.again {
+            return self.jot_turn(n, a);
+        }
         let row = &mut self.jot.list[n];
         let done = !row.note.done;
         row.note.done = done;
@@ -333,9 +397,32 @@ impl Isle {
         row.line.go(now, to, if still { 0.0 } else { long }, if done && !still { 0.18 } else { 0.0 }, EASE_BOTH);
         self.jot_fit(false);
         self.later(Due::Own(Part::Jot, SINK), if still { 0.0 } else if done { 0.3 + long as f64 } else { 0.35 });
-        // последнее дело сделано: есть чему радоваться
-        if done && self.jot.list.iter().all(|r| r.gone || r.note.done) {
+        // последнее дело сделано: есть чему радоваться. Повторы делом не считаются, им конца нет
+        if done && self.jot.list.iter().all(|r| r.gone || r.note.done || r.note.again.is_some()) {
             self.later(Due::Party, 0.45);
+        }
+        self.jot_changed();
+    }
+
+    /// Галочка у повтора: этот раз сделан, ждём следующего, а строка остаётся на месте.
+    fn jot_turn(&mut self, n: usize, again: Again) {
+        let (now, still, t) = (self.now, self.still, secs(&self.time()));
+        let row = &mut self.jot.list[n];
+        let [_, _, c, d] = beat(row.lines.len());
+        let old = row.flip.1.filter(|_| now - row.turn < (d + 0.1) as f64);
+        if let Some(old) = old {
+            // щёлкнули ещё раз, пока черта на глазах: передумали
+            let (tick, line) = row.marks(now);
+            let long = if still { 0.0 } else { 0.2 };
+            (row.tick, row.line, row.turn) = (Tw::at(tick), Tw::at(line), -9.0);
+            row.tick.go(now, 0.0, long, 0.0, EASE);
+            row.line.go(now, 0.0, long, 0.0, EASE);
+            row.flip = (if still { now - FLIP } else { now }, row.note.at.replace(old));
+        } else {
+            // сделали заранее: пропускаем тот раз, который впереди. «Каждые 2 часа» считаем от сейчас
+            let from = if matches!(again, Again::Every(_)) { t } else { row.note.at.map_or(t, |at| at.max(t)) };
+            let old = row.note.at.replace(again.next(from));
+            (row.turn, row.flip) = (now, (if still { now - FLIP } else { now + c as f64 }, old));
         }
         self.jot_changed();
     }
@@ -410,17 +497,13 @@ impl Isle {
     }
 
     /// Какое время поняли в поле.
-    fn jot_hint(&self, f: &Field) -> Option<(i64, String)> {
+    fn jot_hint(&self, f: &Field) -> Option<Told> {
         when::read(&neat(&f.string()), &self.time())
     }
 
     fn jot_add(&mut self) {
-        let text = neat(&self.jot.new.string());
-        let (at, text) = match self.jot_hint(&self.jot.new) {
-            Some((at, t)) => (Some(at), named(t)),
-            None => (None, text),
-        };
-        if self.jot_put(text, at, 0.0) {
+        let note = self.jot_hint(&self.jot.new).map_or_else(|| Note { text: self.jot.new.string(), ..Default::default() }, noted);
+        if self.jot_put(note, 0.0) {
             self.jot.new.set("");
         }
     }
@@ -430,14 +513,17 @@ impl Isle {
         self.jot_edited(true);
         let Some(n) = self.jot_at(id).filter(|n| !self.jot.list[*n].gone) else { return };
         let (note, now) = (self.jot.list[n].note.clone(), self.time());
-        let full = note.at.filter(|at| !note.told && !note.done && *at > secs(&now)).map(|at| (at, format!("{} {}", note.text, when::say(at, &now))));
+        let full = note.at.filter(|at| note.again.is_some() || !note.told && !note.done && *at > secs(&now)).map(|at| (at, format!("{} {}", note.text, spell(at, note.again, &now))));
         // слова должны прочитаться обратно в то же самое, иначе время не трогаем
-        let full = full.filter(|(at, t)| when::read(t, &now).is_some_and(|r| r.0 / 60 == at / 60 && r.1 == note.text));
+        let full = full.filter(|(at, t)| when::read(t, &now).is_some_and(|r| r.again == note.again && (r.again.is_some() || r.at / 60 == at / 60) && r.text == note.text));
         self.jot.on = (id, full.is_some());
         self.jot.was = full.map_or(note.text, |f| f.1);
         self.jot.edit.set(&self.jot.was);
         self.jot_take();
         self.jot_fit(false);
+        // строку, которую правят, видно целиком
+        let row = &self.jot.list[n];
+        self.jot.roll.reveal(row.y.to, row.y.to + row.h.to, self.jot.view.to);
         self.go();
     }
 
@@ -450,17 +536,29 @@ impl Isle {
             return self.jot_remove(|r| r.id == id);
         }
         if keep && text != self.jot.was {
-            let new = self.jot_hint(&self.jot.edit);
+            let (new, now) = (self.jot_hint(&self.jot.edit), self.now);
             let row = &mut self.jot.list[n];
-            match new {
-                Some((at, t)) => row.note = Note { text: named(t), at: Some(at), told: false, done: row.note.done },
+            match new.map(noted) {
+                // повтор прежний, правили текст: ближайший раз остаётся, его могли и отложить
+                Some(new) if new.again.is_some() && new.again == row.note.again => row.note.text = new.text,
+                Some(new) => {
+                    // сделанная стала повтором: дело снова ждёт
+                    let up = row.note.done && new.again.is_some();
+                    row.note = Note { done: row.note.done && !up, ..new };
+                    if up {
+                        row.tick.go(now, 0.0, 0.2, 0.0, EASE);
+                        row.line.go(now, 0.0, 0.2, 0.0, EASE);
+                        self.later(Due::Own(Part::Jot, SINK), 0.35);
+                    }
+                }
                 None => {
                     row.note.text = text;
                     if timed {
-                        row.note.at = None;
+                        (row.note.at, row.note.again) = (None, None);
                     }
                 }
             }
+            let row = &mut self.jot.list[n];
             row.lines.clear();
             self.jot_save();
             self.jot_count();
@@ -544,6 +642,8 @@ impl Isle {
                 self.jot.new.set(TRY[k.2.min(TRY.len() - 1)]);
                 self.jot_take();
             }
+            "yes" | "later" if self.jot.card.as_ref().is_some_and(|c| c.won.is_some()) => {}
+            "yes" if self.jot_won() => self.hop(9.0, 1.4),
             "yes" => {
                 let ids = self.jot_close();
                 self.hop(9.0, 1.4);
@@ -570,6 +670,23 @@ impl Isle {
         self.jot.card.as_ref().map_or(Vec::new(), |c| c.ids.clone())
     }
 
+    /// «Готово» у повтора: карточка на глазах вычёркивает этот раз, говорит следующий и уходит сама.
+    fn jot_won(&mut self) -> bool {
+        let Some(&[id]) = self.jot.card.as_ref().map(|c| &c.ids[..]) else { return false };
+        let Some(n) = self.jot_at(id).filter(|n| self.jot.list[*n].note.again.is_some()) else { return false };
+        // строка могла ещё показывать прошлую галочку: эта новая, а не «передумали»
+        self.jot.list[n].turn = -9.0;
+        self.jot_tick(id);
+        let (at, now) = (self.jot.list[n].note.at.unwrap_or(0), self.time());
+        if let Some(c) = &mut self.jot.card {
+            c.won = Some((self.now, format!("Следующий раз {}", when::say(at, &now))));
+        }
+        // ответили: ни питомцу, ни звонку звать больше незачем
+        (self.jot.calls, self.house.bells) = (0, 0);
+        self.later(Due::Own(Part::Jot, DONE), TELL);
+        true
+    }
+
     /// Щёлкнули по самой карточке: на страницу, а там её строки вспыхнут.
     pub(super) fn jot_body(&mut self) {
         let ids = self.jot.card.as_ref().map_or(Vec::new(), |c| c.ids.clone());
@@ -585,10 +702,34 @@ impl Isle {
 
     /// Завести ожидание до ближайшего. Зовётся и раз в минуту: компьютер мог спать, а часы могли перевести.
     pub(super) fn jot_count(&mut self) {
+        let alone = self.jot_alone();
+        self.jot_plan(alone);
+    }
+
+    /// «Каждые 2 часа» пора, а за компьютером никого. О человеке спрашиваем только тогда.
+    fn jot_alone(&self) -> bool {
+        let now = secs(&self.time());
+        self.jot.list.iter().any(|r| r.hourly().is_some() && r.due(now)) && away()
+    }
+
+    fn jot_plan(&mut self, alone: bool) {
         let what = Due::Own(Part::Jot, WHEN);
         let t = self.time();
-        // сначала уйдёт карточка, которая уже висит
-        let next = self.jot.list.iter().filter(|r| r.waits()).filter_map(|r| r.note.at).min().filter(|_| self.pop != Some(Done));
+        let now = secs(&t);
+        // человек вернулся нескоро, компьютер спал или часы перевели назад: считаем заново от сейчас
+        let mut moved = false;
+        for r in self.jot.list.iter_mut().filter(|_| self.pop != Some(Done)) {
+            let (Some(m), Some(at)) = (r.hourly(), r.note.at) else { continue };
+            if !alone && now - at > PAUSE || at - now > m as i64 * 60 {
+                r.note.at = Some(Again::Every(m).next(now));
+                moved = true;
+            }
+        }
+        if moved {
+            self.jot_save();
+        }
+        // сначала уйдёт карточка, которая уже висит. Нет человека: о нём спросим через минуту, вместе с часами
+        let next = self.jot.list.iter().filter(|r| r.waits() && !(alone && r.hourly().is_some() && r.due(now))).filter_map(|r| r.note.at).min().filter(|_| self.pop != Some(Done));
         let Some(at) = next else { return self.never(what) };
         let left = (at - secs(&t)) as f64 - t.ms as f64 / 1000.0;
         // давно просроченному дадим островку сперва показаться и закрыть прежнюю карточку
@@ -601,8 +742,8 @@ impl Isle {
 
     /// Пора напомнить: одна карточка обо всём, что подошло.
     fn jot_ring(&mut self) {
-        let now = secs(&self.time());
-        let ids: Vec<usize> = self.jot.list.iter().filter(|r| r.waits() && r.note.at.is_some_and(|at| at <= now)).map(|r| r.id).collect();
+        let (now, alone) = (secs(&self.time()), self.jot_alone());
+        let ids: Vec<usize> = self.jot.list.iter().filter(|r| r.due(now) && !(alone && r.hourly().is_some())).map(|r| r.id).collect();
         // часы перевели назад, или висит чужая карточка: спросим снова, когда она уйдёт
         if ids.is_empty() || self.pop == Some(Done) {
             return self.jot_count();
@@ -628,11 +769,19 @@ impl Isle {
     fn jot_card(&mut self, ids: Vec<usize>, now: i64) -> Card {
         let t = moment(now);
         let mine: Vec<&Note> = self.jot.list.iter().filter(|r| ids.contains(&r.id)).map(|r| &r.note).collect();
-        let late = mine.iter().any(|n| n.at.is_some_and(|at| now - at >= SOON));
+        // пропущенных раз могло быть много, говорим о последнем. «Каждые 2 часа» не опаздывает
+        let last = |n: &Note| n.at.map_or(now, |at| n.again.map_or(at, |a| a.last(at, now)));
+        let late = mine.iter().any(|n| !matches!(n.again, Some(Again::Every(_))) && now - last(n) >= SOON);
         let (name, sub) = match mine[..] {
             [n] => {
-                let at = n.at.unwrap_or(now);
-                (n.text.clone(), if late { when::past(at, &t).replacen('б', "Б", 1) } else { format!("Напоминание на {}", when::hours(&moment(at))) })
+                let at = last(n);
+                let sub = match n.again.filter(|a| a.fits(at)) {
+                    _ if late => when::past(at, &t),
+                    Some(a) => again::say(a),
+                    None => format!("напоминание на {}", when::hours(&moment(at))),
+                };
+                let mut c = sub.chars();
+                (n.text.clone(), c.next().map_or(String::new(), |a| a.to_uppercase().chain(c).collect()))
             }
             _ => {
                 let n = mine.len();
@@ -641,7 +790,7 @@ impl Isle {
             }
         };
         let lines = self.p.as_mut().map_or(1.0, |p| (p.measure(&name, CARD, ROOM).1 / 20.0).round().clamp(1.0, 3.0));
-        Card { ids, name, sub, lines }
+        Card { ids, name, sub, lines, won: None }
     }
 
     /// Место заняла карточка таймера или «Фокуса»: напоминание вернётся после неё.
@@ -669,6 +818,9 @@ impl Isle {
             SINK => self.jot_sink(),
             GONE => self.jot_forget(),
             READ => self.jot_open(),
+            DONE if self.jot.up && self.jot.card.as_ref().is_some_and(|c| c.won.is_some()) => {
+                self.jot_close();
+            }
             CALL if self.jot.up && self.jot.calls > 0 => {
                 self.jot.calls -= 1;
                 self.jot.called = self.now;
@@ -697,7 +849,14 @@ impl Isle {
         if std::mem::take(&mut self.jot.up) {
             // карточку закрыли или она ушла сама: об этом напомнили
             let ids = self.jot.card.as_ref().map_or(Vec::new(), |c| c.ids.clone());
-            self.jot.list.iter_mut().filter(|r| ids.contains(&r.id)).for_each(|r| r.note.told = true);
+            let now = secs(&self.time());
+            for r in self.jot.list.iter_mut().filter(|r| ids.contains(&r.id)) {
+                match r.note.again {
+                    // не ответили: этот раз прошёл, ждём следующего
+                    Some(a) => r.note.at = r.note.at.map(|at| if at > now { at } else { a.next(now) }),
+                    None => r.note.told = true,
+                }
+            }
             self.jot_save();
         }
         self.jot_count();
@@ -716,8 +875,9 @@ impl Isle {
             r.fly &= moves;
             let folds = r.h.go(dt, MOVE);
             r.fold &= folds || r.gone;
-            busy |= moves | folds | r.tick.busy(now) | r.line.busy(now);
+            busy |= moves | folds | r.tick.busy(now) | r.line.busy(now) | (now < r.turn.max(r.flip.0) + FLIP);
         }
+        busy |= j.up && j.card.as_ref().and_then(|c| c.won.as_ref()).is_some_and(|w| now - w.0 < 1.4);
         busy |= j.lit.0.iter().any(|_| now - j.lit.1 < 1.5);
         busy | (j.up && !self.still && now - j.called < SWING)
     }
@@ -784,11 +944,16 @@ impl Isle {
         p.icon(PLUS, r(b.x + 11.0, y - 8.0, 16.0, 16.0), mix(DIM, INK, ring), 2.0);
         // справа то, что поняли: видно ещё до Enter
         let full = self.now < self.jot.full;
-        let time = self.jot_hint(&self.jot.new).map(|h| h.0);
-        let told = if full { Some(format!("Уже {}", many(MANY))) } else { time.map(|at| when::say(at, &self.time())) };
+        let time = self.jot_hint(&self.jot.new);
+        let told = if full { Some(format!("Уже {}", many(MANY))) } else { time.as_ref().map(|t| spell(t.at, t.again, &self.time())) };
         if let Some(t) = &told {
             self.jot.chip.clone_from(t);
         }
+        // вместо колокольчика стрелки, как только стало понятно, что это повтор
+        if let Some(t) = &time {
+            self.jot.loops = t.again.is_some();
+        }
+        let loops = self.ui.tw(Isle::jot_key("find", usize::MAX), 3, self.jot.loops as u8 as f32, 0.4, OUT);
         let chip = Isle::jot_key("find", usize::MAX);
         let k = self.ui.tw(chip, 0, told.is_some() as u8 as f32, 0.35, OUT);
         let bell = if full { 0.0 } else { 17.0 };
@@ -801,7 +966,11 @@ impl Isle {
             p.push((c.right(), y), (size, size), (0.0, 0.0));
             p.fill(c, c.h / 2.0, fade(AMBER, 0.16));
             if !full {
-                p.icon(draw::BELL, r(c.x + 8.0, y - 7.5, 15.0, 15.0), AMBER, 1.9);
+                let i = r(c.x + 8.0, y - 7.5, 15.0, 15.0);
+                p.icon(draw::BELL, i, fade(AMBER, 1.0 - loops), 1.9);
+                p.spin(i.mid(), 180.0 * loops - 180.0);
+                p.icon(LOOP, i, fade(AMBER, loops), 1.9);
+                p.pop();
             }
             say(p, &self.jot.chip, SMALL, r(c.x + 9.0 + bell, c.y, text, c.h), AMBER);
             p.pop();
@@ -882,7 +1051,7 @@ impl Isle {
         let (now, was, id) = (self.now, p.alpha, row.id);
         let [tick, text, drop] = ["tick", "text", "drop"].map(|t| Isle::jot_key(t, id));
         let edit = self.jot.on.0 == id;
-        let (done, line) = (row.tick.x(now), row.line.x(now));
+        let (done, line) = row.marks(now);
         let y = b.y + by;
         // нажать можно только то, что видно
         let seen = |a: R| Some(r(a.x, a.y.max(view.y), a.w, a.bottom().min(view.bottom()) - a.y.max(view.y))).filter(|s| s.h > a.h * 0.4);
@@ -930,7 +1099,7 @@ impl Isle {
 
         let t = r(b.x + LEFT, b.y, WIDE, b.h);
         if edit {
-            let hint = self.jot_hint(&self.jot.edit).map(|h| h.0).or(row.note.at.filter(|_| !self.jot.on.1));
+            let hint = self.jot_hint(&self.jot.edit).map(|t| (t.at, t.again)).or(row.note.at.filter(|_| !self.jot.on.1).map(|at| (at, row.note.again)));
             let f = r(t.x, y, WIDE, 34.0);
             self.ui.hit(f, Isle::jot_key("find", id), Kind::Slide);
             let wait = self.jot.edit.draw(p, f, LINE, self.jot.held, INK);
@@ -938,7 +1107,7 @@ impl Isle {
                 self.later(Due::Own(Part::Jot, BLINK), wait as f64);
             }
             if let Some(at) = hint {
-                self.jot_time(p, r(t.x, b.y + 27.0, WIDE, 15.0), by, at, 1.0);
+                self.jot_time(p, r(t.x, b.y + 27.0, WIDE, 15.0), by, at, (-9.0, None), 1.0);
             }
         } else {
             let ink = mix(INK, fade(DIM, 0.8), line);
@@ -950,17 +1119,10 @@ impl Isle {
             } else {
                 p.drift(&row.note.text, BODY, body, by, ink);
             }
-            let mut left = row.lines.iter().sum::<f32>() * line;
-            for (n, w) in row.lines.iter().enumerate() {
-                if left <= 0.5 {
-                    break;
-                }
-                let y = y + 8.5 + STEP * n as f32 + 9.9;
-                p.line((t.x, y), (t.x + w.min(left), y), fade(INK, 0.5), 1.3);
-                left -= w;
-            }
-            if let Some(at) = row.note.at.filter(|_| done < 1.0) {
-                self.jot_time(p, r(t.x, b.y + 8.5 + STEP * row.lines.len() as f32, WIDE, 15.0), by, at, 1.0 - done);
+            cross(p, &row.lines, line, (t.x, y + 18.4), STEP, fade(INK, 0.5));
+            let seen = if row.note.again.is_some() { 1.0 } else { 1.0 - done };
+            if let Some(at) = row.note.at.filter(|_| seen > 0.0) {
+                self.jot_time(p, r(t.x, b.y + 8.5 + STEP * row.lines.len() as f32, WIDE, 15.0), by, (at, row.note.again), row.flip, seen);
             }
             if hot > 0.01 && !row.gone {
                 let c = r(b.right() - 29.0, y + 5.0, 24.0, 24.0);
@@ -976,8 +1138,33 @@ impl Isle {
     }
 
     /// Время под текстом: колокольчик и «завтра в 9:00», прошедшее словами «было в 18:30».
-    fn jot_time(&mut self, p: &mut Paint, a: R, by: f32, at: i64, k: f32) {
+    /// У повтора стрелки и «каждый день в 9:00», рядом тускло ближайший раз. `flip`: когда он сменился и каким был.
+    fn jot_time(&mut self, p: &mut Paint, a: R, by: f32, (at, again): (i64, Option<Again>), flip: (f64, Option<i64>), k: f32) {
         let now = self.time();
+        if let Some(what) = again {
+            let (t, old) = ((self.now - flip.0) as f32, flip.1.filter(|_| self.now < flip.0 + FLIP));
+            let mid = (a.x + 5.2, a.y + 7.2 + by);
+            // вперёд по часам, а передумали: обратно
+            let round = if old.is_some_and(|was| was > at) { -360.0 } else { 360.0 };
+            p.spin(mid, if old.is_some() { round * bend([0.5, 0.0, 0.15, 1.0], t / 0.8) } else { 0.0 });
+            p.icon(LOOP, r(mid.0 - 6.4, mid.1 - 6.4, 12.8, 12.8), fade(AMBER, k), 2.1);
+            p.pop();
+            let words = again::say(what);
+            p.drift(&words, SMALL, r(a.x + 15.0, a.y - 0.8, a.w - 15.0, a.h), by, fade(DIM, k));
+            let x = a.x + 21.0 + p.exact(&words, SMALL);
+            let b = r(x, a.y - 0.8, a.right() - x, a.h);
+            let dim = |k: f32| fade(DIM, 0.62 * k);
+            let (go, come) = if old.is_some() { (bend(EASE_IN, t / 0.2), bend(OUT, (t - 0.16) / 0.45)) } else { (1.0, 1.0) };
+            if let Some(was) = old.filter(|_| go < 1.0) {
+                p.drift(&again::near(what, was, &now), SMALL, b, by - 8.0 * go, dim(k * (1.0 - go)));
+            }
+            // новое приходит снизу ярким и остывает
+            let warm = if old.is_some() { 1.0 - bend(EASE_BOTH, (t - 0.45) / 0.6) } else { 0.0 };
+            if come > 0.0 {
+                p.drift(&again::near(what, at, &now), SMALL, b, by + 9.0 * (1.0 - come), mix(dim(k * come), fade(self.look.main, k * come), warm));
+            }
+            return;
+        }
         let past = at <= secs(&now);
         let c = fade(if past { AMBER } else { DIM }, k);
         p.icon(draw::BELL, r(a.x - 1.0, a.y + 1.0 + by, 12.5, 12.5), fade(AMBER, k), 2.0);
@@ -986,7 +1173,9 @@ impl Isle {
 
     /// Под списком: вернуть убранное или убрать сделанное.
     fn jot_under(&mut self, p: &mut Paint, a: R) {
-        let (gone, dones, live, was, deaf) = (self.jot_gone(), self.jot_dones(), self.jot_live(), p.alpha, self.ui.deaf);
+        // повторы не дела: «Сделано 1 из 3» и «Всё сделано» не о них
+        let live = self.jot.list.iter().filter(|r| !r.gone && r.note.again.is_none()).count();
+        let (gone, dones, was, deaf) = (self.jot_gone(), self.jot_dones(), p.alpha, self.ui.deaf);
         let key = Isle::jot_key("clean", 0);
         let (undo, tidy) = (gone > 0, gone == 0 && dones > 0);
         let all = [
@@ -1015,8 +1204,14 @@ impl Isle {
         let Some(card) = self.jot.card.take() else { return };
         let (been, was) = (self.been(Done), p.alpha);
         let mid = (a.x + SPOT, a.mid().1);
+        // повтор отметили: сколько времени прошло
+        let won = card.won.as_ref().map(|w| if self.still { 9.0 } else { (self.now - w.0) as f32 });
+        let main = self.look.main;
         p.arc(mid, 33.0, 1.0, FILL, 5.0);
         p.arc(mid, 33.0, if self.still { 1.0 } else { bend(OUT, (been - 0.15) / 0.95) }.max(0.0005), AMBER, 5.0);
+        if let Some(t) = won {
+            p.arc(mid, 33.0, bend(EASE_BOTH, t / 0.7).max(0.0005), main, 5.0);
+        }
         let t = (self.now - self.jot.called) as f32;
         let turn = if self.still || t as f64 > SWING { 0.0 } else { keys(t / 1.1 % 1.0, &BELLS) };
         let (at, side) = if self.pet_on { ((mid.0 + 25.0, mid.1 + 23.0), 14.0) } else { (mid, 30.0) };
@@ -1025,45 +1220,80 @@ impl Isle {
             let k = if self.still { 1.0 } else { bend([0.34, 1.56, 0.64, 1.0], (been - 0.45) / 0.4) };
             p.push(at, (k, k), (0.0, 0.0));
             p.fill(r(at.0 - 13.5, at.1 - 13.5, 27.0, 27.0), 13.5, self.look.bg);
-            p.fill(r(at.0 - 11.0, at.1 - 11.0, 22.0, 22.0), 11.0, AMBER);
+            p.fill(r(at.0 - 11.0, at.1 - 11.0, 22.0, 22.0), 11.0, mix(AMBER, main, won.map_or(0.0, |t| bend(EASE, t / 0.4))));
         }
-        p.spin((at.0, at.1 - side * 0.4), turn);
-        p.icon(draw::BELL, r(at.0 - side / 2.0, at.1 - side / 2.0, side, side), if self.pet_on { MAIN.ink } else { AMBER }, if self.pet_on { 2.4 } else { 1.7 });
+        let spot = r(at.0 - side / 2.0, at.1 - side / 2.0, side, side);
+        let ink = if self.pet_on { MAIN.ink } else { mix(AMBER, main, won.map_or(0.0, |t| bend(EASE, t / 0.4))) };
+        let bold = if self.pet_on { 2.4 } else { 1.7 };
+        // колокольчик сменяют стрелки повтора и проворачиваются один раз
+        let round = won.map_or(0.0, |t| bend([0.5, 0.0, 0.15, 1.0], t / 0.9));
+        p.spin((at.0, at.1 - side * 0.4), turn * (1.0 - round));
+        p.icon(draw::BELL, spot, fade(ink, 1.0 - (round * 3.0).min(1.0)), bold);
         p.pop();
+        if round > 0.0 {
+            p.spin(at, 360.0 * round);
+            p.icon(LOOP, spot, fade(ink, (round * 3.0).min(1.0)), bold);
+            p.pop();
+        }
         if self.pet_on {
             p.pop();
         }
 
         let b = r(a.x + 104.0, a.y, a.w - 120.0, a.h);
         let tall = 20.0 * card.lines;
+        // кнопки больше не нужны: слова встают на середину карточки
+        let down = won.map_or(0.0, |t| 17.0 * bend([0.5, 0.0, 0.15, 1.0], (t - 0.05) / 0.5));
         let line = |me: &Isle, p: &mut Paint, wait: f32| {
             let (k, by) = me.rise(been, wait, 0.5);
             p.alpha = was * k;
-            p.push((0.0, 0.0), (1.0, 1.0), (0.0, by));
+            p.push((0.0, 0.0), (1.0, 1.0), (0.0, by + down));
         };
         line(self, p, 0.06);
-        p.text(&card.name, CARD, r(b.x, b.y + 14.0, ROOM, tall + 2.0), INK);
+        let beat = beat(card.lines as usize);
+        let run = won.map_or(0.0, |t| strike(t, beat));
+        p.text(&card.name, CARD, r(b.x, b.y + 14.0, ROOM, tall + 2.0), mix(INK, fade(DIM, 0.8), run));
+        if run > 0.0 {
+            let lens = rows(p, &card.name, CARD, ROOM, 20.0);
+            cross(p, &lens, run, (b.x, b.y + 25.6), 20.0, fade(INK, 0.6));
+        }
         p.pop();
         line(self, p, 0.12);
-        say(p, &card.sub, LINE, r(b.x, b.y + 16.0 + tall, b.w, 17.0), DIM);
+        let at = r(b.x, b.y + 16.0 + tall, b.w, 17.0);
+        // слова о прошлом разе уходят вверх, следующий раз приходит снизу
+        let go = won.map_or(0.0, |t| bend(EASE_IN, (t - beat[2]) / 0.2));
+        if go < 1.0 {
+            p.drift(&card.sub, LINE, at, -9.0 * go, fade(DIM, 1.0 - go));
+        }
+        if let (Some(t), Some((_, next))) = (won, &card.won) {
+            let come = bend(OUT, (t - beat[2] - 0.16) / 0.45);
+            p.drift(next, LINE, at, 10.0 * (1.0 - come), mix(fade(DIM, come), fade(main, come), 1.0 - bend(EASE_BOTH, (t - beat[2] - 0.5) / 0.6)));
+        }
         p.pop();
+        if won.is_some_and(|t| t > 0.2) {
+            p.alpha = was;
+            self.jot.card = Some(card);
+            return;
+        }
+        let deaf = self.ui.deaf;
+        self.ui.deaf |= won.is_some();
         line(self, p, 0.18);
+        p.alpha *= won.map_or(1.0, |t| 1.0 - t / 0.2);
         let all = if card.ids.len() == 1 { [("yes", "Готово", MAIN), ("later", "Через 10 минут", PLAIN)] } else { [("see", "Посмотреть", MAIN), ("fine", "Понятно", PLAIN)] };
         let first = if card.ids.len() == 1 { 92.0 } else { 116.0 };
         for (name, text, how, x, w) in [(all[0].0, all[0].1, all[0].2, b.x, first), (all[1].0, all[1].1, all[1].2, b.x + first + 8.0, b.w - first - 8.0)] {
             self.pill(p, Isle::jot_key(name, 0), r(x, b.y + 40.0 + tall, w, 30.0), text, how);
         }
         p.pop();
-        p.alpha = was;
+        (p.alpha, self.ui.deaf) = (was, deaf);
         self.jot.card = Some(card);
     }
 
     #[cfg(debug_assertions)]
     pub(super) fn jot_report(&self) -> Value {
         let (j, now) = (&self.jot, self.time());
-        json!({"on": self.jot_on(), "ready": j.ready, "held": j.held, "text": j.new.string(), "edit": [j.on.0, j.edit.string()], "hint": self.jot_hint(&j.new).map(|h| (when::say(h.0, &now), h.1)), "scroll": j.roll.x(),
-            "list": j.list.iter().map(|r| json!({"id": r.id, "text": r.note.text, "at": r.note.at.map(|at| when::say(at, &now)), "told": r.note.told, "done": r.note.done, "gone": r.gone, "y": r.y.x, "h": r.h.x, "to": r.y.to, "lines": r.lines.len()})).collect::<Vec<_>>(),
-            "up": j.up, "card": j.card.as_ref().map(|c| (&c.name, &c.sub, c.lines)), "next": self.due.iter().find(|d| d.0 == Due::Own(Part::Jot, WHEN)).map(|d| d.1 - self.now)})
+        json!({"on": self.jot_on(), "ready": j.ready, "held": j.held, "text": j.new.string(), "edit": [j.on.0, j.edit.string()], "hint": self.jot_hint(&j.new).map(|t| (spell(t.at, t.again, &now), t.text)), "scroll": j.roll.x(),
+            "list": j.list.iter().map(|r| json!({"id": r.id, "text": r.note.text, "at": r.note.at.map(|at| when::say(at, &now)), "again": r.note.again.map(again::say), "near": r.note.again.zip(r.note.at).map(|(a, at)| again::near(a, at, &now)), "line": r.marks(self.now).1, "told": r.note.told, "done": r.note.done, "gone": r.gone, "y": r.y.x, "h": r.h.x, "to": r.y.to, "lines": r.lines.len()})).collect::<Vec<_>>(),
+            "up": j.up, "card": j.card.as_ref().map(|c| (&c.name, &c.sub, c.lines)), "won": j.card.as_ref().and_then(|c| c.won.as_ref()).map(|w| &w.1), "next": self.due.iter().find(|d| d.0 == Due::Own(Part::Jot, WHEN)).map(|d| d.1 - self.now)})
     }
 }
 
@@ -1082,12 +1312,25 @@ fn lamp(t: f32) -> f32 {
     keys(t, &[(0.0, 0.0), (0.2, 1.0), (0.5, 0.35), (0.75, 1.0), (1.5, 0.0)])
 }
 
+/// Черта бежит по строчкам `lens` одна за другой. `at`: где начинается первая.
+fn cross(p: &Paint, lens: &[f32], k: f32, at: (f32, f32), step: f32, c: C) {
+    let mut left = lens.iter().sum::<f32>() * k;
+    for (n, w) in lens.iter().enumerate() {
+        if left <= 0.5 {
+            break;
+        }
+        let y = at.1 + step * n as f32;
+        p.line((at.0, y), (at.0 + w.min(left), y), c, 1.3);
+        left -= w;
+    }
+}
+
 /// Ширина каждой строчки текста, не больше трёх.
-fn rows(p: &mut Paint, t: &str) -> Vec<f32> {
-    let Some(l) = p.words(t, BODY, WIDE, STEP * 3.0 + 2.0, 0) else { return vec![WIDE] };
+fn rows(p: &mut Paint, t: &str, s: S, wide: f32, step: f32) -> Vec<f32> {
+    let Some(l) = p.words(t, s, wide, step * 3.0 + 2.0, 0) else { return vec![wide] };
     let (mut all, mut n) = ([DWRITE_LINE_METRICS::default(); 32], 0);
     if unsafe { l.GetLineMetrics(Some(&mut all), &mut n) }.is_err() {
-        return vec![WIDE];
+        return vec![wide];
     }
     let mut from = 0;
     let mut out = Vec::new();
@@ -1095,10 +1338,10 @@ fn rows(p: &mut Paint, t: &str) -> Vec<f32> {
         let last = (from + m.length - m.trailingWhitespaceLength).max(from + 1) - 1;
         let (mut x, mut y, mut hit) = (0.0, 0.0, DWRITE_HIT_TEST_METRICS::default());
         let ok = unsafe { l.HitTestTextPosition(last, true, &mut x, &mut y, &mut hit) }.is_ok();
-        out.push(if ok { x } else { WIDE });
+        out.push(if ok { x } else { wide });
         from += m.length;
     }
-    if out.is_empty() { vec![WIDE] } else { out }
+    if out.is_empty() { vec![wide] } else { out }
 }
 
 #[cfg(test)]
@@ -1147,7 +1390,7 @@ mod tests {
     /// Поставить напоминание так, будто его время пришло `late` секунд назад.
     fn due(i: &mut Isle, t: &str, late: i64) {
         let at = secs(&i.time()) - late;
-        i.jot_put(t.into(), Some(at), 0.0);
+        i.jot_put(Note { text: t.into(), at: Some(at), ..Default::default() }, 0.0);
     }
 
     fn card(i: &Isle) -> Option<&str> {
@@ -1157,11 +1400,11 @@ mod tests {
     #[test]
     fn asking() {
         let now = Moment { year: 2026, month: 12, day: 24, hour: 14, min: 20, ..Default::default() };
-        let read = |q: &str| asked(q, &now).map(|(t, at)| (t, at.map(|at| when::brief(at, &now))));
+        let read = |q: &str| asked(q, &now).map(|n| (n.text, n.again.map(again::say).or(n.at.map(|at| when::brief(at, &now)))));
         for (q, text, at) in [
             ("заметка купить молоко", "купить молоко", None), ("Заметка: Купить молоко", "Купить молоко", None), ("запиши позвонить завтра в 9", "позвонить", Some("завтра 9:00")),
             ("напомни в 18:30 позвонить", "позвонить", Some("18:30")), ("напомни через 20 минут чай", "чай", Some("14:40")), ("напомни мне купить молоко", "купить молоко", None), ("напомни через час", "Напоминание", Some("15:20")),
-            ("заметка купить 5 яблок", "купить 5 яблок", None),
+            ("заметка купить 5 яблок", "купить 5 яблок", None), ("напомни каждый день пить воду", "пить воду", Some("каждый день в 9:00")), ("заметка вт и чт в 19 бассейн", "бассейн", Some("вт и чт в 19:00")), ("запиши каждый день пить воду", "каждый день пить воду", None),
         ] {
             assert_eq!(read(q), Some((text.to_string(), at.map(String::from))), "{q}");
         }
@@ -1407,5 +1650,198 @@ mod tests {
         assert!(i.jot.list.is_empty() && i.pop.is_none() && i.tab == Tab::Home && !i.has_tab(Tab::Jot));
         assert!(!i.due.iter().any(|d| matches!(d.0, Due::Own(Part::Jot, _))));
         assert!(!log.lock().unwrap().iter().any(|v| v.to_string().contains("секрет")), "текст заметок островок никому не говорит");
+    }
+
+    /// Часы островка в проверке стоят, где поставили: 2026-12-24, четверг.
+    #[cfg(debug_assertions)]
+    fn at(i: &mut Isle, t: &str) {
+        i.fixed = Moment::of(t);
+        i.tick();
+    }
+
+    #[cfg(debug_assertions)]
+    fn when(i: &Isle, t: &str) -> String {
+        let n = &i.jot.list.iter().find(|r| r.note.text == t).unwrap().note;
+        n.at.map_or("-".into(), |at| format!("{} {}", moment(at).short(), when::hours(&moment(at))))
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    fn turning() {
+        let (mut i, _) = isle();
+        at(&mut i, "2026-12-24T08:00:00");
+        i.show(Tab::Jot);
+        write(&mut i, "купить молоко");
+        write(&mut i, "каждый день в 9 таблетки");
+        write(&mut i, "каждые 2 часа вода");
+        wait(&mut i, 1.0);
+        assert_eq!([when(&i, "таблетки"), when(&i, "вода")], ["24 дек 9:00", "24 дек 10:00"]);
+        // отметили: зачеркнулась, черта убежала обратно, строка на месте, а время следующее
+        let pill = id(&i, "таблетки");
+        click(&mut i, "tick", pill);
+        assert_eq!(when(&i, "таблетки"), "25 дек 9:00", "сделали заранее: сегодняшний раз позади");
+        i.now += 0.5;
+        let row = &i.jot.list[1];
+        assert!(row.marks(i.now).1 > 0.9 && i.jot_step(0.016), "зачёркнута");
+        wait(&mut i, 2.5);
+        let row = &i.jot.list[1];
+        assert!(row.marks(i.now) == (0.0, 0.0) && !row.note.done && !i.jot_step(0.016), "и снова чистая");
+        assert_eq!(texts(&i), ["вода", "таблетки", "купить молоко"]);
+        // щёлкнули дважды подряд: передумали
+        click(&mut i, "tick", pill);
+        assert_eq!(when(&i, "таблетки"), "26 дек 9:00");
+        i.now += 0.3;
+        click(&mut i, "tick", pill);
+        assert_eq!(when(&i, "таблетки"), "25 дек 9:00");
+        wait(&mut i, 2.0);
+        assert_eq!(i.jot.list[1].marks(i.now), (0.0, 0.0));
+        // анимации выключены: отметка постояла и пропала, а передумать можно так же
+        i.still = true;
+        click(&mut i, "tick", pill);
+        assert!(i.jot.list[1].marks(i.now) == (1.0, 1.0) && i.jot_step(0.016) && when(&i, "таблетки") == "26 дек 9:00");
+        click(&mut i, "tick", pill);
+        assert_eq!((when(&i, "таблетки").as_str(), i.jot.list[1].marks(i.now)), ("25 дек 9:00", (0.0, 0.0)));
+        wait(&mut i, 2.5);
+        click(&mut i, "tick", pill);
+        i.now += 1.05;
+        assert!(i.jot.list[1].marks(i.now) == (0.0, 0.0) && i.jot_step(0.016));
+        i.now += 0.1;
+        assert!(!i.jot_step(0.016));
+        i.still = false;
+        // «каждые 2 часа» от этой минуты, а не от прежнего раза
+        at(&mut i, "2026-12-24T09:30:00");
+        let water = id(&i, "вода");
+        click(&mut i, "tick", water);
+        assert_eq!(when(&i, "вода"), "24 дек 11:30");
+        // повторы не дела: последнее дело всё равно последнее, и убирать их со сделанными не надо
+        assert!(!i.due.iter().any(|d| d.0 == Due::Party));
+        let milk = id(&i, "купить молоко");
+        click(&mut i, "tick", milk);
+        assert!(i.due.iter().any(|d| d.0 == Due::Party));
+        wait(&mut i, 2.0);
+        click(&mut i, "clean", 0);
+        assert_eq!(texts(&i), ["вода", "таблетки"]);
+        click(&mut i, "drop", pill);
+        click(&mut i, "back", 0);
+        assert_eq!((texts(&i).len(), i.jot.list.iter().filter(|r| r.note.again.is_some()).count()), (3, 2));
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    fn repeated() {
+        let (mut i, _) = isle();
+        at(&mut i, "2026-12-24T08:59:50");
+        i.show(Tab::Jot);
+        write(&mut i, "каждый день в 9 таблетки");
+        i.jot_drop(false);
+        at(&mut i, "2026-12-24T09:00:00");
+        wait(&mut i, 0.3);
+        assert_eq!((card(&i), i.jot.card.as_ref().unwrap().sub.as_str()), (Some("таблетки"), "Каждый день в 9:00"));
+        // отложили только этот раз
+        click(&mut i, "later", 0);
+        assert_eq!(when(&i, "таблетки"), "24 дек 9:10");
+        at(&mut i, "2026-12-24T09:10:00");
+        wait(&mut i, 0.3);
+        assert_eq!((card(&i), i.jot.card.as_ref().unwrap().sub.as_str()), (Some("таблетки"), "Напоминание на 9:10"));
+        // «Готово»: карточка говорит следующий раз и уходит сама
+        click(&mut i, "yes", 0);
+        assert_eq!((when(&i, "таблетки"), card(&i)), ("25 дек 9:00".into(), Some("таблетки")));
+        assert_eq!(i.jot.card.as_ref().unwrap().won.as_ref().unwrap().1, "Следующий раз завтра в 9:00");
+        ["yes", "later"].into_iter().for_each(|b| click(&mut i, b, 0));
+        assert_eq!((when(&i, "таблетки"), i.house.bells), ("25 дек 9:00".into(), 0), "второе нажатие ничего не меняет");
+        wait(&mut i, 2.5);
+        assert!(i.pop.is_none() && !i.jot.up && !i.jot.list[0].note.done);
+        assert_eq!(when(&i, "таблетки"), "25 дек 9:00");
+        // неделю компьютер был выключен: одна карточка, а следующий раз от сейчас
+        at(&mut i, "2026-12-31T12:00:00");
+        wait(&mut i, 2.0);
+        assert_eq!((card(&i), i.jot.card.as_ref().unwrap().sub.as_str()), (Some("таблетки"), "Было в 9:00"));
+        // не ответили: всё равно ждём следующего
+        wait(&mut i, 65.0);
+        assert_eq!((card(&i), when(&i, "таблетки"), i.jot.list[0].note.told), (None, "1 янв 9:00".into(), false));
+        wait(&mut i, 130.0);
+        assert!(i.pop.is_none(), "и второй раз о том же не зовём");
+        // часы перевели назад: сегодняшнее уже было
+        at(&mut i, "2026-12-31T08:00:00");
+        wait(&mut i, 3.0);
+        assert_eq!((card(&i), when(&i, "таблетки")), (None, "1 янв 9:00".into()));
+        // два повтора и разовое пропустили вместе: у повторов новое время, разовое остаётся ждать галочки
+        due(&mut i, "звонок", 0);
+        i.jot_put(Note { text: "дневник".into(), at: Some(0), again: Some(Again::Week(127, 1435)), ..Default::default() }, 0.0);
+        at(&mut i, "2027-01-02T00:05:00");
+        wait(&mut i, 2.0);
+        assert_eq!(card(&i), Some("Пропущено 3 напоминания"));
+        click(&mut i, "fine", 0);
+        assert_eq!([when(&i, "таблетки"), when(&i, "дневник")], ["2 янв 9:00", "2 янв 23:55"]);
+        assert!(i.jot.list.iter().all(|r| r.note.told == (r.note.text == "звонок")));
+    }
+
+    /// «Каждые 2 часа» напоминает только тому, кто за компьютером.
+    #[cfg(debug_assertions)]
+    #[test]
+    fn hourly() {
+        let (mut i, _) = isle();
+        at(&mut i, "2026-12-24T08:00:00");
+        i.jot_put(Note { text: "вода".into(), at: Some(secs(&i.time()) + 7200), again: Some(Again::Every(120)), ..Default::default() }, 0.0);
+        i.fixed = Moment::of("2026-12-24T10:00:05");
+        i.jot_plan(true);
+        assert!(when(&i, "вода") == "24 дек 10:00" && !i.due.iter().any(|d| d.0 == Due::Own(Part::Jot, WHEN)), "никого: ждём, а не зовём");
+        // отошёл ненадолго: напомним, как вернётся
+        i.fixed = Moment::of("2026-12-24T10:08:00");
+        i.jot_plan(false);
+        wait(&mut i, 2.0);
+        assert_eq!((card(&i), i.jot.card.as_ref().unwrap().sub.as_str()), (Some("вода"), "Каждые 2 часа"), "«было в 10:00» здесь ни к чему");
+        click(&mut i, "yes", 0);
+        wait(&mut i, 3.0);
+        assert_eq!(when(&i, "вода"), "24 дек 12:08");
+        // спал всю ночь: утром карточки нет, отсчёт заново
+        at(&mut i, "2026-12-25T07:00:00");
+        wait(&mut i, 3.0);
+        assert_eq!((card(&i), when(&i, "вода")), (None, "25 дек 9:00".into()));
+        // часы перевели на час назад: лишнего часа не ждём
+        at(&mut i, "2026-12-25T06:00:00");
+        assert_eq!(when(&i, "вода"), "25 дек 8:00");
+        // обычное напоминание человека не проверяет
+        due(&mut i, "чай", 0);
+        i.jot_plan(true);
+        assert!(i.due.iter().any(|d| d.0 == Due::Own(Part::Jot, WHEN)));
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    fn wording() {
+        let (mut i, _) = isle();
+        at(&mut i, "2026-12-24T08:00:00");
+        i.show(Tab::Jot);
+        write(&mut i, "Тренировка вт и чт в 19:00");
+        write(&mut i, "Чай");
+        let (a, b) = (id(&i, "Тренировка"), id(&i, "Чай"));
+        click(&mut i, "text", a);
+        assert_eq!(i.jot.edit.string(), "Тренировка вт и чт в 19:00");
+        // текст другой, а повтор прежний: отложенное время не сбивается
+        i.jot.list[1].note.at = Some(secs(&i.time()) + 300);
+        i.jot.edit.set("Бассейн вт и чт в 19:00");
+        i.jot_press(VK_RETURN, false, false);
+        assert_eq!(when(&i, "Бассейн"), "24 дек 8:05");
+        // другой повтор: и время другое
+        click(&mut i, "text", a);
+        i.jot.edit.set("Бассейн по выходным в 11");
+        i.jot_press(VK_RETURN, false, false);
+        assert_eq!((when(&i, "Бассейн"), i.jot.list[1].note.again), ("26 дек 11:00".into(), Some(Again::Week(96, 660))));
+        // слова стёрли: ни повтора, ни напоминания
+        click(&mut i, "text", a);
+        assert_eq!(i.jot.edit.string(), "Бассейн по выходным в 11:00");
+        i.jot.edit.set("Бассейн");
+        i.jot_press(VK_RETURN, false, false);
+        assert_eq!((i.jot.list[1].note.again, i.jot.list[1].note.at), (None, None));
+        // сделанное дело стало повтором: оно снова ждёт
+        i.hover = true;
+        click(&mut i, "tick", b);
+        wait(&mut i, 2.0);
+        click(&mut i, "text", b);
+        i.jot.edit.set("Чай каждый день в 17:00");
+        i.jot_press(VK_RETURN, false, false);
+        wait(&mut i, 2.0);
+        assert_eq!((texts(&i), i.jot_dones(), when(&i, "Чай")), (vec!["Бассейн", "Чай"], 0, "24 дек 17:00".into()));
     }
 }

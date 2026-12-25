@@ -1,9 +1,10 @@
 //! Строка поиска умеет больше, чем искать программы: первой строкой ответ (счёт, единицы, таймер),
 //! под программами открытые окна, настройки и файлы. Рисуем и помним только здесь: запросы никуда не пишутся.
 use super::pages::{Go, PAGES};
-use super::{count, cut, pages, swap, units, wait, when, Slide, CELL, COLS, FAINT, PANEL, STEP, VIEW};
+use super::{again, count, cut, pages, swap, units, wait, when, Slide, CELL, COLS, FAINT, PANEL, STEP, VIEW};
 use crate::isle::ui::{fade, Key, Kind, Part};
 use crate::isle::*;
+use crate::jot::Note;
 use crate::paint::{r, Align, R, S, TEXT};
 
 /// Высота ответа вместе с промежутком под ним.
@@ -34,8 +35,8 @@ pub enum Act {
     Wait(u32, String),
     /// Начать круг «Фокуса»: сколько минут работать и сколько отдыхать.
     Focus(u32, u32),
-    /// Записать заметку: текст и когда напомнить.
-    Note(String, Option<i64>),
+    /// Записать заметку.
+    Note(Note),
 }
 
 /// Первая строка: ответ на пример, перевод единиц или таймер.
@@ -265,9 +266,13 @@ impl Isle {
     /// Что получится: крупно время, рядом текст, каким он станет в списке.
     fn jot_answer(&self, q: &str) -> Option<Answer> {
         let now = self.time();
-        let (text, at) = twice(q, |q| jot::asked(q, &now)).filter(|_| self.jot_on())?;
-        let big = at.map_or("Заметка".into(), |at| when::brief(at, &now));
-        Some(Answer { big, unit: String::new(), also: text.clone(), act: Act::Note(text, at), sure: true })
+        let note = twice(q, |q| jot::asked(q, &now)).filter(|_| self.jot_on())?;
+        let (big, unit) = match (note.again, note.at) {
+            (Some(a), _) => again::brief(a),
+            (_, Some(at)) => (when::brief(at, &now), String::new()),
+            _ => ("Заметка".into(), String::new()),
+        };
+        Some(Answer { big, unit, also: note.text.clone(), act: Act::Note(note), sure: true })
     }
 
     /// Строки под программами: окна, настройки, файлы. Файлы последние: они приходят позже, и под курсором ничего не прыгает.
@@ -436,10 +441,10 @@ impl Isle {
                 self.focus_keep(work, rest);
                 self.focus_go();
             }
-            Act::Note(text, at) => {
+            Act::Note(note) => {
                 self.launch_close(false);
                 // видно, как заметка легла в список, и островок закрывается сам
-                self.jot_put(text, at, 0.3);
+                self.jot_put(note, 0.3);
                 self.show(Tab::Jot);
                 self.later(Due::Leave, 2.6);
             }
@@ -504,7 +509,11 @@ impl Isle {
             },
         };
         let hint = if name.is_empty() { hint.to_string() } else { format!("{name} · {hint}") };
-        let side = if s.also.is_empty() { 0.0 } else { p.exact(&s.also, TEXT) }.max(p.exact(&hint, HINT)).min(210.0) + 2.0;
+        let unit = TEXT.size(150);
+        let tail = if s.unit.is_empty() { 0.0 } else { p.exact(&s.unit, unit) + 7.0 };
+        // «10:00 каждое воскресенье» важнее длинного текста: он уступает место и кончается многоточием
+        let most = if matches!(s.act, Act::Note(..)) { (a.w - 104.0 - tail).clamp(96.0, 210.0) } else { 210.0 };
+        let side = if s.also.is_empty() { 0.0 } else { p.exact(&s.also, TEXT) }.max(p.exact(&hint, HINT)).min(most) + 2.0;
         let (right, y) = (a.right() - 14.0, a.mid().1);
         let line = |p: &mut Paint, t: &str, s: S, y: f32, c: C| p.drift(t, S { align: Align::Right, ..s }, r(right - side, y - 9.0, side, 18.0), up, c);
         let ink = if copied { GOOD } else { fade(DIM, 0.35 + 0.65 * lit) };
@@ -515,8 +524,6 @@ impl Isle {
             line(p, &hint, HINT, y + 9.0, ink);
         }
         // число во всю свободную ширину, длинное мельче
-        let unit = TEXT.size(150);
-        let tail = if s.unit.is_empty() { 0.0 } else { p.exact(&s.unit, unit) + 7.0 };
         let free = a.w - 28.0 - side - 12.0 - tail;
         let big = [300, 250, 210, 170, 140].into_iter().map(|n| TEXT.size(n).bold().num().show()).find(|s2| draw::wide(p, &s.big, *s2) <= free).unwrap_or(TEXT.size(120).bold().num().show());
         let w = draw::roll(p, &self.launch.seek.digits, big, now, (a.x + 14.0, y), up, if lap { self.look.main } else if wait { AMBER } else { INK });
@@ -609,7 +616,7 @@ impl Isle {
                 "secs": if let Act::Wait(n, _) = a.act { n } else { 0 },
                 "focus": if let Act::Focus(w, r) = a.act { json!([w, r]) } else { Value::Null },
                 "name": if let Act::Wait(_, t) = &a.act { t.as_str() } else { "" },
-                "note": if let Act::Note(t, _) = &a.act { t.as_str() } else { "" },
+                "note": if let Act::Note(t) = &a.act { t.text.as_str() } else { "" },
             })),
             "rows": s.rows.iter().map(|r| json!({"kind": match r.what { What::Win(_) => "win", What::Page(_) => "page", What::File(_) => "file", What::Clip(_) => "clip" }, "name": r.name, "sub": r.sub, "head": r.head, "y": r.y})).collect::<Vec<_>>(),
         })

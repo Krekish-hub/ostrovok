@@ -1,16 +1,19 @@
 //! Время внутри заметки: «позвонить в 18:30», «чай через 20 минут», «завтра в 9 отчёт», «в пятницу в 10:00 созвон».
 //! Сомневаемся, время ли это («купить 5 яблок», «размер 9:16»): значит, не время, заметка останется просто заметкой.
 //! Все моменты здесь в секундах от 1.1.1970 по часам на стене: «в 18:30» это 18:30 и после перевода часов.
+//! Повтор («каждый день в 9») узнаёт `again.rs`, а час для него тоже здесь.
+use super::again;
 use super::wait::{long, parts};
 use crate::bar::when::Moment;
+use crate::jot::Again;
 
 pub const DAY: i64 = 86400;
 /// Дальше напоминать не обещаем.
 const FAR: i64 = 370 * DAY;
 
 /// С понедельника: «в среду».
-const WEEK: [&str; 7] = ["в понедельник", "во вторник", "в среду", "в четверг", "в пятницу", "в субботу", "в воскресенье"];
-const MONTHS: [&str; 12] = ["января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября", "ноября", "декабря"];
+pub const WEEK: [&str; 7] = ["в понедельник", "во вторник", "в среду", "в четверг", "в пятницу", "в субботу", "в воскресенье"];
+pub const MONTHS: [&str; 12] = ["января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября", "ноября", "декабря"];
 /// Длительность говорят и словами: «через два часа».
 const NUMS: [(&str, &str); 13] = [
     ("один", "1"), ("одну", "1"), ("два", "2"), ("две", "2"), ("три", "3"), ("четыре", "4"), ("пять", "5"), ("шесть", "6"), ("десять", "10"), ("пятнадцать", "15"), ("двадцать", "20"), ("тридцать", "30"), ("сорок", "40"),
@@ -22,7 +25,15 @@ const EVENTS: [&str; 22] = [
     "созвон", "встреча", "звонок", "врач", "урок", "отчёт", "отчет", "совещание", "планёрка", "планерка", "тренировка", "завтрак", "обед", "ужин", "поезд", "самолёт", "самолет", "рейс", "кино", "стоматолог", "экзамен", "чай",
 ];
 /// «в 2 раза» и «в 5 классе» временем не бывают даже рядом с «завтра».
-const NEVER: [&str; 12] = ["раз", "раза", "лет", "года", "году", "классе", "км", "кг", "руб", "рублей", "экземплярах", "частей"];
+const NEVER: [&str; 15] = ["раз", "раза", "лет", "года", "году", "классе", "км", "кг", "руб", "рублей", "экземплярах", "частей", "приёма", "приема", "подхода"];
+
+/// Что поняли: когда напомнить, повторять ли, и что останется от текста, если убрать из него время.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Told {
+    pub at: i64,
+    pub again: Option<Again>,
+    pub text: String,
+}
 
 pub fn secs(t: &Moment) -> i64 {
     t.number() as i64 * DAY + (t.hour * 3600 + t.min * 60 + t.sec) as i64
@@ -50,7 +61,7 @@ fn words(q: &str) -> Vec<Word> {
     parts(q).into_iter().map(one).collect()
 }
 
-fn number(t: &str) -> Option<i32> {
+pub fn number(t: &str) -> Option<i32> {
     t.parse().ok().filter(|_| t.len() < 5 && t.bytes().all(|c| c.is_ascii_digit()))
 }
 
@@ -123,7 +134,7 @@ enum Date {
     Day(i32, i32),
 }
 
-fn weekday(t: &str) -> Option<usize> {
+pub fn weekday(t: &str) -> Option<usize> {
     const ALL: [[&str; 3]; 7] = [["понедельник", "понедельник", "пн"], ["вторник", "вторник", "вт"], ["среду", "среда", "ср"], ["четверг", "четверг", "чт"], ["пятницу", "пятница", "пт"], ["субботу", "суббота", "сб"], ["воскресенье", "воскресенье", "вс"]];
     ALL.iter().position(|w| w.contains(&t))
 }
@@ -162,24 +173,36 @@ fn date(low: &[String], n: usize) -> Option<(Date, usize)> {
     })
 }
 
-/// Когда напомнить и что останется от текста, если убрать из него время. None: времени в тексте нет.
-pub fn read(q: &str, now: &Moment) -> Option<(i64, String)> {
+/// None: времени в тексте нет.
+pub fn read(q: &str, now: &Moment) -> Option<Told> {
     let w = words(q);
     let mut low: Vec<String> = w.iter().map(|w| w.low.clone()).collect();
     let word = |n: usize| w.get(n).map_or("", |w| w.low.as_str());
     // просят напомнить прямо: тогда «в 9» точно время, а день без часа значит утро
     let said = matches!(word(0), "напомни" | "напомнить" | "напоминание");
     let start = said as usize + (said && word(1) == "мне") as usize;
-    // повторять мы не умеем, а вчерашнее уже прошло
-    if low.iter().any(|t| t.starts_with("кажд") || t.starts_with("ежедн") || t.starts_with("еженед") || t == "вчера" || t == "-го") {
-        return None;
-    }
-    if let Some(n) = low.iter().position(|t| t == "через") {
-        if let Some((_, num)) = low.get(n + 1).and_then(|t| NUMS.iter().find(|n| n.0 == t)) {
-            low[n + 1] = num.to_string();
+    for n in 1..low.len() {
+        if low[n - 1] == "через" || low[n - 1] == "каждые" {
+            if let Some((_, num)) = NUMS.iter().find(|t| t.0 == low[n]) {
+                low[n] = num.to_string();
+            }
         }
     }
-    let mut cut: Vec<(usize, usize)> = Vec::new();
+    let again = again::find(&low, start).ok()?;
+    let own = |n: usize| again.is_some_and(|a| a.has(n));
+    // вчерашнее уже прошло
+    if (start..low.len()).any(|n| low[n] == "вчера" || low[n] == "-го" && !own(n)) {
+        return None;
+    }
+    let one = |at: i64, text: String| Told { at, again: None, text };
+    let mut cut: Vec<(usize, usize)> = again.iter().map(|a| (a.from, a.end)).collect();
+    if let Some(again::Found { what: what @ Again::Every(_), .. }) = again {
+        // «каждые 2 часа с 9 до 18», «каждый час в пятницу»: такого не умеем
+        let digit = |n: usize| low.get(n).is_some_and(|t| t.starts_with(|c: char| c.is_ascii_digit()));
+        let odd = |n: usize| matches!(low[n].as_str(), "в" | "с" | "до" | "после" | "к") && digit(n + 1) || date(&low, n).is_some_and(|d| d.1 > 1 || matches!(d.0, Date::Plus(_)));
+        let odd = (start..low.len()).any(|n| !own(n) && odd(n));
+        return (!odd).then(|| Told { at: what.next(secs(now)), again: Some(what), text: rest(q, &w, start, &cut) });
+    }
 
     // «через 20 минут»: от этой самой секунды
     if let Some(n) = low.iter().position(|t| t == "через").filter(|n| date(&low, *n).is_none()) {
@@ -189,18 +212,22 @@ pub fn read(q: &str, now: &Moment) -> Option<(i64, String)> {
         if odd || !(1..=FAR).contains(&t) {
             return None;
         }
-        return Some((secs(now) + t, rest(q, &w, start, &[(n, end)])));
+        return Some(one(secs(now) + t, rest(q, &w, start, &[(n, end)])));
     }
 
-    let mut day = None;
+    let mut day = again.map(|a| (Date::Plus(0), a.from, a.end));
     for n in start..low.len() {
         let Some((d, len)) = date(&low, n) else { continue };
         let end = n + len;
         let bare = clock(&low, end, None).is_some_and(|c| c.sure) || low.get(end).is_some_and(|t| t == "в") && clock(&low, end + 1, None).is_some();
         let short = matches!(d, Date::Week(..)) && len == 1;
         let after = |n: usize| cut.iter().any(|c| c.0 < n && n < c.1);
-        if short && !bare || after(n) {
+        if short && !bare || after(n) || own(n) {
             continue;
+        }
+        // «каждый день до пятницы в 9»
+        if again.is_some() {
+            return None;
         }
         if n > start && ABOUT.contains(&word(n - 1)) {
             // «перенести на завтра в 9»: не понять, когда напоминать
@@ -222,7 +249,8 @@ pub fn read(q: &str, now: &Moment) -> Option<(i64, String)> {
         let own = |n: usize| day.is_some_and(|d| d.2 == n);
         let is = low[n] == "в";
         let ahead = if n > start { part(word(n - 1)) } else { None };
-        let Some(c) = clock(&low, n + is as usize, if is { ahead } else { None }).filter(|_| !cut.iter().any(|c| c.0 <= n && n < c.1)) else {
+        // «по вечерам в 9»: часть суток сказал повтор
+        let Some(c) = clock(&low, n + is as usize, if is { ahead.or(again.and_then(|a| a.part)) } else { None }).filter(|_| !cut.iter().any(|c| c.0 <= n && n < c.1)) else {
             n += 1;
             continue;
         };
@@ -243,8 +271,8 @@ pub fn read(q: &str, now: &Moment) -> Option<(i64, String)> {
             n += 1;
             continue;
         }
-        // «в 18:30-19:00» и два разных времени: решать не нам
-        let range = matches!(next, "-" | "–" | "—") && low.get(end + 1).is_some_and(|t| t.starts_with(|c: char| c.is_ascii_digit()));
+        // «в 18:30-19:00», «каждый день в 9 и 21» и два разных времени: решать не нам
+        let range = (matches!(next, "-" | "–" | "—") || again.is_some() && next == "и") && low.get(end + 1).is_some_and(|t| t.starts_with(|c: char| c.is_ascii_digit()));
         if range || time.is_some() {
             return None;
         }
@@ -255,11 +283,13 @@ pub fn read(q: &str, now: &Moment) -> Option<(i64, String)> {
 
     if time.is_none() && said {
         let at = (start..low.len()).find_map(|n| Some((n, part(&low[n]).filter(|_| low[n].ends_with('м')).or(if low[n] == "ночью" { Some(3) } else { None })?)));
-        let hour = match at {
-            Some((_, 1)) => 13,
-            Some((_, 2)) => 19,
-            Some((_, 3)) => return None,
+        let hour = match at.map(|a| a.1).or(again.and_then(|a| a.part)) {
+            Some(1) => 13,
+            Some(2) => 19,
+            Some(3) => return None,
             None if day.is_none() => return None,
+            // «напомни каждый день 3 раза пить воду»
+            _ if again.is_some() && low.iter().any(|t| t == "раз" || t == "раза") => return None,
             _ => 9,
         };
         time = Some(Clock { min: hour * 60, len: 0, sure: true, vague: false, night: false });
@@ -270,12 +300,19 @@ pub fn read(q: &str, now: &Moment) -> Option<(i64, String)> {
         Some(c) => c,
         // «через неделю»: в это же время
         None => match day {
-            Some((Date::Plus(n), a, _)) if low[a] == "через" => return Some((secs(now) + n as i64 * DAY, rest(q, &w, start, &cut))).filter(|_| n < 366),
+            Some((Date::Plus(n), a, _)) if low[a] == "через" => return Some(one(secs(now) + n as i64 * DAY, rest(q, &w, start, &cut))).filter(|_| n < 366),
             _ => return None,
         },
     };
-    let own = c.min as i64 * 60;
-    let at = |day: i32| day as i64 * DAY + own;
+    if let Some(a) = again {
+        let what = match a.what {
+            Again::Week(days, _) => Again::Week(days, c.min),
+            Again::Month(d, _) => Again::Month(d, c.min),
+            every => every,
+        };
+        return Some(Told { at: what.next(secs(now)), again: Some(what), text: rest(q, &w, start, &cut) });
+    }
+    let at = |day: i32| day as i64 * DAY + c.min as i64 * 60;
     let (now, when) = (secs(now), day.map(|d| d.0));
     let at = match when {
         // прошло сегодня: значит, завтра
@@ -298,7 +335,7 @@ pub fn read(q: &str, now: &Moment) -> Option<(i64, String)> {
             day(year).map(at).filter(|t| *t > now).or_else(|| day(year + 1).map(at))?
         }
     };
-    (at - now <= FAR).then(|| (at, rest(q, &w, start, &cut)))
+    (at - now <= FAR).then(|| one(at, rest(q, &w, start, &cut)))
 }
 
 /// Текст без слов `cut` и без «напомни мне» в начале.
@@ -370,7 +407,7 @@ mod tests {
     const NOW: Moment = Moment { year: 2026, month: 12, day: 24, hour: 14, min: 20, sec: 30, ms: 0 };
 
     fn told(q: &str, now: &Moment) -> Option<(String, String)> {
-        read(q, now).map(|(at, t)| (format!("{} {}", moment(at).short(), hours(&moment(at))), t))
+        read(q, now).filter(|t| t.again.is_none()).map(|t| (format!("{} {}", moment(t.at).short(), hours(&moment(t.at))), t.text))
     }
 
     #[test]
@@ -450,7 +487,7 @@ mod tests {
             "", "в", "через", "завтра", "купить 5 яблок", "размер 9:16", "снять видео 9:16", "видео в 9:16", "9:16 ролик", "купить молоко", "завтра купить молоко", "счёт 2:1", "матч закончился 3:0", "монитор 16:9",
             "в 5 магазинов зайти", "в 2 раза больше", "подъезд в 5 корпусе", "в 15 кабинет", "добавить в 3 приёма", "увеличить в 1.5 раза", "в 25:00", "в 18:75", "в 24:00", "в 100", "в 2027 году",
             "через дорогу", "через 5 м", "через 2 остановки", "через час после еды", "через день пить таблетки", "через", "3 часа", "10 минут", "20 минут чай", "скорость 90 км в час", "два раза в день",
-            "каждый день в 9 зарядка", "каждую пятницу в 10:00 отчёт", "вчера в 18:30 звонил", "в 18:30-19:00 созвон", "в 10:00 созвон, в 12:00 обед", "перенести на завтра в 9", "в пятницу созвон", "сегодня в 13:00 созвон",
+            "вчера в 18:30 звонил", "в 18:30-19:00 созвон", "в 10:00 созвон, в 12:00 обед", "перенести на завтра в 9", "в пятницу созвон", "сегодня в 13:00 созвон",
             "31 декабря купить подарки", "31 февраля в 10:00", "страница 14:30", "купить 25.12", "1:43 модель машины", "напомни", "напомни позвонить", "напомни мне", "напомни в", "до 18:30 сдать", "с 9 до 18", "пт", "сб уборка",
             "через 99999999999 минут", "через 0 минут", "в 18:30:15:20", "напомни ночью", "15-го в 10:00 врач",
         ] {
@@ -479,7 +516,7 @@ mod tests {
         for by in [60, 3600, 5 * 3600, DAY, 2 * DAY, 5 * DAY, 6 * DAY, 7 * DAY, 40 * DAY, 300 * DAY] {
             let at = (now + by) / 60 * 60;
             let text = format!("позвонить {}", say(at, &NOW));
-            assert_eq!(read(&text, &NOW), Some((at, "позвонить".into())), "{text}");
+            assert_eq!(read(&text, &NOW), Some(Told { at, again: None, text: "позвонить".into() }), "{text}");
         }
         assert_eq!([60, 5 * 3600, DAY, 5 * DAY, 9 * DAY].map(|by| say(now + by, &NOW)), ["сегодня в 14:21", "сегодня в 19:20", "завтра в 14:20", "во вторник в 14:20", "2 января в 14:20"]);
         assert_eq!([60, DAY, 3 * DAY].map(|by| past(now - by, &NOW)), ["было в 14:19", "было вчера в 14:20", "было 21 декабря в 14:20"]);
@@ -489,7 +526,7 @@ mod tests {
     /// Паника гасит весь островок, а её слова попадают в отчёт: странный текст разбираем молча.
     #[test]
     fn odd() {
-        for q in ["😀 в 18:30 😀", "ß в 5", "İ через 5 минут İ", "в :", "в ::", "::", "в 1:", "в .:", "через .", "через 1.2.3 часа", "25.12", "99.99 в 10", "é.12 в 1", "в 18:30", "в\u{a0}18:30", "напомни \u{202e}в 5", "00.00 в 0"] {
+        for q in ["каждый", "каждые 2", "каждые 99999999999 часов", "каждое 31", "по", "вт и", "пн,ср, в 9", "каждый İ в 9", "в каждую ß", "ежемесячно", "0 числа каждого месяца", "1-", "-го", "напомни каждый", "напомни каждый день в 99", "😀 в 18:30 😀", "ß в 5", "İ через 5 минут İ", "в :", "в ::", "::", "в 1:", "в .:", "через .", "через 1.2.3 часа", "25.12", "99.99 в 10", "é.12 в 1", "в 18:30", "в\u{a0}18:30", "напомни \u{202e}в 5", "00.00 в 0"] {
             let _ = read(q, &NOW);
             for (n, _) in q.char_indices() {
                 let _ = read(&q[..n], &NOW);

@@ -21,7 +21,7 @@ pub struct House {
     rings: Vec<Hoop>,
     big: Roll,
     /// Сколько раз ещё прозвенеть и сколько раз уже звенели.
-    bells: u8,
+    pub(super) bells: u8,
     rung: u32,
     /// Для чего таймер, если сказали в строке поиска. На диск не пишем.
     pub name: String,
