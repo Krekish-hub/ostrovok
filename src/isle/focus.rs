@@ -321,6 +321,7 @@ impl Isle {
                 self.notes_spare(1800.0);
             }
         }
+        self.jot_yields();
         self.focus.card = if rest.is_some() { Card::Rest } else { Card::Again };
         (self.focus.since, self.focus.calls) = (self.now, 4);
         self.wake();
@@ -727,7 +728,7 @@ impl Isle {
 }
 
 /// Мышь и клавиатуру давно не трогали. В проверках человек всегда на месте: спрашивать о настоящем незачем.
-fn away() -> bool {
+pub(super) fn away() -> bool {
     use windows::Win32::System::SystemInformation::GetTickCount;
     use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
     if crate::view::window::quiet() || cfg!(test) {

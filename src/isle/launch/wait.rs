@@ -12,7 +12,7 @@ pub struct Wait {
 }
 
 /// Строка по кускам: числа (вместе с двоеточиями и запятой) и слова. Где кусок начинается.
-fn parts(q: &str) -> Vec<(usize, &str)> {
+pub fn parts(q: &str) -> Vec<(usize, &str)> {
     let mut out: Vec<(usize, &str)> = Vec::new();
     let mut kind = 0;
     for (n, c) in q.char_indices() {
@@ -50,19 +50,10 @@ fn clock(t: &str) -> Option<f64> {
     Some(n.into_iter().fold(0.0, |all, n| all * 60.0 + n as f64))
 }
 
-/// None: это не просьба о таймере.
-pub fn read(q: &str) -> Option<Wait> {
-    let q = q.trim();
-    if q.chars().count() > 80 {
-        return None;
-    }
-    let p = parts(q);
-    let low: Vec<String> = p.iter().map(|p| p.1.to_lowercase()).collect();
+/// Длительность, которая начинается со слова номер `n`: сколько секунд и какое слово идёт за ней. Слова маленькими буквами.
+/// `said`: о времени просили прямо, поэтому можно и «м» одной буквой, и просто число минут.
+pub fn long(low: &[String], mut n: usize, said: bool) -> Option<(f64, usize)> {
     let word = |n: usize| low.get(n).map(String::as_str);
-    let mut n = matches!(word(0), Some("поставь" | "поставить" | "засеки" | "заведи")) as usize;
-    let said = n > 0 || matches!(word(0), Some("таймер" | "timer"));
-    n += matches!(word(n), Some("таймер" | "timer")) as usize;
-    n += (said && word(n) == Some("на")) as usize;
     let (mut all, mut any, mut last) = (0.0, false, f64::MAX);
     while let Some(w) = word(n) {
         let one = match w {
@@ -93,9 +84,26 @@ pub fn read(q: &str) -> Option<Wait> {
             break;
         }
     }
+    any.then_some((all, n))
+}
+
+/// None: это не просьба о таймере.
+pub fn read(q: &str) -> Option<Wait> {
+    let q = q.trim();
+    if q.chars().count() > 80 {
+        return None;
+    }
+    let p = parts(q);
+    let low: Vec<String> = p.iter().map(|p| p.1.to_lowercase()).collect();
+    let word = |n: usize| low.get(n).map(String::as_str);
+    let mut n = matches!(word(0), Some("поставь" | "поставить" | "засеки" | "заведи")) as usize;
+    let said = n > 0 || matches!(word(0), Some("таймер" | "timer"));
+    n += matches!(word(n), Some("таймер" | "timer")) as usize;
+    n += (said && word(n) == Some("на")) as usize;
+    let (all, n) = long(&low, n, said)?;
     let name = p.get(n).map_or("", |p| q[p.0..].trim());
     let all = all.round();
-    if !any || !said && !name.is_empty() || !(1.0..=MOST).contains(&all) {
+    if !said && !name.is_empty() || !(1.0..=MOST).contains(&all) {
         return None;
     }
     let mut short: String = name.chars().take(24).collect();

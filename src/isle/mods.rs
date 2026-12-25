@@ -23,7 +23,7 @@ struct Mod {
     icon: &'static str,
 }
 
-const MODS: [Mod; 14] = [
+const MODS: [Mod; 15] = [
     Mod { id: "dock", name: "Док", hint: "Своя панель внизу вместо панели Windows", away: "Вернётся панель Windows", icon: "Q3 8.5 18 8 4M7.500 12.500h.01M12 12.500h.01M16.500 12.500h.01" },
     Mod { id: "files", name: "Проводник", hint: "Папки и файлы в окне островка", away: "Папки будет открывать Windows", icon: "M3.5 7.5A2 2 0 0 1 5.5 5.5h4l2 2.5h7a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z" },
     Mod { id: "tasks", name: "Диспетчер задач", hint: "Кто грузит компьютер, и автозагрузка", away: "Останется диспетчер Windows", icon: "M3.5 12.5h4l2.5-7 4 13 2.5-6h4" },
@@ -33,6 +33,7 @@ const MODS: [Mod; 14] = [
     Mod { id: "games", name: "История игр", hint: "Во что и сколько играли, по дням", away: "Записанное сохранится", icon: "M8 7h8a5 5 0 0 1 5 5.500c0 5-2.500 6-4.500 3.500L15 14H9l-1.500 2C5.500 18.500 3 17.500 3 12.500A5 5 0 0 1 8 7zM8 9.500v2.500M6.750 10.750h2.500M15.500 11h.01" },
     Mod { id: "hours", name: "Экранное время", hint: "Сколько часов ушло на каждую программу", away: "Записанное сохранится", icon: "Q3.500 4.500 17 12 2.500M9 20h6M12 16.500v3.500M12 7.500v3.200l2.200 1.300" },
     Mod { id: "focus", name: "Фокус", hint: "Круги работы и отдыха, а сообщения ждут", away: "Длина кругов запомнится", icon: "O12 12 8.500O12 12 4.500M12 12h.01" },
+    Mod { id: "jot", name: "Заметки", hint: "Дела с галочками и напоминания вовремя", away: "Записанное сохранится", icon: "M3.500 7l2 2 3.500-4M3.500 16l2 2 3.500-4M12.500 7.500h8M12.500 16.500h8" },
     Mod { id: "events", name: "Живые события", hint: "Загрузки, копирование, звонки, микрофон", away: "Загрузки и звонки не покажем", icon: "M13 3.500 5.500 13.500H11L10 20.500 18.500 10H13z" },
     Mod { id: "notes", name: "Уведомления", hint: "Плашки и список пропущенных", away: "Останутся уведомления Windows", icon: "M6 10a6 6 0 0 1 12 0c0 5 2 6 2 7H4c0-1 2-2 2-7M10 20.500h4" },
     Mod { id: "shelf", name: "Полка", hint: "Подержать файлы по дороге", away: "Сами файлы останутся на месте", icon: "M4 13.500h4.500l1 2.500h5l1-2.500H20M4 13.500 6.500 6h11L20 13.500V19H4z" },
@@ -64,6 +65,7 @@ impl Isle {
             "hours" => self.hours_on(),
             "focus" => self.focus_on(),
             "clip" => self.clip_on(),
+            "jot" => self.jot_on(),
             "events" => self.flag("events", true),
             _ => parts::PARTS.iter().find(|p| p.key()[5..] == *id).is_none_or(|p| self.flag(p.key(), true)),
         }
@@ -77,6 +79,7 @@ impl Isle {
             Tab::Notes => self.has("notes"),
             Tab::Focus => self.focus_on(),
             Tab::Clip => self.clip_on(),
+            Tab::Jot => self.jot_on(),
             _ => true,
         }
     }
@@ -132,6 +135,10 @@ impl Isle {
                 }
                 self.store("clip", json!(on));
             }
+            "jot" => {
+                self.store("jot", json!(on));
+                if on { self.jot_open() } else { self.jot_away() }
+            }
             "events" => {
                 self.store("events", json!(on));
                 self.events_flip(on);
@@ -163,6 +170,7 @@ impl Isle {
             "hours" => Tab::Hours,
             "focus" => Tab::Focus,
             "clip" => Tab::Clip,
+            "jot" => Tab::Jot,
             "notes" => Tab::Notes,
             "shelf" => Tab::Shelf,
             "cells" => Tab::Rings,
@@ -315,7 +323,7 @@ mod tests {
     fn turning() {
         let (mut i, log) = isle(json!({"bar": "dock"}));
         i.show(Tab::Mods);
-        assert!(["dock", "files", "tasks", "pet", "events", "notes", "shelf", "cells"].iter().all(|m| i.has(m)) && ["wall", "sky", "games", "hours", "focus", "clip"].iter().all(|m| !i.has(m)));
+        assert!(["dock", "files", "tasks", "pet", "events", "notes", "shelf", "cells"].iter().all(|m| i.has(m)) && ["wall", "sky", "games", "hours", "focus", "clip", "jot"].iter().all(|m| !i.has(m)));
         // служба узнаёт об этом из той же просьбы, которой пишется настройка
         for id in ["files", "tasks", "notes", "shelf", "cells"] {
             let key = format!("part.{id}");

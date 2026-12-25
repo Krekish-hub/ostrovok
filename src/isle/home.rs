@@ -139,6 +139,7 @@ impl Isle {
             }
             "pause" => self.pause(),
             "focus" => self.show(Tab::Focus),
+            "jot" => self.show(Tab::Jot),
             "sound" => self.store("sound", json!(!self.flag("sound", true))),
             _ => {}
         }
@@ -195,6 +196,7 @@ impl Isle {
     pub(super) fn rang(&mut self) {
         self.open = false;
         self.focus_yields();
+        self.jot_yields();
         self.hop(9.0, 1.2);
         self.popup(Done, 60.0);
         self.ring_bells();
@@ -311,10 +313,14 @@ impl Isle {
             }
         }
         self.switch(p, key("sound", 0), (a.right(), a.y + 124.0), self.flag("sound", true));
-        if self.focus_on() {
-            self.label(p, r(a.x, a.y + 148.0, 260.0, 26.0), "Круги работы и отдыха");
-            let wide = p.exact("Фокус", TEXT) + 26.0;
-            self.pill(p, key("focus", 0), r(a.right() - wide, a.y + 147.0, wide, 28.0), "Фокус", PLAIN);
+        let mut y = a.y + 147.0;
+        for (on, text, name, button) in [(self.focus_on(), "Круги работы и отдыха", "focus", "Фокус"), (self.jot_on(), "Дела и напоминания", "jot", "Заметки")] {
+            if on {
+                self.label(p, r(a.x, y + 1.0, 260.0, 26.0), text);
+                let wide = p.exact(button, TEXT) + 26.0;
+                self.pill(p, key(name, 0), r(a.right() - wide, y, wide, 28.0), button, PLAIN);
+                y += 38.0;
+            }
         }
     }
 

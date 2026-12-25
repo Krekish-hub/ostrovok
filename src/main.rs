@@ -17,6 +17,7 @@ mod game;
 mod hours;
 mod instead;
 mod isle;
+mod jot;
 mod legacy;
 mod manage;
 mod log;
@@ -363,6 +364,7 @@ fn main() {
             isle = None;
             prefs::save();
             hours::save();
+            jot::flush();
             close(&mut dock);
             pal = None;
             wall = None;

@@ -1,7 +1,7 @@
 //! Строка поиска умеет больше, чем искать программы: первой строкой ответ (счёт, единицы, таймер),
 //! под программами открытые окна, настройки и файлы. Рисуем и помним только здесь: запросы никуда не пишутся.
 use super::pages::{Go, PAGES};
-use super::{count, cut, pages, swap, units, wait, Slide, CELL, COLS, FAINT, PANEL, STEP, VIEW};
+use super::{count, cut, pages, swap, units, wait, when, Slide, CELL, COLS, FAINT, PANEL, STEP, VIEW};
 use crate::isle::ui::{fade, Key, Kind, Part};
 use crate::isle::*;
 use crate::paint::{r, Align, R, S, TEXT};
@@ -34,6 +34,8 @@ pub enum Act {
     Wait(u32, String),
     /// Начать круг «Фокуса»: сколько минут работать и сколько отдыхать.
     Focus(u32, u32),
+    /// Записать заметку: текст и когда напомнить.
+    Note(String, Option<i64>),
 }
 
 /// Первая строка: ответ на пример, перевод единиц или таймер.
@@ -148,11 +150,19 @@ impl Shape {
     }
 }
 
-/// То же в другой раскладке, но точка и запятая внутри числа остаются собой.
+/// То же в другой раскладке, но точка, запятая и двоеточие внутри числа остаются собой.
 pub fn turned(q: &str) -> String {
     let c: Vec<char> = q.to_lowercase().chars().collect();
     let digit = |n: usize| c.get(n).is_some_and(|c| c.is_ascii_digit());
-    c.iter().enumerate().map(|(n, one)| if matches!(one, ',' | '.') && digit(n + 1) { one.to_string() } else { swap(&one.to_string()) }).collect()
+    // часы и минуты, а не степень: иначе «99999999^99999» посчиталось бы как деление
+    let time = |n: usize| matches!((0..n).rev().take_while(|n| digit(*n)).count(), 1 | 2) && (n + 1..c.len()).take_while(|n| digit(*n)).count() == 2;
+    let one = |(n, one): (usize, &char)| match one {
+        ',' | '.' | ':' if digit(n + 1) => one.to_string(),
+        // двоеточие русской раскладки: «18:30» вслепую выходит «18^30»
+        '^' if time(n) => ":".into(),
+        _ => swap(&one.to_string()),
+    };
+    c.iter().enumerate().map(one).collect()
 }
 
 /// Ответ первой строкой. Не вышло: пробуем, будто забыли переключить раскладку.
@@ -216,7 +226,7 @@ impl Isle {
     pub(super) fn seek_sift(&mut self) {
         let q = self.launch.find.string();
         let low = q.trim().to_lowercase();
-        let new = self.focus_answer(q.trim()).or_else(|| answer(q.trim()));
+        let new = self.focus_answer(q.trim()).or_else(|| self.jot_answer(q.trim())).or_else(|| answer(q.trim()));
         let (now, still) = (self.now, self.still);
         let s = &mut self.launch.seek;
         if let Some(a) = &new {
@@ -250,6 +260,14 @@ impl Isle {
         let usual = self.focus_long();
         let (work, rest) = (a.0.unwrap_or(usual.0), a.1.unwrap_or(usual.1));
         Some(Answer { big: format!("{work} мин"), unit: String::new(), also: format!("Фокус, отдых {rest} мин"), act: Act::Focus(work, rest), sure })
+    }
+
+    /// Что получится: крупно время, рядом текст, каким он станет в списке.
+    fn jot_answer(&self, q: &str) -> Option<Answer> {
+        let now = self.time();
+        let (text, at) = twice(q, |q| jot::asked(q, &now)).filter(|_| self.jot_on())?;
+        let big = at.map_or("Заметка".into(), |at| when::brief(at, &now));
+        Some(Answer { big, unit: String::new(), also: text.clone(), act: Act::Note(text, at), sure: true })
     }
 
     /// Строки под программами: окна, настройки, файлы. Файлы последние: они приходят позже, и под курсором ничего не прыгает.
@@ -418,6 +436,13 @@ impl Isle {
                 self.focus_keep(work, rest);
                 self.focus_go();
             }
+            Act::Note(text, at) => {
+                self.launch_close(false);
+                // видно, как заметка легла в список, и островок закрывается сам
+                self.jot_put(text, at, 0.3);
+                self.show(Tab::Jot);
+                self.later(Due::Leave, 2.6);
+            }
         }
     }
 
@@ -469,6 +494,7 @@ impl Isle {
         let hint = match () {
             _ if copied => "Скопировано",
             _ if !wait => "Enter скопирует",
+            _ if matches!(s.act, Act::Note(..)) => "Enter запишет",
             _ => match (lap, self.timer.is_some(), self.focusing().is_some()) {
                 (false, true, false) => "Enter заменит идущий",
                 (false, _, true) => "Enter заменит фокус",
@@ -583,6 +609,7 @@ impl Isle {
                 "secs": if let Act::Wait(n, _) = a.act { n } else { 0 },
                 "focus": if let Act::Focus(w, r) = a.act { json!([w, r]) } else { Value::Null },
                 "name": if let Act::Wait(_, t) = &a.act { t.as_str() } else { "" },
+                "note": if let Act::Note(t, _) = &a.act { t.as_str() } else { "" },
             })),
             "rows": s.rows.iter().map(|r| json!({"kind": match r.what { What::Win(_) => "win", What::Page(_) => "page", What::File(_) => "file", What::Clip(_) => "clip" }, "name": r.name, "sub": r.sub, "head": r.head, "y": r.y})).collect::<Vec<_>>(),
         })
@@ -637,7 +664,7 @@ mod tests {
         let copy = |q: &str| match answer(q).unwrap().act {
             Act::Copy(t) => t,
             Act::Wait(n, name) => format!("{n} {name}"),
-            Act::Focus(..) => String::new(),
+            Act::Focus(..) | Act::Note(..) => String::new(),
         };
         // без пробелов между тысячами: чтобы вставлялось и в таблицу, и в калькулятор
         assert_eq!([copy("1290*1000"), copy("10/4"), copy("5-10"), copy("таймер 90 сек Пицца")], ["1290000", "2,5", "-5", "90 Пицца"]);
@@ -649,6 +676,8 @@ mod tests {
         assert_eq!(words("отчёт 7"), [vec!["отчёт".to_string(), "jnx`n".into()], vec!["7".into()]]);
         assert!(fits("Отчет за май 7.docx", &words("отчёт 7")) && fits("Отчёт 7.docx", &words("jnxtn")));
         assert!(!fits("Отчёт.docx", &words("отчёт 7")) && !fits("Отчёт.docx", &[]));
+        assert_eq!(["yfgjvyb d 18^30", "18:30", "2^100", "^30", "18^"].map(turned), ["напомни в 18:30", "18:30", "2^100", "^30", "18^"].map(String::from));
+        assert!(answer("99999999^99999").is_none());
     }
 
     /// Стрелки проходят весь список подряд, и нигде не застревают.

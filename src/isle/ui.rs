@@ -40,6 +40,8 @@ pub enum Part {
     Focus,
     /// Буфер обмена (`clip.rs`).
     Clip,
+    /// Заметки и напоминания (`jot.rs`).
+    Jot,
 }
 
 /// Имя кнопки: чья, какая и которая по счёту.
@@ -286,6 +288,7 @@ impl Isle {
             (Part::Mods, name, n) => self.mods_about(name, n)?,
             (Part::Clip, name, n) => self.clip_about(name, n)?,
             (Part::Focus, "quiet", _) => "Откроется «Не беспокоить» в Windows",
+            (Part::Jot, "drop", _) => "Убрать",
             _ => return None,
         })
     }

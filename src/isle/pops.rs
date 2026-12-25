@@ -120,7 +120,7 @@ fn sway(t: f32, times: f32) -> f32 {
 }
 
 /// Колокольчик: чуть больше полсекунды звенит, потом до конца круга ждёт.
-const BELLS: [(f32, f32); 7] = [(0.0, 0.0), (0.1, 14.0), (0.2, -14.0), (0.3, 14.0), (0.4, -14.0), (0.55, 0.0), (1.0, 0.0)];
+pub(super) const BELLS: [(f32, f32); 7] = [(0.0, 0.0), (0.1, 14.0), (0.2, -14.0), (0.3, 14.0), (0.4, -14.0), (0.55, 0.0), (1.0, 0.0)];
 
 /// Оттенок кружка с буквой по имени программы.
 fn hue(app: &str) -> u32 {
@@ -252,7 +252,7 @@ impl Isle {
             },
             Device => self.gear_moves(),
             Game => t < 1.7,
-            Done if self.focus_size().is_some() => t < 1.2,
+            Done if self.focus_size().is_some() || self.jot_size().is_some() => t < 1.2,
             Open => self.tab == Tab::Notes && self.pops.roll.step(if self.still { 1.0 } else { dt }),
             Done => {
                 // пока колокольчик ждёт следующего круга, кадры не нужны
@@ -568,6 +568,9 @@ impl Isle {
     // ---------- конец таймера ----------
 
     pub(super) fn done_view(&mut self, p: &mut Paint, a: R) {
+        if let Some((w, h, _)) = self.jot_size() {
+            return self.jot_view(p, r(a.mid().0 - w / 2.0, a.y, w, h));
+        }
         if let Some((w, h, _)) = self.focus_size() {
             return self.focus_card(p, r(a.mid().0 - w / 2.0, a.y, w, h));
         }

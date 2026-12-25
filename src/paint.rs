@@ -1165,7 +1165,7 @@ impl Paint {
             let all = DWRITE_TEXT_RANGE { startPosition: 0, length: wide.len() as u32 };
             // не помещается по высоте: оставляем столько строк, сколько видно, и ставим многоточие
             if s.lines > 1 {
-                let mut lines = vec![DWRITE_LINE_METRICS::default(); 8];
+                let mut lines = vec![DWRITE_LINE_METRICS::default(); 32];
                 let mut n = 0;
                 let _ = l.GetLineMetrics(Some(&mut lines), &mut n);
                 if n > s.lines as u32 {

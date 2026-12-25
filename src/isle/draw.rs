@@ -370,6 +370,7 @@ impl Isle {
                 Tab::Hours => self.hours_page(p, a),
                 Tab::Focus => self.focus_page(p, a),
                 Tab::Clip => self.clip_page(p, a),
+                Tab::Jot => self.jot_page(p, a),
             });
             p.pop();
         }
