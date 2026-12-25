@@ -29,7 +29,7 @@ fn second(f: &Face) -> Option<State> {
     let third = matches!(f.pid, 0x057A | 0x0577);
     // от частых вопросов у BlackShark V3 рвётся радиосвязь
     Some(seldom(&f.path, if third { (10, 5) } else { (0, 0) }, || {
-        let Some(port) = talk(&f.path) else { return State::Asleep };
+        let Some(port) = talk(&f.path) else { return Some(State::Asleep) };
         if third {
             for what in [2, CABLE] {
                 port.send(&ask(what, false, false), 64);
@@ -37,11 +37,11 @@ fn second(f: &Face) -> Option<State> {
             }
         }
         let one = |what, more| port.query(f, &ask(what, true, more), 400, |g| reply(g, what));
-        match one(LEVEL, f.pid == 0x0577).or_else(|| one(LEVEL, f.pid == 0x0577)) {
+        Some(match one(LEVEL, f.pid == 0x0577).or_else(|| one(LEVEL, f.pid == 0x0577)) {
             Some(v) if v <= 100 => State::Level(v, one(CABLE, false) == Some(1)),
             Some(_) => State::Off,
             None => State::Asleep,
-        }
+        })
     }))
 }
 

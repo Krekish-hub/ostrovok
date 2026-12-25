@@ -230,7 +230,7 @@ pub fn read(all: &[Face]) -> Vec<Cell> {
     all.iter().filter_map(|f| {
         let ask = OWN.iter().find(|o| o.0(f))?.1;
         // клавиатура садится неделями: хватит раза в пять минут
-        let state = seldom(&f.path, (5, 1), || calm().then(|| ask(f)).flatten().map_or(State::Asleep, |(v, on)| State::Level(v, on)));
+        let state = seldom(&f.path, (5, 1), || calm().then(|| ask(f).map_or(State::Asleep, |(v, on)| State::Level(v, on))));
         Some(Cell { kind: Kind::Keys, name: title(&f.path).unwrap_or_default(), state })
     }).collect()
 }

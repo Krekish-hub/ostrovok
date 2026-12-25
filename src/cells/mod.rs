@@ -102,19 +102,18 @@ fn sober(c: Cell) -> Cell {
     Cell { state, ..c }
 }
 
+static HEARD: Mutex<Vec<(String, Instant, State)>> = Mutex::new(Vec::new());
+
 /// Спросить не чаще раза в столько-то минут: когда заряд известен и когда вещь молчит.
-/// У части наушников от вопросов трещит звук или рвётся связь.
-fn seldom(key: &str, (known, silent): (u64, u64), ask: impl FnOnce() -> State) -> State {
-    static HEARD: Mutex<Vec<(String, Instant, State)>> = Mutex::new(Vec::new());
-    if known == 0 {
-        return ask();
-    }
+/// У части наушников от вопросов трещит звук или рвётся связь. None: сейчас спросить не вышло, верим прошлому.
+fn seldom(key: &str, (known, silent): (u64, u64), ask: impl FnOnce() -> Option<State>) -> State {
     let mut heard = HEARD.lock().unwrap_or_else(|e| e.into_inner());
     let fresh = |at: &Instant, s: &State| at.elapsed().as_secs() < 60 * if matches!(s, State::Level(..)) { known } else { silent };
-    if let Some((_, _, s)) = heard.iter().find(|h| h.0 == key && fresh(&h.1, &h.2)) {
+    let old = heard.iter().find(|h| h.0 == key);
+    if let Some((_, _, s)) = old.filter(|h| fresh(&h.1, &h.2)) {
         return *s;
     }
-    let now = ask();
+    let Some(now) = ask() else { return old.map_or(State::Asleep, |h| h.2) };
     heard.retain(|h| h.0 != key);
     heard.push((key.into(), Instant::now(), now));
     now
@@ -235,11 +234,13 @@ pub mod tests {
         for _ in 0..3 {
             seldom("проверка", (10, 5), || {
                 asked += 1;
-                State::Level(50, false)
+                Some(State::Level(50, false))
             });
         }
         assert_eq!(asked, 1);
-        assert_eq!(seldom("проверка", (0, 0), || State::Off), State::Off);
+        // печатают без пауз: спросить нельзя, но и заряд не забываем
+        assert_eq!((seldom("проверка", (0, 0), || None), seldom("новая", (0, 0), || None)), (State::Level(50, false), State::Asleep));
+        assert_eq!(seldom("проверка", (0, 0), || Some(State::Off)), State::Off);
     }
 
     #[test]

@@ -6,6 +6,7 @@ Ostrovok (Russian “Островок”, “little island”) is a free, open s
 
 ## What it does
 - Capsule: clock, music controls, volume and brightness, timer, notifications, download progress, a microphone switch during calls, weather
+- Battery level of wireless mice, keyboards and headsets: Bluetooth ones, and many models with their own USB receiver (Logitech, Razer, SteelSeries, HyperX, AJAZZ and others). Ostrovok only asks known models for the battery level and link state and never changes device settings. Only an AJAZZ mouse has been tested on real hardware
 - Shelf: drop files on the capsule and drag them out later
 - Launcher: apps, open windows, files and Windows settings, a calculator and a unit converter
 - Optional dock instead of the taskbar, with window previews and a calendar
@@ -35,7 +36,7 @@ Ostrovok requests administrator rights for one action at a time, and Windows ask
 ## Privacy
 Ostrovok sends nothing about you without your consent. There are no accounts, ads or analytics. Settings and the log stay in `%LOCALAPPDATA%\Ostrovok`. Three features use the network:
 - **Updates.** Shortly after the computer starts and every six hours Ostrovok asks github.com for a new release and downloads it from there. It sends no information about you. Installing updates without asking can be turned off in the settings.
-- **Diagnostic reports.** Off until you agree. Ostrovok asks at most twice a day and stops once you answer. A report holds the Windows version, CPU, memory, GPU, displays, USB device models (mouse, keyboard, headset) without serial numbers, appearance settings, a random computer number and the log (smoothness, load, crashes). It holds no names, window titles, files, programs or networks. It goes to the author once a day or after a crash through a Google Form. You can read the report and withdraw consent in the settings.
+- **Diagnostic reports.** Off until you agree. Ostrovok asks at most twice a day and stops once you answer. A report holds the Windows version, CPU, memory, GPU, displays, USB device models (mouse, keyboard, headset) without serial numbers, the replies of the mouse and headset to the battery question, appearance settings, a random computer number and the log (smoothness, load, crashes). It holds no names, window titles, files, programs or networks. It goes to the author once a day or after a crash through a Google Form. You can read the report and withdraw consent in the settings.
 - **Weather.** Off until you turn it on. It sends coordinates rounded to about a kilometre, or the place name you search for, to open-meteo.com, and coordinates to bigdatacloud.net for the place name.
 
 Like any website, these services see the IP address a request comes from. The installer shows this policy (in Russian) before installation: [PRIVACY.md](PRIVACY.md).

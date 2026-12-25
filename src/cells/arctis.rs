@@ -101,7 +101,7 @@ fn state(f: &Face, m: &Model) -> Option<State> {
 pub fn read(all: &[Face]) -> Vec<Cell> {
     all.iter().filter(|f| f.vid == 0x1038 && f.page >= 0xFF00 && f.output > 0).filter_map(|f| {
         let m = LIST.iter().find(|m| m.pids.contains(&f.pid) && f.part == Some(m.part) && (m.face == (0, 0) || m.face == (f.page, f.usage)))?;
-        let state = seldom(&f.path, m.rest, || state(f, m).unwrap_or(State::Asleep));
+        let state = seldom(&f.path, m.rest, || Some(state(f, m).unwrap_or(State::Asleep)));
         Some(Cell { kind: Kind::Phones, name: title(&f.path).unwrap_or_default(), state })
     }).collect()
 }
