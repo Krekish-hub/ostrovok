@@ -241,9 +241,13 @@ impl Isle {
         self.house.rings.retain(|h| list.contains(&h.id));
         let wide = list.len() as f32 * (side + gap) - gap;
         let (x, y) = (a.right() - wide, (a.y + (row - tall) / 2.0).round());
+        // кружки ведут к их выбору: под курсором приподнимаются все вместе
+        let all = Key(Part::Home, "rings", 0);
         if !list.is_empty() {
-            self.ui.hit(r(x, y, wide, tall), Key(Part::Home, "rings", 0), Kind::Push);
+            self.ui.hit(r(x, y, wide, tall), all, Kind::Push);
         }
+        let near = self.ui.tw(all, 0, if self.ui.over == Some(all) { 1.035 } else { 1.0 }, 0.35, OUT) * self.ui.sink(all, 0.97);
+        p.push(r(x, y, wide, side).mid(), (near, near), (0.0, 0.0));
         let sweep = if self.still { 1.0 } else { bend(OUT, (went - 0.12) / 0.9) };
         for (n, id) in list.into_iter().enumerate() {
             let Some(g) = self.vals.iter().find(|g| g.0 == id).map(|g| &g.1) else { continue };
@@ -277,6 +281,7 @@ impl Isle {
             line(p, &format!("{}{unit}", g.v), s, r(x - 30.0, half - 9.1, 60.0, 18.2), by, INK);
             line(p, name, TEXT.size(size).mid(), r(x - 40.0, y + side + 5.0, 80.0, tall - side - 5.0), by, DIM);
         }
+        p.pop();
         p.alpha = was;
         let (cells, rows) = (!self.spare_cells().is_empty(), self.home_rows());
         if cells {

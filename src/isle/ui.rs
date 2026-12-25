@@ -371,7 +371,9 @@ impl Isle {
         let c = self.ui.tw(key, 1, on as u8 as f32, 0.25, EASE);
         let held = self.ui.held == Some(key);
         let wide = self.ui.tw(key, 2, if held { 21.0 } else { 18.0 }, 0.2, EASE);
-        p.fill(a, 12.0, mix(0x48484dff, self.look.main, c));
+        // под курсором чуть светлее, как и все кнопки
+        let bg = mix(mix(0x48484dff, self.look.main, c), 0xffffffff, 0.14 * self.ui.warm(key));
+        p.fill(a, 12.0, bg);
         p.fill(r(a.x + 3.0 + 18.0 * k, a.y + 3.0, wide, 18.0), 9.0, 0xffffffff);
     }
 
@@ -390,7 +392,7 @@ impl Isle {
         for (n, t) in names.iter().enumerate() {
             let (own, b) = (Key(key.0, key.1, n), r(a.x + 2.0 + ONE * n as f32, a.y + 2.0, ONE, 22.0));
             self.ui.hit(b, own, Kind::Push);
-            let c = self.ui.tw(own, 1, (n == at) as u8 as f32, 0.2, EASE);
+            let c = self.ui.tw(own, 1, if n == at { 1.0 } else if self.ui.over == Some(own) { 0.6 } else { 0.0 }, 0.2, EASE);
             say(p, t, TEXT.size(120).mid(), b, mix(DIM, INK, c));
         }
     }
