@@ -104,6 +104,10 @@ function Pages([string]$Tongue) {
   }
 }
 Pages 'own'
+# строка языка в конце списка: сначала прокрутить
+Say @{ do = 'to'; key = 'to'; n = 9 }
+Say @{ do = 'wheel'; d = -1200 }
+Shot 'isle-own-settings-end'
 Say @{ do = 'tap'; key = 'lang'; n = 1 }
 Pages 'ru'
 foreach ($p in @(@(7, 'look'), @(8, 'pet'), @(9, 'wall'), @(10, 'bar'), @(11, 'alerts'), @(16, 'mods'))) {
