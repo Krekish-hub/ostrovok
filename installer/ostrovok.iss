@@ -124,6 +124,17 @@ begin
   Result := False;
 end;
 
+// PRIVACY.md написан для страницы GitHub: в окне установщика значки разметки ни к чему.
+procedure InitializeWizard;
+var S: String;
+begin
+  S := WizardForm.InfoBeforeMemo.Text;
+  StringChangeEx(S, '## ', '', True);
+  StringChangeEx(S, '# ', '', True);
+  StringChangeEx(S, '`', '', True);
+  WizardForm.InfoBeforeMemo.Text := S;
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
   Result := '';

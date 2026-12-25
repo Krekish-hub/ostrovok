@@ -4,6 +4,7 @@
 use super::*;
 use crate::bar::when::Moment;
 use crate::bar::Spot;
+use crate::dock;
 use crate::paint::Card;
 use crate::view::window::{calm, quiet, still};
 use crate::wall::{on_desk, sea::Sea};
@@ -243,7 +244,7 @@ struct Pal {
     live: bool,
     /// Окно ловит мышь: курсор на питомце.
     solid: bool,
-    /// Поднято над столом, который Windows вынесла вперёд.
+    /// Поднято вслед за столом, который Windows вынесла вперёд.
     top: bool,
     listens: bool,
     /// Когда в последний раз смотрели, что вокруг, и с какого времени стола не видно.
@@ -390,10 +391,13 @@ impl Pal {
         let known = unsafe { GetMonitorInfoW(MonitorFromPoint(POINT { x: s.x + s.w / 2, y: s.y + s.h / 2 }, MONITOR_DEFAULTTONEAREST), &mut i).as_bool() };
         let bottom = if known && !quiet() { i.rcWork.bottom.clamp(s.y + s.h / 2, s.y + s.h) } else { s.y + s.h };
         let floor = (bottom - s.y) as f32 / k - 5.0;
+        // выехавший док мышь пропускает насквозь, но питомца собой закрывает
+        let dock = dock::SHOWN.load(Ordering::Relaxed).then(|| *dock::AREA.lock().unwrap());
         let seen = |y: i32| {
             (0..COLS as i32).fold(0u32, |all, n| {
                 let at = POINT { x: s.x + s.w * (2 * n + 1) / (2 * COLS as i32), y };
-                all | (on_desk(unsafe { WindowFromPoint(at) }) as u32) << n
+                let under = dock.is_some_and(|a| (a.left..a.right).contains(&at.x) && (a.top..a.bottom).contains(&y));
+                all | ((!under && on_desk(unsafe { WindowFromPoint(at) })) as u32) << n
             })
         };
         // на экране блокировки активного окна нет совсем
@@ -529,19 +533,13 @@ impl Pal {
                 up = GetWindow(h, GW_HWNDPREV);
             }
             match desk {
-                Some(_) if ahead => {
-                    self.top = true;
-                    let _ = SetWindowPos(self.h, Some(HWND_TOPMOST), 0, 0, 0, 0, KEEP);
-                }
-                // стол не впереди, а мы всё равно под ним: встаём сразу над ним
+                // встаём сразу над ним. Не поверх всех: закрывали бы собой док и островок
                 Some(d) => {
-                    if let Ok(over) = GetWindow(d, GW_HWNDPREV) {
-                        let _ = SetWindowPos(self.h, Some(over), 0, 0, 0, 0, KEEP);
-                    }
+                    self.top |= ahead;
+                    let _ = SetWindowPos(self.h, Some(GetWindow(d, GW_HWNDPREV).unwrap_or(HWND_TOP)), 0, 0, 0, 0, KEEP);
                 }
                 None if self.top && !ahead => {
                     self.top = false;
-                    let _ = SetWindowPos(self.h, Some(HWND_NOTOPMOST), 0, 0, 0, 0, KEEP);
                     let _ = SetWindowPos(self.h, Some(HWND_BOTTOM), 0, 0, 0, 0, KEEP);
                 }
                 None => {}

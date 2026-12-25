@@ -460,7 +460,7 @@ impl Isle {
             self.ui.deaf |= !self.pet_on;
             self.switch(p, Key(Part::Yard, "walk", 0), (right, y), self.pet_on && self.flag("pet.walk", false));
             self.ui.deaf = deaf;
-            say(p, "Гуляет по доку", S { align: Align::Right, ..TEXT.size(120) }, r(right - 148.0, y - 10.0, 100.0, 20.0), DIM);
+            say(p, "По доку", S { align: Align::Right, ..TEXT.size(120) }, r(right - 148.0, y - 10.0, 100.0, 20.0), DIM);
         }
         let tip = if self.pet_on { "Гладьте курсором или возьмите мышью" } else { "Питомец спрятан" };
         p.text(tip, TEXT.size(120), r(x, a.y + 32.05, 232.0, 16.0), DIM);
