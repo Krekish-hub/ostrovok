@@ -5,9 +5,10 @@ $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing
 $all = @(foreach ($n in $Names) { Get-ChildItem (Join-Path $Dir "$n.png") -ErrorAction SilentlyContinue })
 if (-not $all) { throw 'Снимков нет' }
+# 1.0, а не 1: с целым числом PowerShell округлил бы и второе
 $pics = @(foreach ($f in $all) { [System.Drawing.Image]::FromFile($f.FullName) })
 $rows = [Math]::Ceiling($pics.Count / $Cols)
-$tall = [int](($pics | ForEach-Object { $_.Height * [Math]::Min(1, $Wide / $_.Width) } | Measure-Object -Maximum).Maximum) + 18
+$tall = [int](($pics | ForEach-Object { $_.Height * [Math]::Min(1.0, $Wide / $_.Width) } | Measure-Object -Maximum).Maximum) + 18
 $sheet = New-Object System.Drawing.Bitmap ($Cols * ($Wide + 6)), ([int]$rows * $tall)
 $g = [System.Drawing.Graphics]::FromImage($sheet)
 $g.InterpolationMode = 'HighQualityBicubic'
@@ -15,7 +16,7 @@ $g.Clear([System.Drawing.Color]::Black)
 $font = New-Object System.Drawing.Font 'Segoe UI', 8
 for ($i = 0; $i -lt $pics.Count; $i++) {
   $x = ($i % $Cols) * ($Wide + 6); $y = [Math]::Floor($i / $Cols) * $tall
-  $k = [Math]::Min(1, $Wide / $pics[$i].Width)
+  $k = [Math]::Min(1.0, $Wide / $pics[$i].Width)
   $g.DrawString($all[$i].BaseName, $font, [System.Drawing.Brushes]::White, $x, $y)
   $g.DrawImage($pics[$i], [int]$x, [int]$y + 16, [int]($pics[$i].Width * $k), [int]($pics[$i].Height * $k))
 }

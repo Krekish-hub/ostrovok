@@ -96,15 +96,35 @@ Shot 'isle-near'
 Say @{ do = 'down'; x = 0; y = 12 }
 Say @{ do = 'up'; x = 0; y = 12 }
 Shot 'isle-open'
-# номера страниц: порядок `TABS` в src/isle/mod.rs
-foreach ($p in @(@(0, 'start'), @(3, 'timer'), @(5, 'notes'), @(6, 'settings'))) {
-  Say @{ do = 'tap'; key = 'tab'; n = $p[0] }
-  Shot "isle-$($p[1])"
+# номера страниц: порядок `TABS` в src/isle/mod.rs. Сначала язык самой Windows, потом другой: его выбирают в настройках
+function Pages([string]$Tongue) {
+  foreach ($p in @(@(0, 'start'), @(1, 'home'), @(3, 'timer'), @(4, 'shelf'), @(5, 'notes'), @(6, 'settings'))) {
+    Say @{ do = 'tap'; key = 'tab'; n = $p[0] }
+    Shot "isle-$Tongue-$($p[1])"
+  }
+}
+Pages 'own'
+Say @{ do = 'tap'; key = 'lang'; n = 1 }
+Pages 'ru'
+foreach ($p in @(@(7, 'look'), @(8, 'pet'), @(9, 'wall'), @(10, 'bar'), @(11, 'alerts'), @(16, 'mods'))) {
+  Say @{ do = 'tap'; key = 'to'; n = $p[0] }
+  Shot "isle-ru-set-$($p[1])"
+  Say @{ do = 'tap'; key = 'tab'; n = 6 }
+  Start-Sleep 1
 }
 Close-Window
 
 # док
 Open-Window '--bar' 'OstrovokBar'
+Say @{ do = 'back'; c = 0x384868FF }
+Say @{ do = 'clock'; at = '2026-12-25T14:05:00' }
+Say @{ do = 'pics'; ids = @('a', 'b', 'c') }
+Feed @{ t = 'names'; map = @{ a = 'Paint'; b = 'Word'; c = 'Notepad' } }
+Feed @{ t = 'keep'; pins = @('a', 'b', 'c'); look = @{}; dock = @{ tools = $true } }
+Feed @{ t = 'run'; list = @(, @{ h = 1; title = 'Picture'; key = 'a'; name = 'Paint' }); alive = @(, 'a'); tray = @(); front = 1; lang = 'EN' }
+Feed @{ t = 'vol'; v = 40; mute = $false }
+# док прячется сам: выезжает к курсору и стоит, пока тот над ним
+Feed @{ t = 'hover'; on = $true; x = 750; y = 480 }
 Shot 'bar'
 Close-Window
 
