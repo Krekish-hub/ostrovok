@@ -17,6 +17,8 @@ Ostrovok (Russian “Островок”, “little island”) is a free, open s
 - Game history, off until you add it: how long and what you played by day, month and year. Full-screen games only, from five minutes
 - Screen time, off until you add it: how many hours each program was in use today, this week and this month. It stops counting when you step away and never reads window titles or websites
 - Focus, off until you add it: work and rest rounds. While you work, Ostrovok holds its own notifications until the break. Windows shows its own banners unless you turn on Do Not Disturb
+- Notes, off until you add them: to-dos and reminders. The time is understood from plain Russian text
+- Clipboard history, off until you add it: the last 30 texts, links, pictures and files, plus up to 20 pinned. It lives in memory only; pinned items are saved encrypted for your Windows account. Anything an app marks as secret is never read, but a password copied from an ordinary window is stored like any other text
 - Modules (Settings → «Модули»): remove the parts you do not need. A removed part does not run at all, and its settings and records stay until you add it back
 
 Under a full-screen game everything hides and stops drawing.
@@ -59,7 +61,7 @@ Only files built from this repository are signed: `ostrovok.exe` and the install
 ## Build
 ```
 cargo build --release
-ISCC /DAppVersion=2.10.0 installer\ostrovok.iss
+ISCC /DAppVersion=2.11.0 installer\ostrovok.iss
 ```
 You need Rust (MSVC), Visual Studio Build Tools with C++ and Inno Setup 6.
 
