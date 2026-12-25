@@ -174,7 +174,10 @@ impl Isle {
             "to" => self.show(TABS[n]),
             "update" => self.update_press(),
             "share" => {
-                self.flip("share", false);
+                // второй переключатель тут же, под рукой: плашкой об этом сразу не спрашиваем
+                if self.flip("share", false) {
+                    self.store("share-asked", json!(unix().round()));
+                }
                 self.go();
             }
             "more" => drop(self.flip("share-more", false)),
@@ -367,7 +370,7 @@ impl Isle {
             self.toggle_row(p, r(a.x, y, a.w, 26.0), Isle::own("share"), "Отправлять автору раз в день, не во время игры", self.flag("share", false));
             y += 34.0;
             if self.flag("share", false) {
-                self.toggle_row(p, r(a.x, y, a.w, 26.0), Isle::own("more"), "Подробно: USB, экраны, кнопки островка", self.flag("share-more", false));
+                self.toggle_row(p, r(a.x, y, a.w, 26.0), Isle::own("more"), "Подробно: USB, экраны, нажатия на островок", self.flag("share-more", false));
                 y += 34.0;
             }
         }

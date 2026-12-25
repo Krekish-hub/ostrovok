@@ -58,6 +58,8 @@ static WHO: Mutex<&str> = Mutex::new("островок");
 static FRAMES: Mutex<BTreeMap<&'static str, Frames>> = Mutex::new(BTreeMap::new());
 /// Сколько кадров нарисовано с прошлой записи, во всех окнах. Много кадров в покое: что-то не успокоилось.
 pub static DRAWN: AtomicU32 = AtomicU32::new(0);
+/// Номер главного потока.
+static FIRST: AtomicU32 = AtomicU32::new(0);
 /// С какой нагрузки (% ядра) записываем, какие потоки её дают.
 const HEAVY: f64 = 15.0;
 
@@ -225,14 +227,24 @@ fn threads() -> Vec<(u32, String, u64)> {
     out
 }
 
-/// Кто сейчас занят: первые три потока за три секунды.
-fn busy() -> String {
-    let (was, at) = (threads(), awake());
-    std::thread::sleep(Duration::from_secs(3));
-    let long = (awake() - at).max(1) as f64;
-    let mut all: Vec<(f64, String)> = threads().into_iter().map(|(id, name, t)| {
-        let old = was.iter().find(|w| w.0 == id).map_or(0, |w| w.2);
-        (t.saturating_sub(old) as f64 / 100.0 / long, if name.is_empty() { "без имени".into() } else { name })
+/// Первые слова имён наших потоков. Чужие программы заводят у нас и свои, а их названиям в отчёте не место.
+const OURS: [&str; 26] = [
+    "audio", "bar", "bright", "cells", "dock", "drag", "events", "find", "folders", "game", "instead", "isle", "log", "media", "pal", "piles", "sensors", "shelf", "start", "startup", "sys", "taskbar", "tint", "update", "вопрос", "погода",
+];
+
+/// Кто был занят: первые три потока за `long` мс между двумя списками.
+fn busy(was: &[(u32, String, u64)], now: &[(u32, String, u64)], long: u64) -> String {
+    let main = FIRST.load(Ordering::Relaxed);
+    let mut all: Vec<(f64, &str)> = now.iter().map(|(id, name, t)| {
+        let old = was.iter().find(|w| w.0 == *id).map_or(0, |w| w.2);
+        let who = match name.as_str() {
+            _ if *id == main => "главный",
+            "" => "без имени",
+            // потоки видеокарты называет сама Windows
+            n if OURS.contains(&n.split(' ').next().unwrap_or("")) || n.starts_with("D3D") => n,
+            _ => "посторонний",
+        };
+        (t.saturating_sub(old) as f64 / 100.0 / long.max(1) as f64, who)
     }).collect();
     all.sort_by(|a, b| b.0.total_cmp(&a.0));
     all.iter().take(3).filter(|a| a.0 >= 0.5).map(|(v, name)| format!("{name} {v:.1} %")).collect::<Vec<_>>().join(", ")
@@ -248,6 +260,7 @@ pub fn open(who: &'static str, main: bool) {
     if let Ok(mut w) = WHO.lock() {
         *w = who;
     }
+    FIRST.store(unsafe { GetCurrentThreadId() }, Ordering::Relaxed);
     if main {
         if std::fs::metadata(file("log.txt")).is_ok_and(|m| m.len() > MOST) {
             let _ = std::fs::rename(file("log.txt"), file("log-old.txt"));
@@ -269,7 +282,7 @@ pub fn open(who: &'static str, main: bool) {
     if main {
         fallen();
     }
-    crash::arm();
+    crash::arm(who);
     note(format!("начал, версия {}", update::VERSION));
     let _ = std::thread::Builder::new().name("log".into()).spawn(move || watch(main));
 }
@@ -310,6 +323,7 @@ pub fn close(main: bool) {
 fn watch(main: bool) {
     let (mut was, mut at, mut next, mut stuck) = (weight(), awake(), 60, None);
     let mut share = Share { born: at, next: 0 };
+    let mut before = threads();
     loop {
         std::thread::sleep(Duration::from_secs(5));
         let now = awake();
@@ -338,12 +352,11 @@ fn watch(main: bool) {
         let game = if main && crate::HIDDEN.load(Ordering::Relaxed) { ", игра на весь экран" } else { "" };
         note(format!("нагрузка {load:.1} % ядра, кадров {}, память {} МБ, дескрипторов {}, объектов {}, занято памяти компьютера {} %{game}", DRAWN.swap(0, Ordering::Relaxed), w.1, w.2, w.3, sys::ram()));
         flush(200);
+        let after = threads();
         if load >= HEAVY {
-            let who = busy();
-            if !who.is_empty() {
-                note(format!("заняты потоки: {who}"));
-            }
+            note(format!("заняты потоки: {}", busy(&before, &after, now - at)));
         }
+        before = after;
         if main {
             fallen();
             more::counted(true);
@@ -383,7 +396,7 @@ fn code() -> &'static str {
 /// На весь экран открыто что-то, кроме браузера: скорее всего игра, ей не мешаем ничем.
 fn game() -> bool {
     let front = class(unsafe { GetForegroundWindow() });
-    sys::fullscreen() && !["Chrome_WidgetWin_1", "MozillaWindowClass"].contains(&front.as_str())
+    sys::fullscreen() && !crate::game::browser(&front)
 }
 
 /// Отчёты, которые уходят сами.
@@ -582,9 +595,11 @@ fn text(most: usize, full: bool) -> String {
     if !fall.is_empty() {
         let _ = writeln!(out, "Последний сбой: {fall}\n");
     }
-    out += &sums::sums(&log);
+    let sums = sums::sums(&log);
+    out += &sums;
     out += "\nЖурнал:\n";
-    out += tail(&sums::pack(&log), most);
+    // вместе не больше прежнего: у формы есть предел
+    out += tail(&sums::pack(&log), most.saturating_sub(sums.len()));
     clean(&out).replace("\r\n", "\n").replace('\n', "\r\n")
 }
 
@@ -612,6 +627,17 @@ pub fn heard(v: &Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn loads() {
+        let t = |id, name: &str, ms: u64| (id, name.to_string(), ms * 10_000);
+        let was = [t(5, "isle", 100), t(6, "Overlay hook", 0), t(7, "", 0)];
+        let now = [t(5, "isle", 1100), t(6, "Overlay hook", 500), t(7, "", 200), t(8, "sys watch_cursor", 100), t(9, "media", 1)];
+        // чужое имя не называем, новый поток считаем целиком
+        assert_eq!(busy(&was, &now, 10_000), "isle 10.0 %, посторонний 5.0 %, без имени 2.0 %");
+        assert_eq!(busy(&now, &now, 10_000), "");
+        assert!(threads().iter().any(|t| t.0 == unsafe { GetCurrentThreadId() }));
+    }
 
     #[test]
     fn private() {

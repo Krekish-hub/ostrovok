@@ -6,7 +6,7 @@ use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::os::windows::io::AsRawHandle;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Mutex;
 use windows::core::{w, Interface};
 use windows::Win32::Foundation::{LocalFree, HANDLE, HLOCAL};
@@ -18,21 +18,21 @@ use windows::Win32::System::Registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
 use windows::Win32::System::SystemInformation::GetTickCount64;
 use windows::Win32::System::IO::DeviceIoControl;
 
-/// Человек согласился на подробный отчёт.
-static ON: AtomicBool = AtomicBool::new(false);
+/// Человек согласился на подробный отчёт: 1 да, 0 нет, 2 ещё не смотрели.
+static ON: AtomicU8 = AtomicU8::new(2);
 static USED: Mutex<BTreeMap<String, u32>> = Mutex::new(BTreeMap::new());
 const NAME: &str = "used.json";
 
 /// Согласие дали или забрали. Без него ничего не копим, а накопленное стираем.
 pub fn allow(on: bool) {
-    if ON.swap(on, Ordering::Relaxed) && !on {
+    if ON.swap(on as u8, Ordering::Relaxed) != 0 && !on {
         forget();
     }
 }
 
 /// Нажали кнопку или открыли страницу островка.
 pub fn used(what: &str) {
-    if !ON.load(Ordering::Relaxed) {
+    if ON.load(Ordering::Relaxed) != 1 {
         return;
     }
     let Ok(mut all) = USED.lock() else { return };
@@ -49,7 +49,7 @@ pub fn counted(save: bool) -> BTreeMap<String, u32> {
     for (k, n) in new.iter() {
         *all.entry(k.clone()).or_default() += n;
     }
-    if save && ON.load(Ordering::Relaxed) && !new.is_empty() {
+    if save && ON.load(Ordering::Relaxed) == 1 && !new.is_empty() {
         new.clear();
         let _ = std::fs::write(super::file(NAME), json!(all).to_string());
     }

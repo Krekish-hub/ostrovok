@@ -3,14 +3,18 @@
 use std::fmt::Write;
 use std::os::windows::ffi::OsStrExt;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::sync::OnceLock;
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{HANDLE, HMODULE};
 use windows::Win32::Storage::FileSystem::*;
 use windows::Win32::System::Diagnostics::Debug::{SetUnhandledExceptionFilter, EXCEPTION_POINTERS};
-use windows::Win32::System::LibraryLoader::{GetModuleFileNameW, GetModuleHandleExW, GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT};
+use windows::Win32::System::SystemInformation::GetSystemWindowsDirectoryW;
+use windows::Win32::System::LibraryLoader::{GetModuleFileNameW, GetModuleHandleExW, GetModuleHandleW, GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT};
 
 const NAME: &str = "crash.txt";
 static FILE: AtomicIsize = AtomicIsize::new(0);
+/// Чей это процесс и где лежит Windows (маленькими буквами).
+static MINE: OnceLock<(&str, Vec<u16>)> = OnceLock::new();
 
 struct Line([u8; 200], usize);
 
@@ -23,9 +27,23 @@ impl Write for Line {
     }
 }
 
-/// Следить за тяжёлыми сбоями этого процесса.
-pub fn arm() {
+fn low(c: u16) -> u16 {
+    if (65..91).contains(&c) { c + 32 } else { c }
+}
+
+/// Как назвать библиотеку: имя говорим только у файлов Windows, там же лежат и видеодрайверы.
+/// Остальное встроили чужие программы, а их названий в отчёте быть не должно.
+fn title<'a>(path: &'a [u16], windows: &[u16]) -> Option<&'a [u16]> {
+    let ours = !windows.is_empty() && path.len() > windows.len() && path[windows.len()] == b'\\' as u16 && path.iter().zip(windows).all(|(a, b)| low(*a) == *b);
+    ours.then(|| &path[path.iter().rposition(|c| *c == b'\\' as u16).map_or(0, |n| n + 1)..])
+}
+
+/// Следить за тяжёлыми сбоями процесса `who`.
+pub fn arm(who: &'static str) {
     unsafe {
+        let mut dir = [0u16; 260];
+        let n = GetSystemWindowsDirectoryW(Some(&mut dir)) as usize;
+        let _ = MINE.set((who, dir[..n.min(260)].iter().map(|c| low(*c)).collect()));
         let path: Vec<u16> = super::file(NAME).as_os_str().encode_wide().chain([0]).collect();
         let Ok(h) = CreateFileW(PCWSTR(path.as_ptr()), FILE_APPEND_DATA.0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, None, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, None) else { return };
         FILE.store(h.0 as isize, Ordering::Relaxed);
@@ -39,17 +57,22 @@ unsafe extern "system" fn last(why: *const EXCEPTION_POINTERS) -> i32 {
     if ONCE.swap(true, Ordering::Relaxed) {
         return 0;
     }
+    let (who, windows) = MINE.get().map_or(("?", &[][..]), |m| (m.0, &m.1[..]));
     let at = e.ExceptionAddress as usize;
     let mut line = Line([0; 200], 0);
-    let _ = write!(line, "{:08X} ", e.ExceptionCode.0);
+    let _ = write!(line, "{who}, {:08X}, ", e.ExceptionCode.0);
     let mut m = HMODULE::default();
     if GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, PCWSTR(at as *const u16), &mut m).is_ok() {
         let mut path = [0u16; 260];
         let n = GetModuleFileNameW(Some(m), &mut path) as usize;
-        // папка расскажет лишнее, хватит имени библиотеки
-        let from = path[..n].iter().rposition(|c| *c == b'\\' as u16).map_or(0, |n| n + 1);
-        for c in char::decode_utf16(path[from..n].iter().copied()) {
-            let _ = line.write_char(c.unwrap_or('?'));
+        if GetModuleHandleW(None).is_ok_and(|own| own == m) {
+            let _ = line.write_str("сама программа");
+        } else if let Some(name) = title(&path[..n.min(260)], windows) {
+            for c in char::decode_utf16(name.iter().copied()) {
+                let _ = line.write_char(c.unwrap_or('?'));
+            }
+        } else {
+            let _ = line.write_str("чужая библиотека");
         }
         let _ = write!(line, "+{:X}", at - m.0 as usize);
     } else {
@@ -69,6 +92,21 @@ pub fn told() -> Vec<String> {
         let _ = std::fs::OpenOptions::new().write(true).truncate(true).open(path);
     }
     all.lines().map(String::from).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names() {
+        let w = |s: &str| s.encode_utf16().collect::<Vec<_>>();
+        let name = |p: &str| title(&w(p), &w("c:\\windows")).map(String::from_utf16_lossy);
+        assert_eq!(name("C:\\Windows\\System32\\DriverStore\\nv\\nvwgf2umx.dll").as_deref(), Some("nvwgf2umx.dll"));
+        assert_eq!(name("C:\\Program Files\\Overlay\\hook.dll"), None);
+        assert_eq!(name("C:\\WindowsApps\\hook.dll"), None);
+        assert_eq!(title(&w("C:\\Windows\\a.dll"), &[]), None);
+    }
 }
 
 /// Проверка: уронить программу по-настоящему.

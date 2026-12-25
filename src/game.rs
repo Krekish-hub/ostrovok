@@ -53,6 +53,11 @@ const OTHER: [&str; 36] = [
     "microsoft.media.player", "wallpaper32", "wallpaper64", "blender",
 ];
 
+/// Окно браузера. У Яндекса своё имя класса: `Chrome_Yandex_WidgetWin_1`.
+pub fn browser(class: &str) -> bool {
+    class == "MozillaWindowClass" || class.starts_with("Chrome_") && class.contains("WidgetWin_")
+}
+
 fn stem(path: &str) -> &str {
     let name = path.rsplit('\\').next().unwrap_or(path);
     name.rsplit_once('.').map_or(name, |n| n.0)
@@ -61,7 +66,7 @@ fn stem(path: &str) -> &str {
 /// Похоже ли на игру окно с таким классом и такой программой. `windows`: папка Windows, оттуда экран блокировки и заставки.
 fn fits(class: &str, path: &str, windows: &str) -> bool {
     let (low, name) = (path.to_lowercase(), stem(path).to_lowercase());
-    !low.is_empty() && !["Chrome_WidgetWin_1", "MozillaWindowClass"].contains(&class) && !low.starts_with(&format!("{}\\", windows.to_lowercase())) && !name.starts_with("ostrovok") && !OTHER.contains(&name.as_str())
+    !low.is_empty() && !browser(class) && !low.starts_with(&format!("{}\\", windows.to_lowercase())) && !name.starts_with("ostrovok") && !OTHER.contains(&name.as_str())
 }
 
 /// Название для карточки: заголовок окна без приписок движка, потом слова из свойств файла, потом имя файла.
@@ -209,6 +214,7 @@ mod tests {
         assert!(fits("SDL_app", "D:\\Steam\\steamapps\\common\\Game\\bin\\cs2.exe", win));
         assert!(fits("GLFW30", "C:\\Users\\u\\AppData\\Roaming\\.minecraft\\bin\\javaw.exe", win));
         assert!(!fits("Chrome_WidgetWin_1", "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe", win));
+        assert!(!fits("Chrome_Yandex_WidgetWin_1", "C:\\Program Files\\Yandex\\browser.exe", win));
         assert!(!fits("Windows.UI.Core.CoreWindow", "C:\\Windows\\SystemApps\\LockApp\\LockApp.exe", win));
         assert!(!fits("mpv", "D:\\Apps\\mpv\\MPV.exe", win) && !fits("x", "C:\\a\\ostrovok.exe", win) && !fits("x", "", win));
     }

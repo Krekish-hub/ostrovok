@@ -460,6 +460,9 @@ pub fn eye() {
             let born = SetWinEventHook(EVENT_OBJECT_CREATE, EVENT_OBJECT_CREATE, None, Some(appeared), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
             // «вышло вперёд» приходит до трети секунды позже, чем окно показалось
             let shown = SetWinEventHook(EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW, None, Some(appeared), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+            if [hook, born, shown].iter().any(|h| h.is_invalid()) {
+                crate::log::note("проводник: Windows не даёт следить за окнами");
+            }
             let mut hidden = Vec::new();
             spares(&mut hidden, Duration::ZERO);
             // а если впереди осталась другая программа, о новом окне скажет сама оболочка

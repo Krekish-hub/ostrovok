@@ -117,6 +117,9 @@ unsafe fn watch() {
         return;
     }
     let hook = SetWinEventHook(EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED, None, Some(moved), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+    if hook.is_invalid() {
+        crate::log::note("клавиша Win: Windows не даёт следить за «Пуском»");
+    }
     let (mut timer, mut since) = (0, 0);
     while GetMessageW(&mut m, None, 0, 0).as_bool() {
         let now = VEILED.load(Relaxed);
