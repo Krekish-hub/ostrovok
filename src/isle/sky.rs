@@ -406,8 +406,8 @@ impl Isle {
                 p.icon(PIN, r(a.x + 12.0, y - 8.0, 16.0, 16.0), DIM, 1.8);
                 let t = match self.sky.mood {
                     Mood::Wait => "Узнаю погоду…",
-                    Mood::Denied => "Windows не разрешает узнать место",
-                    Mood::Lost => "Впишите город или посёлок",
+                    // щелчок по строке открывает страницу с этим полем
+                    Mood::Denied | Mood::Lost => "Впишите город или посёлок",
                     Mood::Net => "Служба погоды не отвечает",
                 };
                 say(p, t, TEXT, r(a.x + 36.0, a.y, a.w - 70.0, a.h), DIM);
@@ -503,7 +503,7 @@ impl Isle {
     fn sky_trouble(&self) -> Option<&'static str> {
         match self.sky.mood {
             _ if !self.sky_on() => None,
-            Mood::Denied => Some("Windows не разрешает узнать место"),
+            Mood::Denied => Some("Впишите место или разрешите узнать"),
             Mood::Lost => Some("Windows сама не знает, где вы. Впишите место"),
             _ => None,
         }
