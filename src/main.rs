@@ -189,6 +189,9 @@ fn stand(window: &Window) -> Option<isle::Spot> {
 /// Программа упала: вернуть панель Windows и открыться заново. Падает сразу после запуска: по кругу не пробуем.
 fn catch_falls() {
     let born = Instant::now();
+    // моложе этого новый островок не открываем: он падал бы без конца
+    let young = Duration::from_secs(if view::window::quiet() { 3 } else { 60 });
+    log::rescue(young);
     let usual = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |why| {
         usual(why);
@@ -197,7 +200,7 @@ fn catch_falls() {
         let _ = std::fs::write(sys::data_dir().join("fall.txt"), format!("{} {why}", update::VERSION));
         // без панели человек остался бы совсем ни с чем, поэтому сначала она
         taskbar::restore();
-        if born.elapsed() > Duration::from_secs(if view::window::quiet() { 3 } else { 60 }) {
+        if born.elapsed() > young {
             if let Ok(exe) = std::env::current_exe() {
                 let _ = std::process::Command::new(exe).arg("--again").spawn();
             }
@@ -269,6 +272,17 @@ fn main() {
     }
     if std::env::args().nth(1).is_some_and(|a| a == "--tasks") {
         std::process::exit(!manage::serve() as i32);
+    }
+    // событие из чужого сценария
+    if std::env::args().nth(1).is_some_and(|a| a == "--live") {
+        std::process::exit(events::word::run(&std::env::args().skip(2).collect::<Vec<_>>()));
+    }
+    // прежний островок тяжело упал сразу после запуска: возвращаем то, что он спрятал, и больше ничего
+    if std::env::args().nth(1).is_some_and(|a| a == "--mend") {
+        std::thread::sleep(Duration::from_millis(500));
+        taskbar::restore();
+        bright::recover();
+        return;
     }
     if std::env::args().any(|a| a == "--sense") {
         sensors::serve();

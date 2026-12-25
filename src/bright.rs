@@ -321,7 +321,7 @@ fn keep(all: &[Dimmed]) {
 }
 
 /// Программа закрылась не сама и оставила экран тёмным.
-fn recover() {
+pub fn recover() {
     for l in std::fs::read_to_string(note()).unwrap_or_default().lines() {
         let Some((device, list)) = l.split_once('\t') else { continue };
         let list: Vec<u16> = list.split(' ').filter_map(|n| n.parse().ok()).collect();

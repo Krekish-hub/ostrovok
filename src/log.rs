@@ -6,7 +6,8 @@ pub mod more;
 mod sums;
 
 #[cfg(debug_assertions)]
-pub use crash::drop_dead;
+pub use crash::{dig, drop_dead};
+pub use crash::rescue;
 use crate::{bright, cells, prefs, sys, update};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -228,8 +229,8 @@ fn threads() -> Vec<(u32, String, u64)> {
 }
 
 /// Первые слова имён наших потоков. Чужие программы заводят у нас и свои, а их названиям в отчёте не место.
-const OURS: [&str; 26] = [
-    "audio", "bar", "bright", "cells", "dock", "drag", "events", "find", "folders", "game", "instead", "isle", "log", "media", "pal", "piles", "sensors", "shelf", "start", "startup", "sys", "taskbar", "tint", "update", "вопрос", "погода",
+const OURS: [&str; 27] = [
+    "audio", "bar", "bright", "cells", "dock", "drag", "events", "find", "folders", "game", "instead", "isle", "log", "media", "pal", "piles", "rescue", "sensors", "shelf", "start", "startup", "sys", "taskbar", "tint", "update", "вопрос", "погода",
 ];
 
 /// Кто был занят: первые три потока за `long` мс между двумя списками.
@@ -399,6 +400,12 @@ fn game() -> bool {
     sys::fullscreen() && !crate::game::browser(&front)
 }
 
+/// После прошлого вопроса прошло полдня. Оба времени в миллисекундах, как их пишет островок.
+/// Прошлый раз оказался в будущем: часы переводили, ждать его незачем.
+fn rested(asked: f64, now: f64) -> bool {
+    asked > now || now - asked > DAY as f64 * 500.0
+}
+
 /// Отчёты, которые уходят сами.
 struct Share {
     born: u64,
@@ -424,8 +431,8 @@ impl Share {
         // спрашиваем, пока не ответят, но не чаще двух раз в день
         if share.is_none() || share == Some(true) && yes("share-more").is_none() {
             let asked = all.get("share-asked").and_then(Value::as_f64).unwrap_or(0.0);
-            let today = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
-            if today - asked > DAY as f64 / 2.0 && !game() {
+            let today = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64() * 1000.0);
+            if rested(asked, today) && !game() {
                 crate::isle::tell(json!({"t": "share", "ask": true, "more": share.is_some()}));
             }
         }
@@ -627,6 +634,13 @@ pub fn heard(v: &Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn asks_again() {
+        let (now, hour) = (1_798_103_870_441.0, 3_600_000.0);
+        assert!(rested(0.0, now) && rested(now - 13.0 * hour, now) && rested(now + hour, now));
+        assert!(!rested(now, now) && !rested(now - 11.0 * hour, now));
+    }
 
     #[test]
     fn loads() {

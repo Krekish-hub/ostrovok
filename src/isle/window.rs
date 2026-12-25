@@ -572,6 +572,9 @@ impl Isle {
             "blink" => self.blink(),
             // падение нарочно: панель Windows должна вернуться, а островок открыться заново
             "fall" => panic!("проверка"),
+            "crash" => crate::log::drop_dead(),
+            "dig" => drop(crate::log::dig(0)),
+            "abort" => std::process::abort(),
             "bars" => {
                 v["list"].as_array().into_iter().flatten().zip(&mut self.bars).for_each(|(v, b)| *b = v.as_f64().unwrap_or(0.2) as f32);
                 self.live = true;

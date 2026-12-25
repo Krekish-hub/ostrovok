@@ -4,15 +4,20 @@ use std::fmt::Write;
 use std::os::windows::ffi::OsStrExt;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::OnceLock;
-use windows::core::PCWSTR;
+use std::time::{Duration, Instant};
+use windows::core::{w, PCWSTR};
+use windows::Win32::System::Recovery::{RegisterApplicationRestart, RESTART_NO_HANG, RESTART_NO_PATCH, RESTART_NO_REBOOT};
 use windows::Win32::Foundation::{HANDLE, HMODULE};
 use windows::Win32::Storage::FileSystem::*;
 use windows::Win32::System::Diagnostics::Debug::{SetUnhandledExceptionFilter, EXCEPTION_POINTERS};
 use windows::Win32::System::SystemInformation::GetSystemWindowsDirectoryW;
+use windows::Win32::System::Threading::{CreateEventW, GetCurrentProcess, SetEvent, TerminateProcess, WaitForSingleObject, INFINITE};
 use windows::Win32::System::LibraryLoader::{GetModuleFileNameW, GetModuleHandleExW, GetModuleHandleW, GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT};
 
 const NAME: &str = "crash.txt";
 static FILE: AtomicIsize = AtomicIsize::new(0);
+/// Звонок потоку, который поднимет новый островок.
+static BELL: AtomicIsize = AtomicIsize::new(0);
 /// Чей это процесс и где лежит Windows (маленькими буквами).
 static MINE: OnceLock<(&str, Vec<u16>)> = OnceLock::new();
 
@@ -51,6 +56,28 @@ pub fn arm(who: &'static str) {
     }
 }
 
+/// После тяжёлого сбоя открыть новый островок. Этим занят отдельный, здоровый поток: у упавшего может кончиться стек.
+/// Прожили меньше `young`: новый упал бы так же, поэтому он только вернёт на место панель Windows (`--mend`).
+pub fn rescue(young: Duration) {
+    unsafe {
+        let Ok(bell) = CreateEventW(None, true, false, None) else { return };
+        let (bell, born, exe) = (bell.0 as isize, Instant::now(), std::env::current_exe());
+        let ready = std::thread::Builder::new().name("rescue".into()).spawn(move || {
+            WaitForSingleObject(HANDLE(bell as _), INFINITE);
+            let Ok(exe) = exe else { return };
+            if std::process::Command::new(exe).arg(if born.elapsed() > young { "--again" } else { "--mend" }).spawn().is_ok() {
+                // новый ждёт, пока этот освободит место; без нас Windows ещё несколько секунд собирала бы сведения
+                let _ = TerminateProcess(GetCurrentProcess(), 102);
+            }
+        });
+        if ready.is_ok() {
+            BELL.store(bell, Ordering::Release);
+        }
+        // порчу памяти Windows обрывает сама, мимо нас. Тогда и поднимает она же, если проработали больше минуты
+        let _ = RegisterApplicationRestart(w!("--again"), RESTART_NO_HANG | RESTART_NO_PATCH | RESTART_NO_REBOOT);
+    }
+}
+
 unsafe extern "system" fn last(why: *const EXCEPTION_POINTERS) -> i32 {
     static ONCE: AtomicBool = AtomicBool::new(false);
     let Some(e) = why.as_ref().and_then(|w| w.ExceptionRecord.as_ref()) else { return 0 };
@@ -80,7 +107,11 @@ unsafe extern "system" fn last(why: *const EXCEPTION_POINTERS) -> i32 {
     }
     let _ = line.write_str("\n");
     let _ = WriteFile(HANDLE(FILE.load(Ordering::Relaxed) as _), Some(&line.0[..line.1]), None, None);
-    // дальше Windows закрывает программу как обычно
+    let bell = BELL.load(Ordering::Acquire);
+    if bell != 0 && SetEvent(HANDLE(bell as _)).is_ok() {
+        WaitForSingleObject(GetCurrentProcess(), 3000);
+    }
+    // не вышло: дальше Windows закрывает программу как обычно
     0
 }
 
@@ -113,4 +144,12 @@ mod tests {
 #[cfg(debug_assertions)]
 pub fn drop_dead() {
     unsafe { std::hint::black_box(8usize as *mut u8).write_volatile(1) };
+}
+
+/// Проверка: стек кончился.
+#[cfg(debug_assertions)]
+#[allow(unconditional_recursion)]
+pub fn dig(n: u64) -> u64 {
+    let hole = std::hint::black_box([n; 64]);
+    dig(n + 1) + hole[5]
 }

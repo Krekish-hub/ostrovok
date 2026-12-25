@@ -15,6 +15,8 @@ const SLASH: &str = "M4.2 3.8L19.8 20.2";
 const MIC_OFF: &str = "M12 3a3 3 0 0 0-3 3v5.5a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3zM5.8 11.5a6.2 6.2 0 0 0 12.4 0M12 17.7v3.3M4.2 3.8L19.8 20.2";
 const TICK: &str = "M5.5 12.6l4.4 4.4L18.7 7.6";
 const PAUSE: &str = "M9 6.5v11M15 6.5v11";
+const CROSS: &str = "M7 7l10 10M17 7L7 17";
+const PROMPT: &str = "M5 6.5l5.5 5.5L5 17.5M13 18h6.5";
 const OPEN: &str = "M10 5H5v14h14v-5M14 4.5h5.5V10M19.5 4.5L11 13";
 const SHELF: &str = "M4 14v4a2.5 2.5 0 0 0 2.5 2.5h11A2.5 2.5 0 0 0 20 18v-4M12 3.5v10M8 9.5l4 4 4-4";
 const FOLDER: &str = "M3.5 7.2A1.7 1.7 0 0 1 5.2 5.5h4l2.2 2.6h7.4a1.7 1.7 0 0 1 1.7 1.7v7.5a1.7 1.7 0 0 1-1.7 1.7H5.2a1.7 1.7 0 0 1-1.7-1.7z";
@@ -43,6 +45,8 @@ enum What {
     Load,
     Copy,
     App,
+    /// Из чужого сценария, `--live`.
+    Own,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -70,6 +74,9 @@ struct One {
     path: String,
     muted: bool,
     many: bool,
+    /// Слова сценария и чем у него кончилось.
+    note: String,
+    failed: bool,
     /// Мелкий файл: было только «Готово».
     small: bool,
     ended: f64,
@@ -83,6 +90,7 @@ impl One {
             "load" => What::Load,
             "copy" => What::Copy,
             "app" => What::App,
+            "own" => What::Own,
             _ => return None,
         };
         let state = match v["state"].as_str()? {
@@ -93,7 +101,7 @@ impl One {
             _ => return None,
         };
         let part = n("part").map(|p| p.min(1.0) as f32);
-        Some(One { id: t("id"), what, state, name: t("name"), how: t("what"), part, ring: Tw::at(part.unwrap_or(0.0)), size: n("size").unwrap_or(0.0), speed: n("speed").unwrap_or(0.0), left: n("left"), path: t("path"), muted: v["muted"] == true, many: v["many"] == true, small: v["small"] == true, ended: 0.0 })
+        Some(One { id: t("id"), what, state, name: t("name"), how: t("what"), part, ring: Tw::at(part.unwrap_or(0.0)), size: n("size").unwrap_or(0.0), speed: n("speed").unwrap_or(0.0), left: n("left"), path: t("path"), muted: v["muted"] == true, many: v["many"] == true, note: t("note"), failed: v["failed"] == true, small: v["small"] == true, ended: 0.0 })
     }
 
     fn done(&self) -> bool {
@@ -111,6 +119,12 @@ impl One {
 
     /// Вторая строка плашки.
     fn sub(&self) -> String {
+        if !self.note.is_empty() {
+            return self.note.clone();
+        }
+        if self.failed {
+            return "Не вышло".into();
+        }
         let size = if self.size > 0.0 { weigh(self.size) } else { String::new() };
         let speed = if self.speed >= 1000.0 { format!("{}/с", weigh(self.speed)) } else { String::new() };
         let left = self.left.map(|s| format!("осталось {}", term(s))).unwrap_or_default();
@@ -158,7 +172,13 @@ impl One {
             What::Load => ARROW,
             What::Copy => SHEETS,
             What::App => WINDOW,
+            What::Own => PROMPT,
         }
+    }
+
+    /// Нужно внимание человека: вторая строка цветом.
+    fn sore(&self) -> bool {
+        self.muted || self.failed || self.state == State::Stuck
     }
 }
 
@@ -285,6 +305,12 @@ impl Isle {
                     new.name = std::mem::take(&mut was.name);
                 }
                 *was = new;
+            }
+            // сценарий сказал только о конце: кольцо замыкается у нас на глазах, а дальше всё как обычно
+            None if new.what == What::Own => {
+                new.ring = Tw::at(0.0);
+                new.ring.go(self.now, 1.0, if self.still { 0.0 } else { 0.45 }, 0.0, OUT);
+                self.events.all.push(new);
             }
             // о мелком файле раньше не говорили. Без спешки: десять картинок подряд не должны мелькать десятью плашками
             None => {
@@ -471,12 +497,14 @@ impl Isle {
     fn event_tone(&self, o: &One) -> C {
         match (o.what, o.state) {
             (What::Call, _) => if o.muted { WARN } else { GOOD },
+            _ if o.failed => WARN,
             (_, State::Done) => GOOD,
             (_, State::Stuck) => WARN,
             (_, State::Wait) => AMBER,
             (What::Load, _) => 0x8fd0ffff,
             (What::Copy, _) => self.look.shelf,
             (What::App, _) => 0xb69cffff,
+            (What::Own, _) => 0xff9ecbff,
         }
     }
 
@@ -630,7 +658,7 @@ impl Isle {
         }
         if o.done() {
             let part = if self.still { 1.0 } else { bend(EASE_OUT, ((now - o.ended - 0.3) / 0.4) as f32) };
-            return p.trace(TICK, mid(15.0 * k), c, 2.8, part);
+            return p.trace(if o.failed { CROSS } else { TICK }, mid(15.0 * k), c, 2.8, part);
         }
         let b = mid(12.5 * k);
         if o.state == State::Wait {
@@ -713,7 +741,7 @@ impl Isle {
             draw::roll(p, &self.events.roll, BIG, self.now, (right - w, y), 0.0, INK);
             right -= w + 14.0;
         }
-        let c = if o.muted || o.state == State::Stuck { WARN } else { DIM };
+        let c = if o.sore() { WARN } else { DIM };
         lines(p, (a.x + 68.0, y), right - a.x - 68.0, &[(o.title(), TEXT.size(140).bold(), INK), (&o.sub(), TEXT, c)]);
         let row = r(a.x + 14.0, a.y + 66.0, a.w - 28.0, 34.0);
         let half = |n: f32| r(row.x + n * (row.w + 8.0) / 2.0, row.y, (row.w - 8.0) / 2.0, row.h);
@@ -756,7 +784,7 @@ impl Isle {
             p.text(&t, NUM, r(right - 6.0 - w, y - 10.0 - draw::lift(NUM), w + 20.0, 20.0), INK);
             right -= w + 12.0;
         }
-        let c = if o.muted || o.state == State::Stuck { WARN } else { DIM };
+        let c = if o.sore() { WARN } else { DIM };
         lines(p, (a.x + 60.0, y), right - a.x - 64.0, &[(o.title(), TEXT.bold(), INK), (&o.sub(), TEXT.size(120), c)]);
     }
 

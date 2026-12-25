@@ -1,6 +1,6 @@
 //! Живые события для островка: загрузки, копирование, звонок. Один поток на всё: спит, пока ничего не происходит,
 //! и просыпается сам, только пока что-то идёт. Как это выглядит, решает `isle/events.rs`.
-//! Островку уходят сообщения `event`: `id`, `kind` (load, copy, app, call), `state` (on, wait, stuck, done, gone), имя,
+//! Островку уходят сообщения `event`: `id`, `kind` (load, copy, app, call, own), `state` (on, wait, stuck, done, gone), имя,
 //! доля, размер, скорость, сколько осталось. Имена файлов и программ в журнал не пишем.
 use crate::band::{self, Phase};
 use crate::{isle, piles, start, tasks, view};
@@ -18,6 +18,7 @@ use windows::Win32::UI::WindowsAndMessaging::IsWindow;
 mod loads;
 mod mic;
 mod pace;
+pub mod word;
 
 enum Cmd {
     On(bool),
@@ -110,11 +111,14 @@ struct Job {
     pace: Pace,
     seen: bool,
     said: Value,
+    /// Своё событие из сценария: что он написал и когда говорил последний раз.
+    note: String,
+    heard: Option<f64>,
 }
 
 impl Job {
     fn new(id: String, kind: &'static str, now: f64) -> Job {
-        Job { id, kind, name: String::new(), what: String::new(), window: 0, pid: 0, browser: false, exe: None, born: now, phase: Phase::Busy, part: 0.0, pace: Pace::default(), seen: false, said: Value::Null }
+        Job { id, kind, name: String::new(), what: String::new(), window: 0, pid: 0, browser: false, exe: None, born: now, phase: Phase::Busy, part: 0.0, pace: Pace::default(), seen: false, said: Value::Null, note: String::new(), heard: None }
     }
 
     fn set(&mut self, now: f64, phase: Phase, part: f64) {
@@ -156,7 +160,7 @@ impl Job {
             Phase::Paused => "wait",
             Phase::Stuck => "stuck",
         };
-        let v = json!({"t": "event", "id": self.id, "kind": self.kind, "state": state, "name": self.name, "what": self.what, "part": known.then_some(self.part), "left": rest.map(f64::round)});
+        let v = json!({"t": "event", "id": self.id, "kind": self.kind, "state": state, "name": self.name, "what": self.what, "note": self.note, "part": known.then_some(self.part), "left": rest.map(f64::round)});
         (v != self.said).then(|| {
             self.said = v.clone();
             v
@@ -311,6 +315,9 @@ impl Hub {
 
     /// Вести от нашего проводника.
     fn told(&mut self, now: f64, v: &Value) -> Option<Value> {
+        if v["own"] == true {
+            return self.word(now, v);
+        }
         let id = format!("copy:{}", v["id"].as_str()?);
         let at = self.jobs.iter().position(|j| j.id == id);
         if v["state"] != "on" {
@@ -326,6 +333,39 @@ impl Hub {
         });
         let part = v["part"].as_f64();
         self.jobs[n].set(now, if part.is_some() { Phase::Going } else { Phase::Busy }, part.unwrap_or(0.0).clamp(0.0, 1.0));
+        None
+    }
+
+    /// Слово из чужого сценария, см. `word.rs`. Событие узнаём по имени.
+    fn word(&mut self, now: f64, v: &Value) -> Option<Value> {
+        let (name, note) = (v["name"].as_str()?, v["note"].as_str().unwrap_or(""));
+        let id = format!("own:{name}");
+        let at = self.jobs.iter().position(|j| j.id == id);
+        let part = v["part"].as_f64();
+        let phase = match v["state"].as_str()? {
+            "off" => return self.jobs.remove(at?).end("gone", None),
+            // о том, что кончилось, говорим всегда, даже если раньше сценарий молчал
+            how @ ("done" | "fail") => {
+                at.map(|n| self.jobs.remove(n));
+                return Some(json!({"t": "event", "id": id, "kind": "own", "state": "done", "name": name, "note": note, "failed": how == "fail"}));
+            }
+            "wait" => Phase::Paused,
+            _ if part.is_some() => Phase::Going,
+            _ => Phase::Busy,
+        };
+        let n = match at {
+            Some(n) => n,
+            None if self.jobs.iter().filter(|j| j.heard.is_some()).count() >= word::MANY => return None,
+            None => {
+                self.jobs.push(Job { name: name.into(), seen: true, ..Job::new(id, "own", now) });
+                self.jobs.len() - 1
+            }
+        };
+        let j = &mut self.jobs[n];
+        (j.note, j.heard) = (note.into(), Some(now));
+        // пауза без доли оставляет прежнюю
+        let part = part.unwrap_or(if phase == Phase::Paused { j.part } else { 0.0 });
+        j.set(now, phase, part);
         None
     }
 
@@ -356,6 +396,10 @@ impl Hub {
         let loading = self.loads.as_ref().is_some_and(|l| l.count() > 0);
         let mut n = 0;
         while n < self.jobs.len() {
+            if self.jobs[n].heard.is_some_and(|t| now - t > word::SILENT) {
+                out.extend(self.jobs.remove(n).end("gone", None));
+                continue;
+            }
             if !self.jobs[n].alive() {
                 out.extend(self.jobs.remove(n).close());
                 self.share();
@@ -534,6 +578,29 @@ impl Work {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn words() {
+        let mut hub = Hub { born: Instant::now(), on: true, loads: None, watch: None, retry: f64::MAX, jobs: Vec::new(), mic: None, call: Default::default(), who: Vec::new(), muted: false, said: Value::Null };
+        let say = |hub: &mut Hub, now: f64, state: &str, part: Value| hub.told(now, &json!({"own": true, "name": "Сборка", "state": state, "part": part, "note": "шаг"}));
+        assert!(say(&mut hub, 0.0, "on", json!(0.4)).is_none());
+        let v = hub.turn(0.0).remove(0);
+        assert_eq!((v["id"].as_str(), v["kind"].as_str(), v["part"].as_f64(), v["note"].as_str()), (Some("own:Сборка"), Some("own"), Some(0.4), Some("шаг")), "видно сразу");
+        say(&mut hub, 1.0, "wait", Value::Null);
+        let v = hub.turn(1.0).remove(0);
+        assert_eq!((v["state"].as_str(), v["part"].as_f64()), (Some("wait"), Some(0.4)), "пауза помнит долю");
+        let v = say(&mut hub, 2.0, "fail", Value::Null).unwrap();
+        assert_eq!((v["state"].as_str(), v["failed"].as_bool(), hub.jobs.len()), (Some("done"), Some(true), 0));
+        assert!(say(&mut hub, 3.0, "done", Value::Null).is_some(), "конец без начала тоже говорим");
+        // сценарий замолчал
+        say(&mut hub, 4.0, "on", Value::Null);
+        assert_eq!(hub.turn(5.0).len(), 1);
+        assert_eq!(hub.turn(5.0 + word::SILENT).remove(0)["state"], "gone");
+        for n in 0..20 {
+            hub.told(6.0, &json!({"own": true, "name": format!("{n}"), "state": "on"}));
+        }
+        assert_eq!(hub.jobs.len(), word::MANY);
+    }
 
     #[test]
     fn jobs() {
