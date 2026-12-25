@@ -5,6 +5,7 @@ mod audio;
 mod band;
 mod bar;
 mod bright;
+mod cells;
 mod dock;
 mod events;
 mod field;
@@ -18,7 +19,6 @@ mod legacy;
 mod manage;
 mod log;
 mod media;
-mod mouse;
 mod paint;
 mod piles;
 mod pose;
@@ -364,7 +364,7 @@ fn main() {
         };
         match msg {
             // островок спрятан под игрой: предупреждение о заряде никто не увидит, через минуту придёт новое
-            Msg::ToUi(v) if fullscreen && v["t"] == "mouse" => {}
+            Msg::ToUi(v) if fullscreen && ["mouse", "keys", "phones"].iter().any(|t| v["t"] == *t) => {}
             Msg::ToUi(mut v) => {
                 log::heard(&v);
                 if v["t"] == "media" {
@@ -415,7 +415,7 @@ fn main() {
                     spawn(&proxy, "sys watch_system", sys::watch_system);
                     spawn(&proxy, "sys watch_volume", sys::watch_volume);
                     spawn(&proxy, "audio watch", audio::watch);
-                    spawn(&proxy, "mouse watch", mouse::watch);
+                    spawn(&proxy, "cells watch", cells::watch);
                     spawn(&proxy, "sensors watch", sensors::watch);
                     spawn(&proxy, "game heat", |_| game::heat());
                     spawn(&proxy, "tint", tint::watch);

@@ -1,0 +1,185 @@
+//! Служебные каналы USB-устройств (HID): какие есть и как с ними переговорить, не дожидаясь спящих.
+use windows::core::PCWSTR;
+use windows::Win32::Devices::DeviceAndDriverInstallation::*;
+use windows::Win32::Devices::HumanInterfaceDevice::*;
+use windows::Win32::Foundation::{CloseHandle, GENERIC_READ, GENERIC_WRITE, HANDLE, WAIT_OBJECT_0};
+use windows::Win32::Storage::FileSystem::*;
+use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
+use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
+
+pub struct Port(HANDLE);
+
+impl Drop for Port {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = CloseHandle(self.0);
+        }
+    }
+}
+
+/// Один канал: чей он и какой длины в нём сообщения (вместе с номером).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Face {
+    pub path: String,
+    pub vid: u16,
+    pub pid: u16,
+    /// Номер части устройства, `mi_02`.
+    pub part: Option<u8>,
+    pub page: u16,
+    pub usage: u16,
+    pub input: usize,
+    pub output: usize,
+    pub feature: usize,
+}
+
+impl Face {
+    /// Через Bluetooth, а не через приёмник и не по проводу.
+    pub fn air(&self) -> bool {
+        self.path.contains("{00001124-") || self.path.contains("{00001812-")
+    }
+}
+
+/// Пути всех подключённых каналов. К самим устройствам не обращаемся.
+pub fn paths() -> Vec<String> {
+    unsafe {
+        let hid = HidD_GetHidGuid();
+        let mut size = 0;
+        if CM_Get_Device_Interface_List_SizeW(&mut size, &hid, PCWSTR::null(), CM_GET_DEVICE_INTERFACE_LIST_PRESENT) != CR_SUCCESS {
+            return vec![];
+        }
+        let mut list = vec![0u16; size as usize];
+        if CM_Get_Device_Interface_ListW(&hid, PCWSTR::null(), &mut list, CM_GET_DEVICE_INTERFACE_LIST_PRESENT) != CR_SUCCESS {
+            return vec![];
+        }
+        list.split(|c| *c == 0).filter(|p| !p.is_empty()).map(|one| String::from_utf16_lossy(one).to_lowercase()).collect()
+    }
+}
+
+/// Число после метки: `vid_046d` у USB, `vid&02046d` у Bluetooth (впереди ещё, кто выдал номер).
+fn number(path: &str, mark: &str) -> Option<u16> {
+    let tail = &path[path.find(mark)? + mark.len()..];
+    let end = tail.find(|c: char| !c.is_ascii_hexdigit()).unwrap_or(tail.len());
+    u16::from_str_radix(&tail[end.saturating_sub(4)..end], 16).ok()
+}
+
+/// Каналы с их описанием. Открываем без права читать и писать: так Windows отдаёт описание, не трогая устройство.
+pub fn faces(paths: &[String]) -> Vec<Face> {
+    paths.iter().filter_map(|path| {
+        let vid = number(path, "vid_").or_else(|| number(path, "vid&"))?;
+        let pid = number(path, "pid_").or_else(|| number(path, "pid&"))?;
+        let c = caps(&open(path, 0, FILE_FLAGS_AND_ATTRIBUTES(0))?)?;
+        let part = number(path, "&mi_").map(|n| n as u8);
+        let long = |n: u16| n as usize;
+        Some(Face { path: path.clone(), vid, pid, part, page: c.UsagePage, usage: c.Usage, input: long(c.InputReportByteLength), output: long(c.OutputReportByteLength), feature: long(c.FeatureReportByteLength) })
+    }).collect()
+}
+
+fn open(path: &str, access: u32, flags: FILE_FLAGS_AND_ATTRIBUTES) -> Option<Port> {
+    let wide: Vec<u16> = path.encode_utf16().chain([0]).collect();
+    unsafe { CreateFileW(PCWSTR(wide.as_ptr()), access, FILE_SHARE_READ | FILE_SHARE_WRITE, None, OPEN_EXISTING, flags, None) }.ok().map(Port)
+}
+
+/// Канал, из которого можно читать с ограничением по времени: спящее устройство не отвечает вовсе.
+pub fn talk(path: &str) -> Option<Port> {
+    open(path, GENERIC_READ.0 | GENERIC_WRITE.0, FILE_FLAG_OVERLAPPED)
+}
+
+/// Канал только для отчётов свойств. Каналы мыши и клавиатуры Windows читать не даёт, а свойства отдаёт и так.
+pub fn quiet(path: &str) -> Option<Port> {
+    open(path, 0, FILE_FLAGS_AND_ATTRIBUTES(0))
+}
+
+pub fn caps(port: &Port) -> Option<HIDP_CAPS> {
+    unsafe {
+        let mut data = PHIDP_PREPARSED_DATA::default();
+        if !HidD_GetPreparsedData(port.0, &mut data) {
+            return None;
+        }
+        let mut caps = HIDP_CAPS::default();
+        let known = HidP_GetCaps(data, &mut caps) == HIDP_STATUS_SUCCESS;
+        let _ = HidD_FreePreparsedData(data);
+        known.then_some(caps)
+    }
+}
+
+/// Имя, которое дал завод: «AJAZZ 2.4G 8K».
+pub fn title(path: &str) -> Option<String> {
+    let port = quiet(path)?;
+    let mut name = [0u16; 126];
+    let known = unsafe { HidD_GetProductString(port.0, name.as_mut_ptr() as _, size_of_val(&name) as u32) };
+    let name = String::from_utf16_lossy(name.split(|c| *c == 0).next()?);
+    known.then(|| name.split_whitespace().collect::<Vec<_>>().join(" ")).filter(|n| !n.is_empty())
+}
+
+impl Port {
+    /// Одно чтение или запись, не дольше `ms`.
+    fn transfer(&self, buf: &mut [u8], write: bool, ms: u32) -> bool {
+        unsafe {
+            let Ok(event) = CreateEventW(None, true, false, None) else { return false };
+            let event = Port(event);
+            let mut o = OVERLAPPED { hEvent: event.0, ..Default::default() };
+            let started = if write { WriteFile(self.0, Some(&*buf), None, Some(&mut o)) } else { ReadFile(self.0, Some(&mut *buf), None, Some(&mut o)) };
+            if started.is_err_and(|e| e.code() != windows::Win32::Foundation::ERROR_IO_PENDING.to_hresult()) {
+                return false;
+            }
+            let mut n = 0;
+            let ready = WaitForSingleObject(event.0, ms) == WAIT_OBJECT_0;
+            if !ready {
+                let _ = CancelIoEx(self.0, Some(&o));
+            }
+            // дожидаемся и отмены: пока запрос жив, Windows пишет в наш буфер
+            GetOverlappedResult(self.0, &o, &mut n, true).is_ok() && ready
+        }
+    }
+
+    /// Запрос, дополненный нулями до `len`: короче канал не примет.
+    pub fn send(&self, ask: &[u8], len: usize) -> bool {
+        let mut buf = ask.to_vec();
+        buf.resize(len.max(ask.len()), 0);
+        self.transfer(&mut buf, true, 500)
+    }
+
+    /// Ждём свой ответ: в канал приходят и чужие сообщения.
+    pub fn answer<T>(&self, len: usize, good: impl Fn(&[u8]) -> Option<T>) -> Option<T> {
+        (0..12).find_map(|_| self.hear(len, 250).and_then(|got| good(&got)))
+    }
+
+    /// Одно сообщение, если придёт за `ms`.
+    pub fn hear(&self, len: usize, ms: u32) -> Option<Vec<u8>> {
+        let mut got = vec![0u8; len];
+        self.transfer(&mut got, false, ms).then_some(got)
+    }
+
+    pub fn set_feature(&self, ask: &[u8], len: usize) -> bool {
+        let mut buf = ask.to_vec();
+        buf.resize(len.max(ask.len()), 0);
+        unsafe { HidD_SetFeature(self.0, buf.as_ptr() as _, buf.len() as u32) }
+    }
+
+    /// Отчёт свойств с номером `id`.
+    pub fn feature(&self, id: u8, len: usize) -> Option<Vec<u8>> {
+        let mut got = vec![0u8; len];
+        *got.first_mut()? = id;
+        unsafe { HidD_GetFeature(self.0, got.as_mut_ptr() as _, len as u32) }.then_some(got)
+    }
+
+    pub fn set_output(&self, ask: &[u8], len: usize) -> bool {
+        let mut buf = ask.to_vec();
+        buf.resize(len.max(ask.len()), 0);
+        unsafe { HidD_SetOutputReport(self.0, buf.as_ptr() as _, buf.len() as u32) }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn numbers() {
+        let usb = r"\\?\hid#vid_3151&pid_5007&mi_02#8&1c&0&0000#{4d1e55b2-f16f-11cf-88cb-001111000030}";
+        assert_eq!((number(usb, "vid_"), number(usb, "pid_"), number(usb, "&mi_")), (Some(0x3151), Some(0x5007), Some(2)));
+        let air = r"\\?\hid#{00001812-0000-1000-8000-00805f9b34fb}_dev_vid&02046d_pid&b034_rev&0011_c0a1&col02#9&2d&0&0001#{4d1e55b2}";
+        assert_eq!((number(air, "vid_"), number(air, "vid&"), number(air, "pid&")), (None, Some(0x046D), Some(0xB034)));
+        assert!(Face { path: air.into(), ..Default::default() }.air() && !Face { path: usb.into(), ..Default::default() }.air());
+    }
+}

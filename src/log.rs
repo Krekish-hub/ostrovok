@@ -1,7 +1,7 @@
 //! Журнал работы и отчёт для разработчика: железо, плавность, нагрузка, зависания и сбои.
 //! Отчёт ложится на полку по кнопке, а если человек согласился, раз в день уходит разработчику сам.
 //! Названий окон, файлов, программ и сетей здесь быть не должно, имя человека вычищает `clean`.
-use crate::{bright, mouse, prefs, sys, update};
+use crate::{bright, cells, prefs, sys, update};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -464,7 +464,7 @@ fn iron() -> String {
         (Some(p), ac) => format!("{}, батарея {p} %", if ac { "от сети" } else { "от батареи" }),
     });
     let _ = writeln!(out, "Яркость: {}", bright::how());
-    let _ = writeln!(out, "Мышь: {}", mouse::probe());
+    let _ = writeln!(out, "Заряд: {}", cells::probe());
     out
 }
 

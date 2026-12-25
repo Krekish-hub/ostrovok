@@ -1,22 +1,18 @@
 //! Куда идёт звук: наушники, колонки, монитор. Сообщаем, когда устройство сменилось.
+use crate::cells::blue::battery;
 use crate::Msg;
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::sync::mpsc::Sender;
 use std::time::Duration;
 use tao::event_loop::EventLoopProxy;
-use windows::core::{implement, w, Result, BSTR, GUID, HRESULT, PCWSTR, PWSTR};
-use windows::Win32::Devices::DeviceAndDriverInstallation::*;
+use windows::core::{implement, Result, BSTR, GUID, HRESULT, PCWSTR, PWSTR};
 use windows::Win32::Devices::FunctionDiscovery::{PKEY_DeviceInterface_FriendlyName, PKEY_Device_ContainerId, PKEY_Device_FriendlyName};
-use windows::Win32::Devices::Properties::{DEVPKEY_Device_ContainerId, DEVPROPTYPE};
-use windows::Win32::Foundation::{DEVPROPKEY, PROPERTYKEY};
+use windows::Win32::Foundation::PROPERTYKEY;
 use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
 use windows::Win32::Media::Audio::*;
 use windows::Win32::System::Com::StructuredStorage::{PropVariantToGUID, PROPVARIANT};
 use windows::Win32::System::Com::*;
-
-/// Заряд, который Bluetooth-наушники сообщают Windows. В заголовках Windows этого ключа нет.
-const BATTERY: DEVPROPKEY = DEVPROPKEY { fmtid: GUID::from_u128(0x104ea319_6ee2_4701_bd47_8ddbf425bbe5), pid: 2 };
 
 fn enumerator() -> Result<IMMDeviceEnumerator> {
     unsafe {
@@ -77,63 +73,10 @@ fn describe(d: &IMMDevice) -> Result<Device> {
     }
 }
 
-/// Свойство устройства Windows; размер буфера задаёт тип.
-fn property<const N: usize>(node: u32, key: &DEVPROPKEY) -> Option<[u8; N]> {
-    let (mut kind, mut buf, mut size) = (DEVPROPTYPE::default(), [0u8; N], N as u32);
-    let r = unsafe { CM_Get_DevNode_PropertyW(node, key, &mut kind, Some(buf.as_mut_ptr()), &mut size, 0) };
-    (r == CR_SUCCESS && size as usize == N).then_some(buf)
-}
-
-/// Заряд хранится не у звукового устройства, а у соседнего Bluetooth-узла той же вещи.
-fn battery(container: GUID) -> Option<u8> {
-    if container == GUID::zeroed() {
-        return None;
-    }
-    for bus in [w!("BTHENUM"), w!("BTHLE"), w!("BTHLEDevice"), w!("BTHHFENUM")] {
-        let flags = CM_GETIDLIST_FILTER_ENUMERATOR | CM_GETIDLIST_FILTER_PRESENT;
-        let mut size = 0;
-        if unsafe { CM_Get_Device_ID_List_SizeW(&mut size, bus, flags) } != CR_SUCCESS || size < 2 {
-            continue;
-        }
-        let mut ids = vec![0u16; size as usize];
-        if unsafe { CM_Get_Device_ID_ListW(bus, &mut ids, flags) } != CR_SUCCESS {
-            continue;
-        }
-        for one in ids.split(|c| *c == 0).filter(|s| !s.is_empty()) {
-            let path: Vec<u16> = one.iter().copied().chain([0]).collect();
-            let mut node = 0;
-            if unsafe { CM_Locate_DevNodeW(&mut node, PCWSTR(path.as_ptr()), CM_LOCATE_DEVNODE_NORMAL) } != CR_SUCCESS {
-                continue;
-            }
-            let same = property::<16>(node, &DEVPKEY_Device_ContainerId).is_some_and(|b| unsafe { std::mem::transmute::<[u8; 16], GUID>(b) } == container);
-            if let (true, Some([level])) = (same, property::<1>(node, &BATTERY)) {
-                return Some(level.min(100));
-            }
-        }
-    }
-    None
-}
-
-/// Заряд Bluetooth-мыши, если она сообщает его Windows.
-pub fn mouse_battery() -> Option<u8> {
-    const MOUSE: windows::core::PCWSTR = w!("{4d36e96f-e325-11ce-bfc1-08002be10318}");
-    let flags = CM_GETIDLIST_FILTER_CLASS | CM_GETIDLIST_FILTER_PRESENT;
-    let mut size = 0;
-    if unsafe { CM_Get_Device_ID_List_SizeW(&mut size, MOUSE, flags) } != CR_SUCCESS || size < 2 {
-        return None;
-    }
-    let mut ids = vec![0u16; size as usize];
-    if unsafe { CM_Get_Device_ID_ListW(MOUSE, &mut ids, flags) } != CR_SUCCESS {
-        return None;
-    }
-    ids.split(|c| *c == 0).filter(|s| !s.is_empty()).find_map(|one| {
-        let path: Vec<u16> = one.iter().copied().chain([0]).collect();
-        let mut node = 0;
-        if unsafe { CM_Locate_DevNodeW(&mut node, PCWSTR(path.as_ptr()), CM_LOCATE_DEVNODE_NORMAL) } != CR_SUCCESS {
-            return None;
-        }
-        battery(property::<16>(node, &DEVPKEY_Device_ContainerId).map(|b| unsafe { std::mem::transmute::<[u8; 16], GUID>(b) })?)
-    })
+/// Звуковые устройства, которые Windows считает наушниками: номера самих вещей.
+pub fn phones() -> Vec<GUID> {
+    let Ok(all) = enumerator() else { return vec![] };
+    active(&all).unwrap_or_default().iter().filter_map(|d| describe(d).ok()).filter(|d| d.kind == "phones").map(|d| d.container).collect()
 }
 
 pub enum Change {
