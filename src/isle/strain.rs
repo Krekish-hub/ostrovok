@@ -136,7 +136,7 @@ impl Isle {
     }
 
     /// Проверка: `n` движений подряд, медленных или ровных, будто островок работает уже `now` секунд.
-    #[cfg(debug_assertions)]
+    #[cfg(any(test, debug_assertions))]
     pub(super) fn strained(&mut self, n: usize, dt: f32, now: f64) {
         let was = std::mem::replace(&mut self.now, now);
         for _ in 0..n {
