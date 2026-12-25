@@ -1,13 +1,19 @@
 //! Журнал работы и отчёт для разработчика: железо, плавность, нагрузка, зависания и сбои.
 //! Отчёт ложится на полку по кнопке, а если человек согласился, раз в день уходит разработчику сам.
 //! Названий окон, файлов, программ и сетей здесь быть не должно, имя человека вычищает `clean`.
+mod crash;
+pub mod more;
+mod sums;
+
+#[cfg(debug_assertions)]
+pub use crash::drop_dead;
 use crate::{bright, cells, prefs, sys, update};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::io::Write as _;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use windows::core::{h, w, Interface, HSTRING, PCWSTR};
@@ -15,11 +21,12 @@ use windows::Foundation::Uri;
 use windows::Storage::Streams::UnicodeEncoding;
 use windows::Web::Http::Filters::HttpBaseProtocolFilter;
 use windows::Web::Http::{HttpClient, HttpStringContent};
-use windows::Win32::Foundation::{FILETIME, HWND, LPARAM, RECT};
+use windows::Win32::Foundation::{CloseHandle, LocalFree, FILETIME, HLOCAL, HWND, LPARAM, RECT};
 use windows::Win32::Graphics::Dwm::{DwmGetCompositionTimingInfo, DWM_TIMING_INFO};
 use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIDevice, IDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE};
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
+use windows::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, Thread32First, Thread32Next, TH32CS_SNAPTHREAD, THREADENTRY32};
 use windows::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX};
 use windows::Win32::System::Registry::*;
 use windows::Win32::System::SystemInformation::{GetLocalTime, GetSystemTimeAsFileTime, GlobalMemoryStatusEx, MEMORYSTATUSEX};
@@ -49,6 +56,10 @@ static JERK: AtomicU64 = AtomicU64::new(0);
 /// Чей это процесс.
 static WHO: Mutex<&str> = Mutex::new("островок");
 static FRAMES: Mutex<BTreeMap<&'static str, Frames>> = Mutex::new(BTreeMap::new());
+/// Сколько кадров нарисовано с прошлой записи, во всех окнах. Много кадров в покое: что-то не успокоилось.
+pub static DRAWN: AtomicU32 = AtomicU32::new(0);
+/// С какой нагрузки (% ядра) записываем, какие потоки её дают.
+const HEAVY: f64 = 15.0;
 
 fn file(name: &str) -> PathBuf {
     sys::data_dir().join(name)
@@ -70,6 +81,10 @@ fn stamp() -> String {
 
 /// Строка в журнал. Одной записью: пишут сразу несколько процессов.
 pub fn note(text: impl AsRef<str>) {
+    // тесты идут на обычном компьютере: их выдумкам в настоящем журнале не место
+    if cfg!(test) {
+        return;
+    }
     let line = format!("{} {}: {}\r\n", stamp(), WHO.lock().map_or("?", |w| *w), clean(text.as_ref().trim()).replace('\n', " "));
     let _ = std::fs::create_dir_all(sys::data_dir());
     if let Ok(mut f) = std::fs::OpenOptions::new().append(true).create(true).open(file("log.txt")) {
@@ -180,6 +195,49 @@ fn weight() -> (u64, u64, u32, u32) {
     }
 }
 
+/// Потоки этого процесса: имя и сколько процессора потратили (100 нс).
+fn threads() -> Vec<(u32, String, u64)> {
+    let mut out = Vec::new();
+    unsafe {
+        let me = GetCurrentProcessId();
+        let Ok(all) = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) else { return out };
+        let mut t = THREADENTRY32 { dwSize: size_of::<THREADENTRY32>() as u32, ..Default::default() };
+        let mut more = Thread32First(all, &mut t).is_ok();
+        while more {
+            if t.th32OwnerProcessID == me {
+                if let Ok(h) = OpenThread(THREAD_QUERY_LIMITED_INFORMATION, false, t.th32ThreadID) {
+                    let (mut a, mut b, mut kernel, mut user) = <(FILETIME, FILETIME, FILETIME, FILETIME)>::default();
+                    let _ = GetThreadTimes(h, &mut a, &mut b, &mut kernel, &mut user);
+                    let spent = |f: FILETIME| (f.dwHighDateTime as u64) << 32 | f.dwLowDateTime as u64;
+                    let name = GetThreadDescription(h).ok().map(|n| {
+                        let name = n.to_string().unwrap_or_default();
+                        let _ = LocalFree(Some(HLOCAL(n.0 as _)));
+                        name
+                    });
+                    out.push((t.th32ThreadID, name.unwrap_or_default(), spent(kernel) + spent(user)));
+                    let _ = CloseHandle(h);
+                }
+            }
+            more = Thread32Next(all, &mut t).is_ok();
+        }
+        let _ = CloseHandle(all);
+    }
+    out
+}
+
+/// Кто сейчас занят: первые три потока за три секунды.
+fn busy() -> String {
+    let (was, at) = (threads(), awake());
+    std::thread::sleep(Duration::from_secs(3));
+    let long = (awake() - at).max(1) as f64;
+    let mut all: Vec<(f64, String)> = threads().into_iter().map(|(id, name, t)| {
+        let old = was.iter().find(|w| w.0 == id).map_or(0, |w| w.2);
+        (t.saturating_sub(old) as f64 / 100.0 / long, if name.is_empty() { "без имени".into() } else { name })
+    }).collect();
+    all.sort_by(|a, b| b.0.total_cmp(&a.0));
+    all.iter().take(3).filter(|a| a.0 >= 0.5).map(|(v, name)| format!("{name} {v:.1} %")).collect::<Vec<_>>().join(", ")
+}
+
 /// Главный поток жив: зовётся раз в секунду.
 pub fn alive() {
     MAIN.store(awake().max(1), Ordering::Relaxed);
@@ -208,6 +266,10 @@ pub fn open(who: &'static str, main: bool) {
             usual(why);
         }));
     }
+    if main {
+        fallen();
+    }
+    crash::arm();
     note(format!("начал, версия {}", update::VERSION));
     let _ = std::thread::Builder::new().name("log".into()).spawn(move || watch(main));
 }
@@ -230,11 +292,17 @@ pub fn fell(why: &str) {
     let _ = std::fs::remove_file(file("open"));
 }
 
+/// Записать тяжёлые сбои: свои прошлые и помощников.
+fn fallen() {
+    crash::told().iter().for_each(|c| note(format!("тяжёлый сбой: {c}")));
+}
+
 /// Обычное закрытие.
 pub fn close(main: bool) {
     flush(1);
     note("закрылся");
     if main {
+        more::counted(true);
         let _ = std::fs::remove_file(file("open"));
     }
 }
@@ -268,8 +336,18 @@ fn watch(main: bool) {
         let w = weight();
         let load = (w.0 - was.0) as f64 / 100.0 / (now - at) as f64;
         let game = if main && crate::HIDDEN.load(Ordering::Relaxed) { ", игра на весь экран" } else { "" };
-        note(format!("нагрузка {load:.1} % ядра, память {} МБ, дескрипторов {}, объектов {}, занято памяти компьютера {} %{game}", w.1, w.2, w.3, sys::ram()));
+        note(format!("нагрузка {load:.1} % ядра, кадров {}, память {} МБ, дескрипторов {}, объектов {}, занято памяти компьютера {} %{game}", DRAWN.swap(0, Ordering::Relaxed), w.1, w.2, w.3, sys::ram()));
         flush(200);
+        if load >= HEAVY {
+            let who = busy();
+            if !who.is_empty() {
+                note(format!("заняты потоки: {who}"));
+            }
+        }
+        if main {
+            fallen();
+            more::counted(true);
+        }
         (was, at, next) = (w, now, EVERY);
     }
 }
@@ -318,23 +396,28 @@ struct Share {
 impl Share {
     fn turn(&mut self, now: u64) {
         let up = (now - self.born) / 1000;
+        let all = prefs::all();
+        let yes = |k: &str| all.get(k).and_then(Value::as_bool);
+        // подробности: отдельное согласие. Кто разрешил только короткий отчёт, такой и отправляет
+        let full = yes("share") == Some(true) && yes("share-more") == Some(true);
+        more::allow(full);
         // в проверке ждать некогда
         let (ask, day, fell) = if cfg!(debug_assertions) && std::env::var_os("OSTROVOK_FORM").is_some() { (1, 3, 3) } else { (60, 600, 120) };
         if up < ask || now < self.next || form().is_none() {
             return;
         }
-        let all = prefs::all();
         let age = |name: &str| std::fs::metadata(file(name)).and_then(|m| m.modified()).ok().map(|t| t.elapsed().map_or(0, |a| a.as_secs()));
-        match all.get("share").and_then(Value::as_bool) {
-            Some(false) => {}
-            // спрашиваем, пока не ответят, но не чаще двух раз в день
-            None => {
-                let asked = all.get("share-asked").and_then(Value::as_f64).unwrap_or(0.0);
-                let today = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
-                if today - asked > DAY as f64 / 2.0 && !game() {
-                    crate::isle::tell(json!({"t": "share", "ask": true}));
-                }
+        let share = yes("share");
+        // спрашиваем, пока не ответят, но не чаще двух раз в день
+        if share.is_none() || share == Some(true) && yes("share-more").is_none() {
+            let asked = all.get("share-asked").and_then(Value::as_f64).unwrap_or(0.0);
+            let today = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
+            if today - asked > DAY as f64 / 2.0 && !game() {
+                crate::isle::tell(json!({"t": "share", "ask": true, "more": share.is_some()}));
             }
+        }
+        match share {
+            None | Some(false) => {}
             Some(true) => {
                 let sent = age("sent");
                 // после сбоя ждать завтрашнего дня незачем
@@ -343,9 +426,11 @@ impl Share {
                     return;
                 }
                 self.next = now + 1800 * 1000;
-                std::thread::spawn(|| match send(&text(BRIEF)) {
+                std::thread::spawn(move || match send(&text(BRIEF, full)) {
                     Ok(()) => {
                         let _ = std::fs::write(file("sent"), "");
+                        // дальше считаем заново
+                        more::forget();
                         note("отчёт отправлен");
                     }
                     Err(e) => note(format!("отчёт не отправлен, код {:08X}", e.code().0)),
@@ -434,13 +519,13 @@ unsafe extern "system" fn screen(m: HMONITOR, _: HDC, _: *mut RECT, out: LPARAM)
 fn choice() -> String {
     let all = prefs::all();
     let own = |k: &str| all.get(k).filter(|v| !v.is_null()).map(|v| format!("{k} {v}"));
-    let dock = all.get("dock").map(|d| ["hide", "size", "grow", "tray", "live"].iter().filter(|k| !d[**k].is_null()).map(|k| format!("{k} {}", d[*k])).collect::<Vec<_>>().join(", "));
+    let dock = all.get("dock").map(|d| ["hide", "size", "grow", "tray", "live", "shape", "snow"].iter().filter(|k| !d[**k].is_null()).map(|k| format!("{k} {}", d[*k])).collect::<Vec<_>>().join(", "));
     let mut list: Vec<String> = ["bar", "look", "wall", "win", "upd", "notes", "track", "pet", "pet.id", "pet.desk", "rest", "rings", "shift", "weak"].iter().filter_map(|k| own(k)).collect();
     list.extend(dock.filter(|d| !d.is_empty()).map(|d| format!("док: {d}")));
     list.join("; ").replace('"', "")
 }
 
-fn iron() -> String {
+fn iron(full: bool) -> String {
     let mut out = String::new();
     let win = w!("SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion");
     let v = |n| reg(HKEY_LOCAL_MACHINE, win, n).unwrap_or_default();
@@ -464,7 +549,10 @@ fn iron() -> String {
         (Some(p), ac) => format!("{}, батарея {p} %", if ac { "от сети" } else { "от батареи" }),
     });
     let _ = writeln!(out, "Яркость: {}", bright::how());
-    let _ = writeln!(out, "Заряд: {}", cells::probe());
+    if full {
+        out += &more::about();
+        let _ = writeln!(out, "Заряд: {}", cells::probe());
+    }
     out
 }
 
@@ -477,24 +565,26 @@ fn tail(t: &str, most: usize) -> &str {
     if from == 0 { t } else { t[from..].split_once('\n').map_or("", |s| s.1) }
 }
 
-/// Готовый текст отчёта, журнала в нём не больше `most` байт.
-fn text(most: usize) -> String {
+/// Готовый текст отчёта, журнала в нём не больше `most` байт. `full`: с подробностями.
+fn text(most: usize, full: bool) -> String {
     flush(1);
+    fallen();
     let w = weight();
     let read = |n: &str| std::fs::read(file(n)).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
     let log = read("log-old.txt") + &read("log.txt");
     let many = |what: &str| log.lines().filter(|l| l.contains(what)).count();
     let mut out = format!("Отчёт островка {}, компьютер {}, {}\nБез имён, названий окон, файлов и программ. Можно открыть и прочитать.\n\n", update::VERSION, code(), stamp());
-    let _ = writeln!(out, "Сбоев: {}, закрылся не сам: {}, зависаний: {}, пропаж видеокарты: {}", many("сбой: "), many("закрылся не сам"), many("поток не отвечает"), many("видеокарта пропала"));
+    let _ = writeln!(out, "Сбоев: {}, закрылся не сам: {}, зависаний: {}, пропаж видеокарты: {}, больших рывков: {}", many("сбой: "), many("закрылся не сам"), many("поток не отвечает"), many("видеокарта пропала"), many(": рывок "));
     let _ = writeln!(out, "Сейчас: память {} МБ, дескрипторов {}, объектов {}\n", w.1, w.2, w.3);
-    out += &iron();
+    out += &iron(full);
     let _ = writeln!(out, "Настройки: {}\n", choice());
     let fall = read("fall.txt");
     if !fall.is_empty() {
         let _ = writeln!(out, "Последний сбой: {fall}\n");
     }
-    out += "Журнал:\n";
-    out += tail(&log, most);
+    out += &sums::sums(&log);
+    out += "\nЖурнал:\n";
+    out += tail(&sums::pack(&log), most);
     clean(&out).replace("\r\n", "\n").replace('\n', "\r\n")
 }
 
@@ -506,7 +596,8 @@ pub fn report() -> Option<PathBuf> {
     let t = unsafe { GetLocalTime() };
     let path = dir.join(format!("Отчёт островка {:02}.{:02} {:02}-{:02}.txt", t.wDay, t.wMonth, t.wHour, t.wMinute));
     // метка в начале нужна Блокноту, чтобы русский текст открылся как надо
-    std::fs::write(&path, format!("\u{feff}{}", text(TAIL))).ok()?;
+    // этот отчёт человек прочитает и отдаст сам, поэтому он всегда полный
+    std::fs::write(&path, format!("\u{feff}{}", text(TAIL, true))).ok()?;
     Some(path)
 }
 

@@ -411,6 +411,7 @@ impl Paint {
             card = Instant::now();
             done.and_then(|_| self.swap.Present(self.pace, DXGI_PRESENT(0)).ok()).inspect_err(|e| log::note(format!("видеокарта пропала: {}, код {:08X}", self.name, e.code().0)))?;
         }
+        log::DRAWN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let now = Instant::now();
         let ms = |t: Instant| (now - t).as_secs_f32() * 1000.0;
         let parts = [self.stood.take(), ms(self.from) - ms(ours), ms(ours) - ms(card), ms(card)];

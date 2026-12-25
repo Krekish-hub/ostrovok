@@ -88,14 +88,16 @@ pub fn watch(p: EventLoopProxy<Msg>, commands: Receiver<Cmd>) {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
     }
     let send = |v: Value| p.send_event(Msg::ToUi(v)).is_ok();
-    let mut manager = None;
+    let (mut manager, mut told) = (None, false);
     let mut sent = Value::Null;
     let mut shown_art: Option<Vec<u8>> = None;
     let mut tries = 0;
     let mut missing = 0;
     loop {
         if manager.is_none() {
-            manager = Manager::RequestAsync().and_then(|r| r.join()).ok();
+            manager = Manager::RequestAsync().and_then(|r| r.join()).inspect_err(|e| if !std::mem::replace(&mut told, true) {
+                crate::log::note(format!("музыка: Windows не отвечает, код {:08X}", e.code().0));
+            }).ok();
         }
         let session = manager.as_ref().and_then(pick);
         match session.as_ref().and_then(|s| snapshot(s).ok()) {

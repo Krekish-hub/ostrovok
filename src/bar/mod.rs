@@ -568,6 +568,10 @@ impl View {
     }
 
     fn act(&self, v: Value) {
+        // картинки и списки док просит сам, остальное нажал человек
+        if let Some(what) = v["do"].as_str().filter(|d| !["icon", "icons", "piles", "pins", "stacks"].contains(d)) {
+            crate::log::more::used(&format!("док.{what}"));
+        }
         #[cfg(debug_assertions)]
         self.sent.borrow_mut().push(v.clone());
         (self.act)(v);

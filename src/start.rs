@@ -494,7 +494,7 @@ pub fn watch(p: EventLoopProxy<Msg>, commands: Receiver<Cmd>) {
 /// Alt + Пробел. В игре на весь экран сочетание отпускаем: оно может быть нужно самой игре.
 pub fn watch_hotkey(p: EventLoopProxy<Msg>) {
     unsafe {
-        let mut on = false;
+        let (mut on, mut told) = (false, false);
         let _ = SetTimer(None, 0, 1000, None);
         let mut m = MSG { message: WM_TIMER, ..Default::default() };
         loop {
@@ -505,7 +505,11 @@ pub fn watch_hotkey(p: EventLoopProxy<Msg>) {
             } else if m.message == WM_TIMER {
                 let want = !sys::fullscreen();
                 if want && !on {
-                    on = RegisterHotKey(None, 1, MOD_ALT | MOD_NOREPEAT, VK_SPACE.0 as u32).is_ok();
+                    let got = RegisterHotKey(None, 1, MOD_ALT | MOD_NOREPEAT, VK_SPACE.0 as u32);
+                    on = got.is_ok();
+                    if let (Err(e), false) = (got, std::mem::replace(&mut told, true)) {
+                        crate::log::note(format!("Alt + Пробел не достался, код {:08X}", e.code().0));
+                    }
                 } else if !want && on {
                     let _ = UnregisterHotKey(None, 1);
                     on = false;

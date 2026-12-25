@@ -902,6 +902,9 @@ impl Isle {
         if tab.inner() && !self.tab.inner() {
             self.from = if self.open && self.tab == Tab::Home { Tab::Home } else { Tab::Settings };
         }
+        if self.tab != tab || !self.open {
+            crate::log::more::used(&format!("страница {}", tab.name()));
+        }
         (self.tab, self.open, self.pop) = (tab, true, None);
         self.never(Due::Pop);
         match tab {
@@ -1418,6 +1421,8 @@ impl Isle {
     }
 
     fn clicked(&mut self, k: Key) {
+        // только имя кнопки из программы: что она открывает, не записываем
+        crate::log::more::used(&format!("{:?}.{}", k.0, k.1));
         match k.0 {
             Part::Nav => self.show(if k.1 == "back" { self.from } else { TABS[k.2] }),
             Part::Pops => self.pops_click(k),

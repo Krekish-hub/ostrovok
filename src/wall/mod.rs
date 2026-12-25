@@ -470,6 +470,10 @@ unsafe fn run(h: HWND, desk: HWND, icons: Option<HWND>, whole: RECT, all: &[RECT
                     if v["again"] == true {
                         return Err(E_FAIL.into());
                     }
+                    #[cfg(debug_assertions)]
+                    if v["crash"] == true {
+                        log::drop_dead();
+                    }
                     // проверка: будто цикл встал
                     #[cfg(debug_assertions)]
                     if v["stuck"] == true {

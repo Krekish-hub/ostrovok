@@ -82,6 +82,8 @@ pub struct Pops {
     pub(super) mode: Mode,
     /// Каким был вид до того, как надели его из файла.
     pub(super) was: Value,
+    /// Спросили про подробный отчёт, а не про первый.
+    more: bool,
     /// Когда узнали, что обновились: отсюда рисуется галочка.
     fresh: f64,
     /// Файл держали прямо над островком. Пока вид уходит, помним последнее.
@@ -168,7 +170,14 @@ impl Isle {
             // не под руку: программа спросит ещё раз
             "share" if !self.hover && self.pop.is_none() && !self.engaged() => {
                 self.store("share-asked", json!(unix().round()));
-                self.updated("Отправлять отчёты автору?", "Железо и плавность, без имён", Mode::Share, 25.0);
+                // кто согласился на прежний, короткий отчёт, про подробный отвечает отдельно
+                self.pops.more = v["more"] == true;
+                let (name, sub) = if self.pops.more {
+                    ("Сделать отчёты подробнее?", "Ещё USB-устройства, экраны и\nкакие кнопки островка нажимали")
+                } else {
+                    ("Отправлять отчёты автору?", "Железо, USB-устройства, плавность\nи кнопки островка. Без имён")
+                };
+                self.updated(name, sub, Mode::Share, 25.0);
             }
             "version" => self.versioned(v["v"].as_str().unwrap_or("")),
             _ => {}
@@ -244,10 +253,11 @@ impl Isle {
             "go" => self.fetch(),
             "yes" => {
                 self.store("share", json!(true));
+                self.store("share-more", json!(true));
                 self.updated("Спасибо, это помогает", "Выключить можно в настройках, «Отчёт»", Mode::Fresh, 5.0);
             }
             "no" => {
-                self.store("share", json!(false));
+                self.store(if self.pops.more { "share-more" } else { "share" }, json!(false));
                 self.unpop();
             }
             "privacy" => self.ask(json!({"t": "privacy"})),
@@ -463,7 +473,8 @@ impl Isle {
             }
         }
         let n = &self.pops;
-        lines(p, (a.x + 58.0, y), right - a.x - 58.0, &[(&n.name, TEXT.size(140).bold(), INK), (&n.sub, TEXT, DIM)]);
+        let (sub, last) = n.sub.split_once('\n').unwrap_or((&n.sub, ""));
+        lines(p, (a.x + 58.0, y), right - a.x - 58.0, &[(&n.name, TEXT.size(140).bold(), INK), (sub, TEXT, DIM), (last, TEXT, DIM)]);
     }
 
     // ---------- конец таймера ----------

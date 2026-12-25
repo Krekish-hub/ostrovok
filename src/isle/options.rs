@@ -173,7 +173,11 @@ impl Isle {
             }
             "to" => self.show(TABS[n]),
             "update" => self.update_press(),
-            "share" => drop(self.flip("share", false)),
+            "share" => {
+                self.flip("share", false);
+                self.go();
+            }
+            "more" => drop(self.flip("share-more", false)),
             // мышь отвечает не сразу; готовый отчёт прилетит на полку
             "report" if self.opts.report.is_none() => {
                 self.report_says(Some("Собираю…"), 20.0);
@@ -354,7 +358,7 @@ impl Isle {
     }
 
     pub(super) fn report_tall(&self) -> f32 {
-        if self.opts.can { 124.0 } else { 90.0 }
+        90.0 + if !self.opts.can { 0.0 } else if self.flag("share", false) { 68.0 } else { 34.0 }
     }
 
     pub(super) fn report_page(&mut self, p: &mut Paint, a: R) {
@@ -362,6 +366,10 @@ impl Isle {
         if self.opts.can {
             self.toggle_row(p, r(a.x, y, a.w, 26.0), Isle::own("share"), "Отправлять автору раз в день, не во время игры", self.flag("share", false));
             y += 34.0;
+            if self.flag("share", false) {
+                self.toggle_row(p, r(a.x, y, a.w, 26.0), Isle::own("more"), "Подробно: USB, экраны, кнопки островка", self.flag("share-more", false));
+                y += 34.0;
+            }
         }
         for line in ["В отчёте железо, плавность, нагрузка и сбои.", "Имён, названий окон, файлов и программ в нём нет."] {
             say(p, line, TEXT, r(a.x, y, a.w, 17.0), DIM);
