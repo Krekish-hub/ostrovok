@@ -193,6 +193,14 @@ fn knobs(name: &'static str) -> Option<Vec<String>> {
 }
 
 /// Плашки: каждая на своём островке, чтобы прежняя не мешала.
+/// Погода, при которой через полчаса что-то начнётся.
+fn falls(code: u32) -> Value {
+    let from = unix() + 1800e3;
+    let mm = [0.0, 0.0, 0.2, 0.6, 1.4, 2.2, 0.9, 0.3, if code == 73 { 0.3 } else { 0.0 }, 0.0];
+    let wet: Vec<Value> = mm.iter().enumerate().map(|(n, mm)| json!([from + (n as f64 - 2.0) * 900e3, mm, code])).collect();
+    json!({"t": "sky", "state": "ok", "v": 9, "feel": 7, "code": 3, "day": true, "wind": 4, "at": unix(), "hours": [], "days": [], "wet": wet})
+}
+
 fn pops(name: &'static str) -> Option<Vec<String>> {
     let pops = [
         ("volume", json!({"t": "vol", "v": 0.3, "pop": true})),
@@ -212,10 +220,14 @@ fn pops(name: &'static str) -> Option<Vec<String>> {
         ("call", json!({"t": "event", "id": "call", "kind": "call", "state": "on", "name": "Discord"})),
         ("shot", json!({"t": "shot", "id": 1, "w": 1920, "h": 1080, "path": null, "read": true})),
         ("song", song()),
+        ("rain", falls(61)),
+        ("ice", falls(66)),
+        ("snow", falls(73)),
+        ("storm", falls(95)),
     ];
     let mut cut = Vec::new();
     for (what, v) in pops {
-        let mut f = Film::new(name, json!({"shot": true, "pet.id": "cat"}))?;
+        let mut f = Film::new(name, json!({"shot": true, "pet.id": "cat", "sky": {"on": true, "auto": true}}))?;
         f.tell(json!({"t": "sys", "cpu": 30, "ram": 50, "batt": 80, "ac": true}));
         f.run();
         f.tell(v);

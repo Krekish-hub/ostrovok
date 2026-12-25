@@ -164,6 +164,10 @@ impl Isle {
                 self.mod_turn("notes");
             }
             "notes" | "track" => drop(self.flip(k.1, true)),
+            "rain" => {
+                self.flip("rain", true);
+                self.rain_plan();
+            }
             "events" => {
                 let on = self.flip("events", true);
                 self.events_flip(on);

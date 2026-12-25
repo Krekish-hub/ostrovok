@@ -72,7 +72,7 @@ const APPS: &str = "Q4 4 6.500 6.500 2Q13.500 4 6.500 6.500 2Q4 13.500 6.500 6.5
 const FRESH: &str = "M19 12a7 7 0 1 1-2-4.900L19.500 9.500M19.500 5v4.500H15";
 pub(super) const NEXT: &str = "M9.500 6l6 6-6 6";
 
-static KNOBS: [Knob; 44] = [
+static KNOBS: [Knob; 45] = [
     // первая страница: разделы, а под ними то, что ни к какому разделу не относится
     knob("to", Tab::Settings, L("Вид", "Look"), NONE, "внешний вид|тема|оформление|цвет|appearance|theme|style", Go(Tab::Look, BRUSH, 0x6ea8ffff, |i| {
         let form = if i.look.notch { t!("Вырез", "Notch") } else { t!("Капсула", "Capsule") };
@@ -86,8 +86,10 @@ static KNOBS: [Knob; 44] = [
     })),
     knob("to", Tab::Settings, L("Панель внизу", "Bottom bar"), NONE, "док|панель задач|нижняя панель|dock|taskbar", Go(Tab::Dock, PILL, 0x3fcfc0ff, |i| (BARS[i.bar_at()].t().into(), false))),
     knob("to", Tab::Settings, L("Уведомления и события", "Notifications and events"), NONE, "плашки|сообщения|banners|messages|alerts", Go(Tab::Alerts, BELL, 0xffb04dff, |i| {
-        let on = [i.flag("notes", true) && i.has("notes"), i.has("events"), i.flag("track", true)].into_iter().filter(|v| *v).count();
-        (match on { 0 => t!("Выключены", "Off").into(), 3 => t!("Все", "All").into(), n => f!("{n} из 3", "{n} of 3") }, false)
+        let on = [i.flag("notes", true) && i.has("notes"), i.has("events"), i.flag("track", true), i.rain_on()].into_iter().filter(|v| *v).count();
+        // про дождь без погоды и строки нет
+        let all = 3 + i.sky_on() as usize;
+        (if on == 0 { t!("Выключены", "Off").into() } else if on == all { t!("Все", "All").into() } else { f!("{on} из {all}", "{on} of {all}") }, false)
     })),
     knob("to", Tab::Settings, L("Модули", "Modules"), NONE, "части|компоненты|добавить|убрать|отключить лишнее|parts|add|remove|disable", Go(Tab::Mods, APPS, 0x3ddc75ff, |i| {
         let (on, all) = i.mods_count();
@@ -150,6 +152,7 @@ static KNOBS: [Knob; 44] = [
     knob("notes", Tab::Alerts, L("Уведомления", "Notifications"), L("Плашки программ и самой Windows", "Banners from apps and from Windows"), "сообщения|плашки|messages|banners", Flip(|i| i.flag("notes", true) && i.has("notes"))),
     knob("events", Tab::Alerts, L("Живые события", "Live events"), L("Загрузки, копирование, звонки, микрофон", "Downloads, copying, calls, microphone"), "звонок|скачивание|копирование файлов|call|download|copy", Flip(|i| i.has("events"))),
     knob("track", Tab::Alerts, L("Новая песня", "New song"), L("Название и обложка на пару секунд", "Its name and cover for a couple of seconds"), "треки|музыка|трек|track|music", Flip(|i| i.flag("track", true))),
+    Knob { seen: Isle::sky_on, ..knob("rain", Tab::Alerts, L("Скоро дождь", "Rain ahead"), L("За полчаса до дождя, снега или грозы", "Half an hour before rain, snow or a storm"), "погода|осадки|снег|гроза|зонт|weather|snow|storm|umbrella", Flip(|i| i.flag("rain", true))) },
     // «Обновления и отчёты»
     knob("upd", Tab::Report, L("Обновляться без вопросов", "Update without asking"), L("Пока вас нет или сразу после включения", "While you are away or right after startup"), "автообновление|сам|auto update", Flip(|i| i.flag("upd", true))),
     knob("update", Tab::Report, L("Проверить обновления", "Check for updates"), NONE, "версия|новая версия|обновить|version|new version|update", Push(|i| {
@@ -601,7 +604,7 @@ mod tests {
     /// Каждая строка меняет то, что показывает.
     #[test]
     fn answering() {
-        let mut i = isle(json!({"bar": "dock", "wall": {"id": "waves", "tone": 1}, "share": true}));
+        let mut i = isle(json!({"bar": "dock", "wall": {"id": "waves", "tone": 1}, "share": true, "sky": {"on": true}}));
         for k in KNOBS.iter().filter(|k| k.key != "bar") {
             assert!((k.seen)(&i) || k.key == "dockless", "{}", k.key);
             match k.how {
@@ -633,7 +636,7 @@ mod tests {
     /// Настройки, сохранённые прежними версиями, читаются как раньше.
     #[test]
     fn old_ones() {
-        let i = isle(json!({"look": {"bg": 3, "acc": 2, "size": 1, "form": 1, "round": 1, "light": 2, "move": 0}, "rest": "drop", "lang": "en", "win": true, "upd": false, "notes": false, "track": false,
+        let mut i = isle(json!({"look": {"bg": 3, "acc": 2, "size": 1, "form": 1, "round": 1, "light": 2, "move": 0}, "rest": "drop", "lang": "en", "win": true, "upd": false, "notes": false, "track": false,
             "dock": {"hide": false, "size": 2, "grow": 0, "shape": "even", "tray": "dock", "live": false, "stacks": []}, "bar": "dock", "wall": {"id": "city", "tone": 3, "calm": true}, "share": true, "share-more": true, "rings": ["ram"]}));
         for (key, want) in [("lang", 2), ("size", 1), ("form", 1), ("round", 1), ("light", 2), ("move", 0), ("bar", 2), ("tall", 2), ("grow", 0), ("shape", 1), ("tray", 1), ("calm", 0), ("bg", 3), ("acc", 2), ("tone", 3),
             ("win", 1), ("upd", 0), ("notes", 0), ("track", 0), ("events", 1), ("hide", 0), ("live", 0), ("load", 0), ("share", 1), ("more", 1)] {
@@ -647,6 +650,9 @@ mod tests {
         }
         let said = |to: Tab| KNOBS.iter().find_map(|k| if let Go(t, .., said) = k.how { (t == to).then(|| said(&i).0) } else { None }).unwrap();
         assert_eq!([Tab::Look, Tab::Wall, Tab::Dock, Tab::Alerts, Tab::Rings].map(said), ["Вырез · Капелька", "Город", "Док", "1 из 3", ""]);
+        // с погодой прибавляется карточка о дожде
+        i.keep.insert("sky".into(), json!({"on": true}));
+        assert_eq!(KNOBS.iter().find_map(|k| if let Go(Tab::Alerts, .., said) = k.how { Some(said(&i).0) } else { None }).unwrap(), "2 из 4");
     }
 
     /// Чего сейчас нет, про то и строк нет.

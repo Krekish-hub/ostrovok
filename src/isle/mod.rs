@@ -144,9 +144,11 @@ enum Scene {
     Game,
     /// Снимок экрана.
     Shot,
+    /// Скоро дождь.
+    Soon,
 }
 use Scene::*;
-const SCENES: [Scene; 15] = [Idle, Peek, Track, Open, Drop, Note, Vol, Bright, Power, Device, Update, Done, Live, Game, Shot];
+const SCENES: [Scene; 16] = [Idle, Peek, Track, Open, Drop, Note, Vol, Bright, Power, Device, Update, Done, Live, Game, Shot, Soon];
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Tab {
@@ -635,7 +637,7 @@ impl Isle {
                 Due::Clock => self.tick(),
                 Due::Timer => self.count(),
                 Due::Blink => self.blink(),
-                Due::Pop if self.hover && matches!(self.pop, Some(Note | Game)) => self.popup(self.pop.unwrap_or(Note), 1.2),
+                Due::Pop if self.hover && matches!(self.pop, Some(Note | Game | Soon)) => self.popup(self.pop.unwrap_or(Note), 1.2),
                 Due::Pop if self.hover && self.pop == Some(Live) => self.popup(Live, 0.6),
                 Due::Pop if self.pop == Some(Shot) && self.shot_stays() => self.popup(Shot, 1.2),
                 // карточка ждёт человека неподвижно, кадр ради проверки не нужен
@@ -734,6 +736,7 @@ impl Isle {
             Live => self.events_size(),
             Game => (self.after_wide(), 82.0, 32.0),
             Shot => self.shot_size(),
+            Soon => (self.rain_wide(), 68.0, 30.0),
         };
         for (n, v) in self.views.iter_mut().enumerate() {
             v.show(now, n == self.scene as usize, still);
@@ -765,6 +768,7 @@ impl Isle {
             Live => Some(self.events_glow()),
             Game => Some(0xa98bff34),
             Shot => self.shot_glow(),
+            Soon => Some(0x6fb7ff34),
             Track => self.tune_glow(),
             Open if self.tab == Tab::Music => self.tune_glow(),
             _ => None,
@@ -1515,6 +1519,7 @@ impl Isle {
         match self.pop {
             Some(Note) => self.show(Tab::Notes),
             Some(Power) => self.show(Tab::Home),
+            Some(Soon) => self.show(Tab::Sky),
             Some(Vol) => self.show(Tab::Loud),
             Some(Done) if self.jot_size().is_some() => self.jot_body(),
             Some(Done) => self.focus_body(),

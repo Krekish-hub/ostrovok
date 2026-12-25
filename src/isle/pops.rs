@@ -252,6 +252,7 @@ impl Isle {
             },
             Device => self.gear_moves(),
             Game => t < 1.7,
+            Soon => t < 1.3,
             Done if self.focus_size().is_some() || self.jot_size().is_some() => t < 1.2,
             Open => self.tab == Tab::Notes && self.pops.roll.step(if self.still { 1.0 } else { dt }),
             Done => {

@@ -7,6 +7,8 @@ use crate::lang::L;
 use crate::paint::{mix, r, R, S, TEXT};
 use windows::Win32::UI::Input::KeyboardAndMouse::{VIRTUAL_KEY, VK_ESCAPE, VK_RETURN};
 
+mod rain;
+
 const BIG: S = TEXT.size(460).bold().show();
 const SMALL: S = TEXT.size(110);
 /// Высота карточки с часами или днями и строки с найденным местом.
@@ -18,6 +20,7 @@ const STALE: f64 = 3.0 * 3600e3;
 /// Номера дел.
 const BLINK: u8 = 0;
 const ASK: u8 = 1;
+const RAIN: u8 = 2;
 
 const GOLD: C = 0xffc93dff;
 const MOON: C = 0xd8deffff;
@@ -104,6 +107,8 @@ struct Now {
     at: f64,
     hours: Vec<Hour>,
     days: Vec<Day>,
+    /// Осадки по четвертям часа.
+    wet: Vec<rain::Wet>,
 }
 
 impl Now {
@@ -122,6 +127,7 @@ impl Now {
             at: v["at"].as_f64()?,
             hours: list("hours").iter().filter_map(|h| Some(Hour { h: n(h, "h")? as u32 % 24, v: n(h, "v")?, code: code(h)?, day: h["day"] == true })).collect(),
             days: list("days").iter().filter_map(|d| Some(Day { d: n(d, "d")? as usize % 7, max: n(d, "max")?, min: n(d, "min")?, code: code(d)? })).collect(),
+            wet: list("wet").iter().filter_map(rain::Wet::read).collect(),
         })
     }
 }
@@ -164,6 +170,7 @@ pub struct Sky {
     /// Найденное и для каких букв. None: ещё ищем.
     towns: Option<Vec<Town>>,
     net: bool,
+    rain: rain::Rain,
 }
 
 impl Isle {
@@ -203,6 +210,7 @@ impl Isle {
             "ok" => {
                 if let Some(n) = Now::read(v) {
                     (self.sky.now, self.sky.mood) = (Some(n), Mood::Wait);
+                    self.rain_plan();
                 }
             }
             "wait" => (self.sky.now, self.sky.mood) = (None, Mood::Wait),
@@ -224,6 +232,7 @@ impl Isle {
         match n {
             BLINK => self.live = true,
             ASK => self.ask(json!({"t": "sky", "do": "find", "text": self.sky.field.string().trim()})),
+            RAIN => self.rain_due(),
             _ => {}
         }
     }
@@ -319,6 +328,9 @@ impl Isle {
         self.sky_drop(false);
         self.store("sky", v);
         (self.sky.now, self.sky.mood, self.sky.pick, self.sky.towns) = (None, Mood::Wait, false, None);
+        // место другое, и дождь там свой
+        self.sky.rain = rain::Rain::default();
+        self.rain_plan();
         self.sky.field.set("");
         self.sky_ask(ask);
         self.go();
@@ -347,9 +359,9 @@ impl Isle {
 
     // ---------- рисунок ----------
 
-    /// Большой рисунок на странице движется, но не чаще 60 кадров.
+    /// Большой рисунок на странице и карточка дождя движутся, но не чаще 60 кадров.
     pub(super) fn sky_spin(&self) -> bool {
-        !self.still && !self.spot.covered && self.scene == Open && self.tab == Tab::Sky && self.sky_look() == Look::Full
+        !self.still && !self.spot.covered && (self.scene == Soon || self.scene == Open && self.tab == Tab::Sky && self.sky_look() == Look::Full)
     }
 
     pub(super) fn sky_tall(&self) -> f32 {

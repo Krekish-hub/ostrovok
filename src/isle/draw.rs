@@ -241,6 +241,7 @@ impl Isle {
                     let (w, h, _) = self.shot_size();
                     self.shot_view(p, own(w, h))
                 }
+                Soon => self.rain_view(p, own(self.rain_wide(), 68.0)),
             });
             p.pop();
         }

@@ -3,6 +3,7 @@
 //! Прогноз и поиск по названию: Open-Meteo (без ключа, некоммерческое использование, нужна ссылка рядом с данными).
 //! Название по координатам: BigDataCloud, их правила разрешают спрашивать только о месте самого компьютера.
 //! OpenStreetMap (Nominatim) сюда не брать: их правила запрещают встраивать общий сервер в такие программы.
+use crate::bar::when::Moment;
 use crate::{isle, log, sys, update, HIDDEN};
 use serde_json::{json, Value};
 use std::sync::atomic::Ordering;
@@ -245,7 +246,8 @@ fn located() -> Result<(f64, f64, f64), Fail> {
 fn forecast(s: &Spot) -> Result<Value, Fail> {
     let url = format!(
         "https://api.open-meteo.com/v1/forecast?latitude={}&longitude={}&current=temperature_2m,apparent_temperature,weather_code,is_day,wind_speed_10m\
-         &hourly=temperature_2m,weather_code,is_day&daily=weather_code,temperature_2m_max,temperature_2m_min&timezone=auto&forecast_days=6&forecast_hours=18&wind_speed_unit=ms",
+         &hourly=temperature_2m,weather_code,is_day&daily=weather_code,temperature_2m_max,temperature_2m_min&timezone=auto&forecast_days=6&forecast_hours=18&wind_speed_unit=ms\
+         &minutely_15=precipitation,weather_code&forecast_minutely_15=14",
         s.lat, s.lon
     );
     let mut v = read(&fetch("forecast", &url)?).ok_or(Fail::Net)?;
@@ -271,7 +273,25 @@ fn read(v: &Value) -> Option<Value> {
         .collect();
     (!hours.is_empty() && !days.is_empty()).then_some(())?;
     Some(json!({"t": "sky", "state": "ok", "v": round(&now["temperature_2m"])?, "feel": round(&now["apparent_temperature"])?, "code": code(&now["weather_code"])?,
-        "day": now["is_day"] == 1, "wind": round(&now["wind_speed_10m"]).unwrap_or(0), "hours": hours, "days": days}))
+        "day": now["is_day"] == 1, "wind": round(&now["wind_speed_10m"]).unwrap_or(0), "hours": hours, "days": days, "wet": wet(v)}))
+}
+
+/// Осадки по четвертям часа: начало (мс от 1.1.1970), миллиметры и код. Пусто: служба их не дала, погода верна и без них.
+fn wet(v: &Value) -> Vec<Value> {
+    let (part, east) = (&v["minutely_15"], v["utc_offset_seconds"].as_i64().unwrap_or(i64::MAX));
+    let list = |k: &str| part[k].as_array().map(|l| l.as_slice()).unwrap_or_default();
+    // служба подписывает четверть её концом
+    let from = |t: &Value| Some((stamp(t.as_str()?)?.checked_sub(east)? - 900) * 1000);
+    list("time").iter().zip(list("precipitation")).zip(list("weather_code")).filter_map(|((t, mm), code)| Some(json!([from(t)?, mm.as_f64()?, code.as_u64().unwrap_or(0)]))).collect()
+}
+
+/// Секунды от 1.1.1970 по часам на стене: «2026-12-25T18:15».
+fn stamp(t: &str) -> Option<i64> {
+    let (date, clock) = t.split_once('T')?;
+    let part = |t: &str, by: char| t.split(by).map(|p| p.parse::<i32>().ok()).collect::<Option<Vec<_>>>();
+    let ([year, month @ 1..=12, day @ 1..=31], [hour @ 0..=23, min @ 0..=59]) = (&part(date, '-')?[..], &part(clock, ':')?[..]) else { return None };
+    let (year, month, day) = (*year, *month, *day);
+    (1970..3000).contains(&year).then(|| Moment { year, month, day, ..Default::default() }.number() as i64 * 86400 + (hour * 3600 + min * 60) as i64)
 }
 
 /// День недели по дате «2026-12-25», 0: понедельник.
@@ -346,6 +366,22 @@ mod tests {
         v["hourly"]["time"][0] = json!("я");
         v["hourly"]["weather_code"][1] = json!(-5);
         assert!(read(&v).is_none());
+    }
+
+    /// Четверти часа: местное время службы переводим в общее, испорченные пропускаем.
+    #[test]
+    fn quarters() {
+        assert_eq!(["1970-01-01T00:00", "2026-12-25T18:15", "2028-02-29T23:59"].map(stamp), [Some(0), Some(1_798_222_500), Some(1_835_481_540)]);
+        assert_eq!(["", "2026-12-25", "2026-13-01T00:00", "2026-12-25T24:00", "2026-12-25T18", "99999999-1-1T0:0", "я-1-1T1:1"].map(stamp), [None; 7]);
+        let mut v = answer();
+        assert_eq!(read(&v).unwrap()["wet"], json!([]));
+        v["utc_offset_seconds"] = json!(10800);
+        v["minutely_15"] = json!({"time": ["2026-12-25T18:15", "x", "2026-12-25T18:45"], "precipitation": [0.0, 1.0, 0.4], "weather_code": [3, 61, null]});
+        let at = (1_798_222_500 - 10800 - 900) * 1000i64;
+        assert_eq!(read(&v).unwrap()["wet"], json!([[at, 0.0, 3], [at + 1_800_000, 0.4, 0]]));
+        v["minutely_15"]["precipitation"] = json!(null);
+        v["utc_offset_seconds"] = json!(null);
+        assert_eq!(read(&v).unwrap()["wet"], json!([]));
     }
 
     #[test]
