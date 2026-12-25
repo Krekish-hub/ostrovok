@@ -1,5 +1,7 @@
-//! Датчики для кружков: видеокарта NVIDIA (библиотека драйвера nvml.dll) и заполненность системного диска.
+//! Датчики для кружков: видеокарта NVIDIA (библиотека драйвера nvml.dll), остальные видеокарты (`card.rs`)
+//! и заполненность системного диска.
 //! Температуру процессора и кулеры корпуса Windows без драйвера с правами администратора не отдаёт.
+use crate::card::Card;
 use crate::sys::Flag;
 use crate::Msg;
 use serde_json::{json, Value};
@@ -33,7 +35,7 @@ struct Memory {
     used: u64,
 }
 
-struct Card {
+struct Nvml {
     dev: Dev,
     temp: unsafe extern "C" fn(Dev, u32, *mut u32) -> u32,
     fan: unsafe extern "C" fn(Dev, *mut u32) -> u32,
@@ -46,8 +48,8 @@ unsafe fn find<T: Copy>(lib: HMODULE, name: PCSTR) -> Option<T> {
     GetProcAddress(lib, name).map(|f| std::mem::transmute_copy(&f))
 }
 
-/// Первая видеокарта.
-fn card() -> Option<Card> {
+/// Первая видеокарта NVIDIA.
+fn card() -> Option<Nvml> {
     unsafe {
         let lib = LoadLibraryExW(w!("nvml.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32).ok()?;
         let init: unsafe extern "C" fn() -> u32 = find(lib, s!("nvmlInit_v2"))?;
@@ -56,7 +58,7 @@ fn card() -> Option<Card> {
         if init() != 0 || first(0, &mut dev) != 0 {
             return None;
         }
-        Some(Card {
+        Some(Nvml {
             dev,
             temp: find(lib, s!("nvmlDeviceGetTemperature"))?,
             fan: find(lib, s!("nvmlDeviceGetFanSpeed"))?,
@@ -70,7 +72,7 @@ fn percent(part: u64, all: u64) -> Option<u64> {
     (all > 0).then(|| (part * 100 + all / 2) / all)
 }
 
-impl Card {
+impl Nvml {
     /// Одна температура: в игре остальное не трогаем.
     fn warm(&self) -> Value {
         let mut n = 0;
@@ -103,14 +105,14 @@ pub fn serve() {
 
 /// Видеокарта через помощника. Библиотека драйвера занимает 20 МБ и навсегда остаётся в том процессе,
 /// который её открыл, поэтому открывает её отдельный процесс, и только пока показания нужны.
-pub struct Gpu {
+pub struct Helper {
     child: Child,
     to: ChildStdin,
     from: BufReader<ChildStdout>,
 }
 
-impl Gpu {
-    pub fn new() -> Option<Gpu> {
+impl Helper {
+    fn new() -> Option<Helper> {
         let root = std::env::var_os("SystemRoot")?;
         if !std::path::Path::new(&root).join("System32\\nvml.dll").exists() {
             return None;
@@ -118,16 +120,8 @@ impl Gpu {
         const NO_WINDOW: u32 = 0x0800_0000;
         let mut child = Command::new(std::env::current_exe().ok()?).arg("--sense").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).creation_flags(NO_WINDOW).spawn().ok()?;
         let (to, from) = (child.stdin.take()?, BufReader::new(child.stdout.take()?));
-        let mut gpu = Gpu { child, to, from };
-        gpu.read().is_some().then_some(gpu)
-    }
-
-    pub fn temp(&mut self) -> Option<u32> {
-        self.ask("t")?["temp"].as_u64().map(|t| t as u32)
-    }
-
-    fn read(&mut self) -> Option<Value> {
-        self.ask("")
+        let mut gpu = Helper { child, to, from };
+        gpu.ask("").is_some().then_some(gpu)
     }
 
     fn ask(&mut self, what: &str) -> Option<Value> {
@@ -138,10 +132,36 @@ impl Gpu {
     }
 }
 
-impl Drop for Gpu {
+impl Drop for Helper {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+    }
+}
+
+/// Видеокарта: NVIDIA через помощника, любая другая через саму Windows.
+pub enum Gpu {
+    Nvidia(Helper),
+    Other(Card),
+}
+
+impl Gpu {
+    pub fn new() -> Option<Gpu> {
+        Helper::new().map(Gpu::Nvidia).or_else(|| Card::new().map(Gpu::Other))
+    }
+
+    pub fn temp(&mut self) -> Option<u32> {
+        match self {
+            Gpu::Nvidia(h) => h.ask("t")?["temp"].as_u64().map(|t| t as u32),
+            Gpu::Other(c) => c.temp(),
+        }
+    }
+
+    fn read(&mut self) -> Option<Value> {
+        match self {
+            Gpu::Nvidia(h) => h.ask(""),
+            Gpu::Other(c) => Some(c.read()),
+        }
     }
 }
 
@@ -213,5 +233,6 @@ pub fn watch(p: EventLoopProxy<Msg>) {
 }
 
 pub fn probe() -> String {
-    read(&mut Video::default()).to_string()
+    let raw = Card::new().map_or("Windows не знает видеокарты".into(), |c| c.probe());
+    format!("{} ({raw})", read(&mut Video::default()))
 }

@@ -5,6 +5,7 @@ mod audio;
 mod band;
 mod bar;
 mod bright;
+mod card;
 mod cells;
 mod clips;
 mod days;
