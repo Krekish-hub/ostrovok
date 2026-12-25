@@ -1,12 +1,12 @@
 //! «Пуск» в островке: программы из списка Windows, открытые окна, питание и вызов по Alt + Пробел.
-use crate::{bar, bar::Pic, sys, tasks, Msg};
+use crate::{bar, bar::Pic, prefs, sys, tasks, Msg};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tao::event_loop::EventLoopProxy;
 use windows::core::{Interface, Result, BOOL, GUID, HSTRING, PWSTR};
 use windows::Win32::Foundation::*;
@@ -35,6 +35,9 @@ pub enum Cmd {
 
 /// Сторона значка для «Пуска» островка: 32 точки при масштабе 200 % и самом крупном размере из настроек. Мельче его ужимает сам островок.
 const SIDE: u32 = 80;
+/// Пока «Пуск» не открывали, значки готовим не спеша: после двух отдыхаем во столько раз дольше, чем работали.
+/// Первые из списка человек увидит сразу, как откроет, поэтому с ними живее.
+const REST: (usize, u32, u32) = (24, 3, 9);
 
 /// Имя, которое отдала оболочка, вместе с освобождением памяти.
 fn take(name: Result<PWSTR>) -> Option<String> {
@@ -393,6 +396,12 @@ fn power(what: &str) {
     }
 }
 
+/// Чьи значки готовить раньше: закреплённых по порядку, потом тех, кого чаще запускают. Остальные как были.
+fn sooner(all: &mut [&App], pins: &Value, used: &Value) {
+    let place = |a: &App| pins.as_array().and_then(|l| l.iter().position(|p| *p == a.id)).unwrap_or(usize::MAX);
+    all.sort_by_cached_key(|a| (place(a), std::cmp::Reverse(used[&a.id].as_u64().unwrap_or(0))));
+}
+
 pub fn watch(p: EventLoopProxy<Msg>, commands: Receiver<Cmd>) {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
@@ -415,10 +424,12 @@ pub fn watch(p: EventLoopProxy<Msg>, commands: Receiver<Cmd>) {
     };
     loop {
         speed(THREAD_PRIORITY_NORMAL);
+        let mut calm = false;
         let cmd = match queue.pop_front().map_or_else(|| commands.recv_timeout(wait), Ok) {
             Ok(c) => c,
             Err(RecvTimeoutError::Timeout) if known.is_empty() => {
                 speed(THREAD_PRIORITY_LOWEST);
+                calm = true;
                 Cmd::Open
             }
             Err(RecvTimeoutError::Timeout) => continue,
@@ -458,24 +469,41 @@ pub fn watch(p: EventLoopProxy<Msg>, commands: Receiver<Cmd>) {
                 }
                 let Ok(all) = apps() else { continue };
                 let names: Vec<_> = all.iter().map(|a| (a.id.clone(), a.name.clone())).collect();
-                if names == known {
-                    continue;
+                if names != known {
+                    say(json!({"t": "apps", "list": names.iter().map(|(id, name)| json!({"id": id, "name": name})).collect::<Vec<_>>()}));
+                    known = names;
                 }
-                let fresh: Vec<_> = all.iter().filter(|a| !known.iter().any(|(k, _)| *k == a.id)).collect();
-                say(json!({"t": "apps", "list": names.iter().map(|(id, name)| json!({"id": id, "name": name})).collect::<Vec<_>>()}));
-                for part in fresh.chunks(8) {
-                    // значков сотни, а щелчок по программе ждать их не должен
-                    while let Ok(c) = commands.try_recv() {
+                let mut fresh: Vec<_> = all.iter().filter(|a| !sent.contains_key(&a.id)).collect();
+                let kept = prefs::all();
+                let own = |k: &str| kept.get(k).cloned().unwrap_or_default();
+                sooner(&mut fresh, &own("pins"), &own("used"));
+                let (mut at, mut rest) = (0, Duration::ZERO);
+                'icons: while at < fresh.len() {
+                    // значков сотни, а щелчок ждать их не должен
+                    while let Ok(c) = commands.recv_timeout(std::mem::take(&mut rest)) {
                         match c {
-                            Cmd::Launch(id) if all.iter().any(|a| a.id == id) => launch(&id),
-                            c => queue.push_back(c),
+                            Cmd::Launch(id) if all.iter().any(|a| a.id == id) => {
+                                speed(THREAD_PRIORITY_NORMAL);
+                                launch(&id);
+                                if calm {
+                                    speed(THREAD_PRIORITY_LOWEST);
+                                }
+                            }
+                            // остальные значки доделаем следом, уже не отдыхая
+                            c => {
+                                let more = !matches!(c, Cmd::Open);
+                                queue.push_back(c);
+                                if more {
+                                    queue.push_back(Cmd::Open);
+                                }
+                                break 'icons;
+                            }
                         }
                     }
+                    let (from, t) = (at, Instant::now());
+                    at = fresh.len().min(at + if calm { 2 } else { 8 });
                     let mut list = Vec::new();
-                    for a in part {
-                        if sent.get(&a.id) == Some(&true) {
-                            continue;
-                        }
+                    for a in &fresh[from..at] {
                         let pic = pixels(&a.item, &[SIDE]).pop();
                         sent.insert(a.id.clone(), pic.is_some());
                         list.extend(pic.map(|p| (format!("app:{}", a.id), p)));
@@ -483,9 +511,9 @@ pub fn watch(p: EventLoopProxy<Msg>, commands: Receiver<Cmd>) {
                     if !list.is_empty() {
                         crate::isle::pics(list);
                     }
-                    std::thread::sleep(Duration::from_millis(15));
+                    let (few, brisk, slow) = REST;
+                    rest = if calm { (t.elapsed() * if at <= few { brisk } else { slow }).min(Duration::from_secs(2)) } else { Duration::from_millis(15) };
                 }
-                known = names;
             }
         }
     }
@@ -603,6 +631,21 @@ pub fn probe() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pinned_come_first() {
+        let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        let item = by_path(&std::env::var("SystemRoot").unwrap()).unwrap();
+        let all: Vec<_> = ["а", "б", "в", "г", "д"].map(|id| App { id: id.into(), name: id.into(), item: item.clone(), exe: None }).into();
+        let order = |pins: Value, used: Value| {
+            let mut l: Vec<_> = all.iter().collect();
+            sooner(&mut l, &pins, &used);
+            l.iter().map(|a| a.id.as_str()).collect::<String>()
+        };
+        assert_eq!(order(json!(["г", "нет такой", "б"]), json!({"д": 3, "в": 9, "б": 50})), "гбвда");
+        assert_eq!(order(Value::Null, Value::Null), "абвгд");
+        assert_eq!(order(json!(7), json!([1])), "абвгд");
+    }
 
     #[test]
     fn icons_of_any_side() {
