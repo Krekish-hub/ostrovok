@@ -59,7 +59,7 @@ impl Moment {
         Moment { year: t.wYear as i32, month: t.wMonth as i32, day: t.wDay as i32, hour: t.wHour as i32, min: t.wMinute as i32, sec: t.wSecond as i32, ms: t.wMilliseconds as i32 }
     }
     /// 2026-12-24T01:38:00
-    #[cfg(debug_assertions)]
+    #[cfg(any(debug_assertions, test))]
     pub fn of(t: &str) -> Option<Moment> {
         let n: Vec<i32> = t.split(['-', 'T', ':']).filter_map(|p| p.parse().ok()).collect();
         (n.len() == 6).then(|| Moment { year: n[0], month: n[1], day: n[2], hour: n[3], min: n[4], sec: n[5], ms: 0 })

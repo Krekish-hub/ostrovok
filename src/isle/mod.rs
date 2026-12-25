@@ -547,7 +547,7 @@ pub struct Isle {
     played: f64,
     tapped: f64,
     luck: u32,
-    #[cfg(debug_assertions)]
+    #[cfg(any(debug_assertions, test))]
     fixed: Option<Moment>,
     #[cfg(debug_assertions)]
     paces: Vec<f32>,
@@ -566,7 +566,7 @@ impl Isle {
             media: false, playing: false, alive: false, cover: None, bars: [0.2; 4], peak: 1.0, hearing: false,
             pops: Default::default(), tune: Default::default(), house: Default::default(), loud: Default::default(), launch: Default::default(), shelf: Default::default(), opts: Default::default(), yard: Default::default(), events: Default::default(), sky: Default::default(), games: Default::default(), hours: Default::default(), mods: Default::default(), focus: Default::default(), clip: Default::default(), jot: Default::default(), shot: Default::default(),
             pet: Pet::new("cloud", "none"), pet_on: true, out: false, love: Map::new(), stroked: (0.0, 0.0), played: -9.0, tapped: -9.0, luck: 0x9e3779b9 ^ std::process::id(),
-            #[cfg(debug_assertions)]
+            #[cfg(any(debug_assertions, test))]
             fixed: None,
             #[cfg(debug_assertions)]
             paces: Vec::new(),
@@ -590,7 +590,7 @@ impl Isle {
     }
 
     fn time(&self) -> Moment {
-        #[cfg(debug_assertions)]
+        #[cfg(any(debug_assertions, test))]
         if let Some(t) = self.fixed {
             return t;
         }
