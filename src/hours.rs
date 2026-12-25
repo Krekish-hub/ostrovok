@@ -154,7 +154,8 @@ pub fn wipe() {
     let mut fresh = FRESH.lock().unwrap();
     (fresh.sure, fresh.wait) = (Vec::new(), Vec::new());
     if !cfg!(test) {
-        let _ = std::fs::remove_file(file());
+        // и отложенную испорченную копию: стереть значит стереть
+        ["json", "bad"].iter().for_each(|end| drop(std::fs::remove_file(file().with_extension(end))));
     }
 }
 

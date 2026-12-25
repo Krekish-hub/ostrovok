@@ -50,32 +50,37 @@ fn file() -> PathBuf {
 }
 
 pub fn read() -> Vec<Game> {
+    load().unwrap_or_default()
+}
+
+/// None: файл есть, но сейчас не читается (его держит антивирус или резервная копия). Писать поверх нельзя, пропал бы весь год.
+fn load() -> Option<Vec<Game>> {
     // тестам настоящая история не нужна
     if cfg!(test) {
-        return Vec::new();
+        return Some(Vec::new());
     }
-    let Ok(text) = std::fs::read(file()) else { return Vec::new() };
-    match serde_json::from_slice(&text) {
-        Ok(v) => parse(&v),
-        Err(_) => {
-            // свет погас во время записи: откладываем в сторону, а не затираем
-            let _ = std::fs::rename(file(), file().with_extension("bad"));
-            Vec::new()
-        }
-    }
+    let text = match std::fs::read(file()) {
+        Ok(t) => t,
+        Err(e) => return (e.kind() == std::io::ErrorKind::NotFound).then(Vec::new),
+    };
+    serde_json::from_slice(&text).ok().map(|v| parse(&v)).or_else(|| {
+        // свет погас во время записи: откладываем в сторону, а не затираем
+        std::fs::rename(file(), file().with_extension("bad")).ok().map(|_| Vec::new())
+    })
 }
 
 pub fn wipe() {
     let _one = FILE.lock();
     if !cfg!(test) {
-        let _ = std::fs::remove_file(file());
+        // и отложенную испорченную копию: стереть значит стереть
+        ["json", "bad"].iter().for_each(|end| drop(std::fs::remove_file(file().with_extension(end))));
     }
 }
 
 /// Играли ещё `secs` секунд. `fresh`: игру только что открыли.
 pub fn add(path: &str, name: &str, secs: f64, hot: u32, fresh: bool) {
     let _one = FILE.lock();
-    let mut all = read();
+    let Some(mut all) = load() else { return };
     put(&mut all, path, name, Day { day: Moment::now().number(), secs, times: fresh as u32, hot });
     sys::keep(&file(), &pack(&all).to_string());
 }

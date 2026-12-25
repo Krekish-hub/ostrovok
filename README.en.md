@@ -15,6 +15,7 @@ Ostrovok (Russian “Островок”, “little island”) is a free, open s
 - Live events from your own scripts: `ostrovok.exe --live "Build" 40 "step 2 of 5"`, then `--live "Build" done` (or `fail`, `wait`, `on`, `off`)
 - A pet that lives in the capsule
 - Game history, off until you add it: how long and what you played by day, month and year. Full-screen games only, from five minutes
+- Screen time, off until you add it: how many hours each program was in use today, this week and this month. It stops counting when you step away and never reads window titles or websites
 - Modules (Settings → «Модули»): remove the parts you do not need. A removed part does not run at all, and its settings and records stay until you add it back
 
 Under a full-screen game everything hides and stops drawing.
@@ -37,7 +38,7 @@ The installer also registers the `.ostrov` file type, a small file with Ostrovok
 Ostrovok requests administrator rights for one action at a time, and Windows asks you each time: replacing Task Manager, changing a startup entry that belongs to all users, ending a process that runs with such rights, or opening a program as administrator.
 
 ## Privacy
-Ostrovok sends nothing about you without your consent. There are no accounts, ads or analytics. Settings, the log and the game history (if you add it) stay in `%LOCALAPPDATA%\Ostrovok`; game names never go to the log or the reports. Three features use the network:
+Ostrovok sends nothing about you without your consent. There are no accounts, ads or analytics. Settings, the log, the game history and the screen time (if you add them) stay in `%LOCALAPPDATA%\Ostrovok`; names of games and programs never go to the log or the reports. Three features use the network:
 - **Updates.** Shortly after the computer starts and every six hours Ostrovok asks github.com for a new release and downloads it from there. It sends no information about you. Installing updates without asking can be turned off in the settings.
 - **Diagnostic reports.** Off until you agree. Ostrovok asks at most twice a day and stops once you answer. It goes to the author once a day or after a crash through a Google Form and holds no names, window titles, files, programs or networks. You can read the report and withdraw consent in the settings.
   - The basic report holds the Windows version, CPU, memory, GPU, displays, appearance settings, a random computer number and the log (smoothness, load, crash codes; only Windows and graphics driver libraries are named in them).
@@ -57,7 +58,7 @@ Only files built from this repository are signed: `ostrovok.exe` and the install
 ## Build
 ```
 cargo build --release
-ISCC /DAppVersion=2.8.0 installer\ostrovok.iss
+ISCC /DAppVersion=2.9.0 installer\ostrovok.iss
 ```
 You need Rust (MSVC), Visual Studio Build Tools with C++ and Inno Setup 6.
 
