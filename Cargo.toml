@@ -2,6 +2,9 @@
 name = "ostrovok"
 version = "2.3.1"
 edition = "2021"
+license = "MIT"
+repository = "https://github.com/Krekish-hub/ostrovok"
+publish = false
 
 [dependencies]
 tao = { version = "0.38", default-features = false, features = ["rwh_06"] }

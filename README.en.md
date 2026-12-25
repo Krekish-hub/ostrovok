@@ -1,0 +1,60 @@
+# Ostrovok
+
+Ostrovok (Russian “Островок”, “little island”) is a free, open source desktop companion for Windows 10 (1809) and 11: a small capsule at the top of the screen in the spirit of Dynamic Island. It is written in Rust and draws natively with Direct2D, without a browser engine. The interface is in Russian. The project is not related to the travel service of the same name.
+
+[По-русски](README.md)
+
+## What it does
+- Capsule: clock, music controls, volume and brightness, timer, notifications, download progress, a microphone switch during calls, weather
+- Shelf: drop files on the capsule and drag them out later
+- Launcher: apps, open windows, files and Windows settings, a calculator and a unit converter
+- Optional dock instead of the taskbar, with window previews and a calendar
+- Optional file manager: tabs, search, thumbnails, quick look, archives
+- Optional task manager and live wallpapers
+- A pet that lives in the capsule
+
+Under a full-screen game everything hides and stops drawing.
+
+## Install and uninstall
+Download `ostrovok-setup-….exe` from the [latest release](https://github.com/Krekish-hub/ostrovok/releases/latest) and run it. It installs for the current user and needs no administrator rights.
+
+To uninstall, use Windows Settings → Apps → “Островок”. The uninstaller gives the taskbar, folders and Task Manager back to Windows and asks whether to delete the settings.
+
+## Changes to your system
+Nothing here happens without you turning it on, and every item can be turned off in the settings:
+- start with Windows (a checkbox in the installer, ticked by default);
+- the dock hides the Windows taskbar while Ostrovok is running;
+- folders open in Ostrovok’s file manager;
+- the Win key opens Ostrovok’s launcher;
+- Ostrovok’s task manager opens instead of the Windows one.
+
+Ostrovok requests administrator rights for one action at a time, and Windows asks you each time: replacing Task Manager, changing a startup entry that belongs to all users, ending a process that runs with such rights, or opening a program as administrator.
+
+## Privacy
+Ostrovok sends nothing about you without your consent. There are no accounts, ads or analytics. Settings and the log stay in `%LOCALAPPDATA%\Ostrovok`. Three features use the network:
+- **Updates.** Shortly after the computer starts and every six hours Ostrovok asks github.com for a new release and downloads it from there. It sends no information about you. Installing updates without asking can be turned off in the settings.
+- **Diagnostic reports.** Off until you agree; Ostrovok asks once. A report holds the Windows version, CPU, memory, GPU, displays, appearance settings, a random computer number and the log (smoothness, load, crashes). It holds no names, window titles, files, programs or networks. It goes to the author once a day or after a crash through a Google Form. You can read the report and withdraw consent in the settings.
+- **Weather.** Off until you turn it on. It sends coordinates rounded to about a kilometre, or the place name you search for, to open-meteo.com, and coordinates to bigdatacloud.net for the place name.
+
+Like any website, these services see the IP address a request comes from. The installer shows this policy (in Russian) before installation: [PRIVACY.md](PRIVACY.md).
+
+## Code signing policy
+Status: an application to SignPath Foundation is being prepared. Current releases are **not signed**. Once approved: Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org).
+
+- Committers and reviewers: [Krekish-hub](https://github.com/Krekish-hub)
+- Approvers: [Krekish-hub](https://github.com/Krekish-hub)
+
+Only files built from this repository are signed: `ostrovok.exe` and the installer. Releases are built by [GitHub Actions](.github/workflows/release.yml) on GitHub-hosted runners from a version tag. Third-party code is linked from source; no third-party binaries are shipped. Changes from other people are accepted only after review, and every signing request is approved by hand.
+
+## Build
+```
+cargo build --release
+ISCC /DAppVersion=2.3.1 installer\ostrovok.iss
+```
+You need Rust (MSVC), Visual Studio Build Tools with C++ and Inno Setup 6.
+
+## Security
+Please report vulnerabilities [privately on GitHub](https://github.com/Krekish-hub/ostrovok/security/advisories/new).
+
+## License
+[MIT](LICENSE). Libraries inside the program and their licenses: [THIRD-PARTY.txt](THIRD-PARTY.txt).

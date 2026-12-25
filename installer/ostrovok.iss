@@ -26,6 +26,8 @@ ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0.17763
 CloseApplications=no
 WizardStyle=modern
+; что уходит в интернет, человек видит до установки; при обновлении окон нет
+InfoBeforeFile=..\PRIVACY.md
 SetupIconFile=..\assets\ostrovok.ico
 UninstallDisplayIcon={app}\ostrovok.exe
 UninstallDisplayName=Островок
@@ -43,6 +45,8 @@ Name: "desktop"; Description: "Значок на рабочем столе"; Fla
 
 [Files]
 Source: "..\target\release\ostrovok.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion
+Source: "..\THIRD-PARTY.txt"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\Островок"; Filename: "{app}\ostrovok.exe"

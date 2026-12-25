@@ -63,7 +63,8 @@ jobs:
           $m = [regex]::Match($log, "(?ms)^## $([regex]::Escape($v))\s*\r?\n(.*?)(?=^## |\z)")
           $notes = $m.Groups[1].Value.Trim()
           if (-not $notes) { throw "В CHANGELOG.md нет раздела $v" }
-          $notes | Set-Content out\notes.md
+          # этого требуют условия SignPath Foundation: ссылка на странице, откуда скачивают
+          "$notes`n`n[Code signing policy](https://github.com/$env:GITHUB_REPOSITORY#code-signing-policy)" | Set-Content out\notes.md
           $first = ($notes -split "\r?\n")[0] -replace '^[-*]\s*', ''
           @{ version = $v; sha256 = (Get-FileHash "out\ostrovok-setup-$v.exe" -Algorithm SHA256).Hash.ToLower(); notes = $first } | ConvertTo-Json | Set-Content out\update.json
       - uses: actions/attest-build-provenance@96278af6caaf10aea03fd8d33a09a777ca52d62f # v3.2.0
