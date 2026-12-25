@@ -414,7 +414,10 @@ impl Isle {
         let open = t!("Открыть настройки Windows", "Open Windows settings");
         let line = |y: f32| r(a.x, a.y + y - draw::lift(TEXT), a.w, 16.9);
         if !self.pops.denied {
-            return p.text(t!("Новых уведомлений нет", "No new notifications"), TEXT.mid(), line(37.55), DIM);
+            // как и другие пустые страницы: значок, что здесь и чего ждать
+            p.icon(draw::BELL, r(a.mid().0 - 13.0, a.y + 9.0, 26.0, 26.0), DIM, 1.7);
+            p.text(t!("Новых уведомлений нет", "No new notifications"), TEXT.mid(), line(47.0), INK);
+            return p.text(t!("Здесь будут три последних", "The last three will show up here"), SMALL.mid(), line(67.0), DIM);
         }
         p.text(t!("Windows не даёт читать уведомления", "Windows doesn’t let us read notifications"), TEXT.mid(), line(14.55), DIM);
         let w = p.exact(open, TEXT) + 30.0;
