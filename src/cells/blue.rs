@@ -83,10 +83,8 @@ pub fn battery(whole: GUID) -> Option<u8> {
 
 /// Мышь или клавиатура. Многие мыши Windows видит и клавиатурой тоже: так у них работают боковые кнопки.
 fn sort(name: &str, mouse: bool, keys: bool) -> Option<Kind> {
-    let name = name.to_lowercase();
-    let says = |list: &[&str]| list.iter().any(|w| name.contains(w));
     match (mouse, keys) {
-        (true, true) if says(&["keyboard", "keys", "клавиат", " kb"]) => Some(Kind::Keys),
+        (true, true) if super::keyboard(name) => Some(Kind::Keys),
         (true, _) => Some(Kind::Mouse),
         (_, true) => Some(Kind::Keys),
         _ => None,

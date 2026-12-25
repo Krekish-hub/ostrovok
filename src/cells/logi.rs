@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 const NAME: u16 = 0x0005;
 /// Возможности, которые знают заряд: от точной к грубой.
 const POWER: [u16; 4] = [0x1004, 0x1000, 0x1001, 0x1F20];
-/// Наша метка в вопросе: по ней отличаем свои ответы от ответов программе Logitech.
-const MARK: u8 = 0x0B;
+/// Наша метка в вопросе: по ней отличаем свои ответы от ответов программе Logitech. Чужие метки: 1, 7, 8, A, B, C, D, F.
+const MARK: u8 = 0x0E;
 
 #[derive(Debug, PartialEq)]
 enum Reply {
@@ -83,7 +83,7 @@ fn power(id: u16, d: &[u8; 16]) -> Option<(u8, bool)> {
             // старые модели процентов не знают, только ступень
             let v = match (d[0], d[1]) {
                 (1..=100, _) => d[0],
-                (0, s) if s & 8 != 0 => 90,
+                (0, s) if s & 8 != 0 => 100,
                 (0, s) if s & 4 != 0 => 50,
                 (0, s) if s & 2 != 0 => 20,
                 (0, s) if s & 1 != 0 => 5,
@@ -91,8 +91,8 @@ fn power(id: u16, d: &[u8; 16]) -> Option<(u8, bool)> {
             };
             Some((v, (1..=3).contains(&d[2])))
         }
-        // пока заряжается, часть моделей процент не сообщает
-        0x1000 => (1..=100).contains(&d[0]).then(|| (d[0], (1..=4).contains(&d[2]))),
+        // пока заряжается, часть моделей процент не сообщает: тогда ноль
+        0x1000 => (d[0] <= 100).then(|| (if d[2] == 3 { 100 } else { d[0] }, (1..=4).contains(&d[2]))),
         0x1001 => (2500..=5000).contains(&mv).then(|| (by_volts(mv), d[2] & 0x80 != 0 && d[2] & 7 < 2)),
         0x1F20 => (d[2] & 1 != 0 && (2500..=5000).contains(&mv)).then(|| (by_volts(mv), d[2] & 2 != 0)),
         _ => None,
@@ -117,7 +117,7 @@ fn question(long: (&Port, usize), short: Option<(&Port, usize)>, slot: u8, featu
         return Reply::Silent;
     }
     let start = Instant::now();
-    while start.elapsed() < Duration::from_millis(500) {
+    while start.elapsed() < Duration::from_millis(1500) {
         // ответы приходят в длинный канал, а отказы приёмника в короткий
         for (port, len, ms) in [Some((long.0, long.1, 40)), short.map(|s| (s.0, s.1, 5))].into_iter().flatten() {
             if let Some(r) = port.hear(len, ms).and_then(|got| reply(&got, slot, feature, act)) {
@@ -129,12 +129,14 @@ fn question(long: (&Port, usize), short: Option<(&Port, usize)>, slot: u8, featu
 }
 
 fn own(f: &Face, usage: u16, len: usize) -> bool {
-    f.vid == 0x046D && (f.page == 0xFF00 && f.usage == usage || f.page == 0xFF43 && f.usage & 0xFF == usage) && (f.input, f.output) == (len, len) && !f.air()
+    // 0800–09FF это камеры, некоторые от вопросов виснут. 17EF:6042 тот же приёмник под маркой Lenovo
+    let theirs = f.vid == 0x046D && !(0x0800..0x0A00).contains(&f.pid) || (f.vid, f.pid) == (0x17EF, 0x6042);
+    theirs && (f.page == 0xFF00 && f.usage == usage || f.page == 0xFF43 && f.usage & 0xFF == usage) && (f.input, f.output) == (len, len) && !f.air()
 }
 
 pub fn read(all: &[Face]) -> Vec<Cell> {
     /// Кто за каким приёмником: спящая вещь о себе не расскажет.
-    static KNOWN: Mutex<Option<HashMap<(String, u8), (Kind, String)>>> = Mutex::new(None);
+    static KNOWN: Mutex<Option<HashMap<(String, u8), (Kind, String, u8)>>> = Mutex::new(None);
     let mut known = KNOWN.lock().unwrap_or_else(|e| e.into_inner());
     let known = known.get_or_insert_default();
     let mut out = Vec::new();
@@ -143,22 +145,25 @@ pub fn read(all: &[Face]) -> Vec<Cell> {
         let Some(long) = talk(&f.path) else { continue };
         let short = all.iter().find(|s| own(s, 1, 7) && s.whole() == whole).and_then(|s| talk(&s.path));
         // у приёмников номера C5xx, за каждым до шести вещей; по проводу вещь одна
-        let slots = if f.pid >> 8 == 0xC5 { 1..=6 } else { 0xFF..=0xFF };
+        let slots = if f.pid >> 8 == 0xC5 || f.vid == 0x17EF { 1..=6 } else { 0xFF..=0xFF };
         for slot in slots {
             let mut ask = |feature, act, more| question((&long, 20), short.as_ref().map(|s| (s, 7)), slot, feature, act, more);
             let key = (whole.clone(), slot);
-            let state = match level(&mut ask) {
-                Ok(Some((v, on))) => State::Level(v, on),
+            let heard = match level(&mut ask) {
                 Ok(None) => continue,
-                Err(_) => State::Asleep,
+                Ok(v) => v,
+                Err(_) => None,
             };
             // за это место мог сесть кто-то другой: пока вещь не спит, спрашиваем имя заново
-            if state != State::Asleep {
-                if let Some(who) = about(&mut ask) {
-                    known.insert(key.clone(), who);
+            if let Some((v, _)) = heard {
+                if let Some((kind, name)) = about(&mut ask) {
+                    let last = known.get(&key).filter(|k| k.1 == name).map_or(0, |k| k.2);
+                    known.insert(key.clone(), (kind, name, if v > 0 { v } else { last }));
                 }
             }
-            if let Some((kind, name)) = known.get(&key).cloned() {
+            if let Some((kind, name, last)) = known.get(&key).cloned() {
+                // заряжается, но сколько, не говорит: показываем, сколько было
+                let state = heard.filter(|_| last > 0).map_or(State::Asleep, |(v, on)| State::Level(if v > 0 { v } else { last }, on));
                 out.push(Cell { kind, name, state });
             }
         }
@@ -213,9 +218,9 @@ mod tests {
 
     #[test]
     fn powers() {
-        assert_eq!(power(0x1004, &start(&[0, 8, 1])), Some((90, true)));
+        assert_eq!(power(0x1004, &start(&[0, 8, 1])), Some((100, true)));
         assert_eq!(power(0x1000, &start(&[50, 30, 0])), Some((50, false)));
-        assert_eq!(power(0x1000, &start(&[0, 0, 1])), None);
+        assert_eq!((power(0x1000, &start(&[0, 0, 1])), power(0x1000, &start(&[0, 0, 3]))), (Some((0, true)), Some((100, true))));
         assert_eq!(power(0x1001, &start(&[0x10, 0x68, 0x80])), Some((100, true)));
         assert_eq!(power(0x1001, &start(&[0x0E, 0xD8, 0])), Some((40, false)));
         assert_eq!(power(0x1F20, &start(&[0x0F, 0, 0])), None, "наушники выключены");
@@ -225,11 +230,12 @@ mod tests {
     #[test]
     fn replies() {
         let mut long = [0u8; 20];
-        long[..7].copy_from_slice(&[0x11, 1, 6, 0x1B, 64, 4, 0]);
+        long[..7].copy_from_slice(&[0x11, 1, 6, 0x1E, 64, 4, 0]);
         assert_eq!(reply(&long, 1, 6, 1), Some(Reply::Good(start(&[64, 4]))));
         assert_eq!(reply(&long, 2, 6, 1), None, "ответ от другой вещи");
         long[3] = 0x1D;
         assert_eq!(reply(&long, 1, 6, 1), None, "ответ программе Logitech");
-        assert_eq!(reply(&[0x10, 1, 0x8F, 0, 0x0B, 9, 0], 1, 0, 0), Some(Reply::Refused(9)));
+        // настоящий отказ спящей вещи, с нашей меткой
+        assert_eq!(reply(&[0x10, 1, 0x8F, 0, 0x0E, 9, 0], 1, 0, 0), Some(Reply::Refused(9)));
     }
 }

@@ -20,12 +20,6 @@ fn info_33(got: &[u8]) -> Level {
     (sum == got[32] && (1..=100).contains(&data[9])).then(|| (data[9], data[8] == 1))
 }
 
-/// AJ139 Pro: отчёт 17 байт, команда 4, сумма дополняет до 55.
-fn power_17(got: &[u8]) -> Level {
-    let sum = got[..16].iter().fold(0x55u8, |a, b| a.wrapping_sub(*b));
-    (got[0] == 9 && got[1] == 4 && got[2] == 0 && sum == got[16] && got[6] <= 100).then(|| (got[6], got[7] != 0))
-}
-
 /// AJ159 NL: отчёт 64 байта, команда 5.
 fn info_64(got: &[u8]) -> Level {
     (got[0] == 6 && got[1] == 5 && (1..=100).contains(&got[13])).then(|| (got[13], got[14] == 1))
@@ -86,15 +80,6 @@ fn ask_65(f: &Face) -> Level {
     port.send(&[0, 0x55, 0x30, 0xA5, 0x2E, 0x2E], 65).then(|| port.answer(65, info_65))?
 }
 
-/// У AJ139 Pro спрашивают в одном канале, а отвечают в другом.
-fn ask_17(all: &[&Face]) -> Option<Level> {
-    let ear = all.iter().find(|f| f.page == 0xFF01 && f.input == 17)?;
-    let mouth = all.iter().find(|f| f.page == 0xFF02 && f.usage == 2 && f.feature == 17)?;
-    let mut ask = [0u8; 17];
-    (ask[0], ask[1], ask[16]) = (8, 4, 0x49);
-    Some(talk(&ear.path).zip(talk(&mouth.path)).and_then(|(ear, mouth)| mouth.set_feature(&ask, 17).then(|| ear.answer(17, power_17))?))
-}
-
 /// None: таких приёмников нет. Some(None): есть, но мышь молчит.
 fn level(all: &[Face]) -> Option<Level> {
     let mut seen = false;
@@ -113,11 +98,7 @@ fn level(all: &[Face]) -> Option<Level> {
         .or_else(|| first(&|f| is(f, &[(0x248A, 0x5B2F)]) && f.feature == 33, ask_feature))
         .or_else(|| first(&|f| is(f, &[(0xA8A4, 0x2255)]) && (f.page, f.usage) == (0xFF01, 0x10) && (f.input, f.output) == (65, 65), ask_65))
         .or_else(|| first(&|f| is(f, &[(0xA8A5, 0x2255)]) && (f.page, f.usage) == (0xFF01, 0x10) && (f.input, f.output) == (65, 65), ask_65));
-    if known.is_some() {
-        return Some(known);
-    }
-    let compx: Vec<&Face> = all.iter().filter(|f| is(f, &[(0x25A7, 0xFA7B), (0x25A7, 0xFA7C)])).collect();
-    ask_17(&compx).or(seen.then_some(None))
+    known.map(Some).or(seen.then_some(None))
 }
 
 pub fn read(all: &[Face]) -> Vec<Cell> {
@@ -130,14 +111,6 @@ mod tests {
 
     #[test]
     fn answers() {
-        // настоящий ответ AJ139 Pro из описания протокола
-        let mut p = [0u8; 17];
-        p[..8].copy_from_slice(&[9, 4, 0, 0, 0, 2, 0x64, 0]);
-        p[16] = 0xE2;
-        assert_eq!(power_17(&p), Some((100, false)));
-        p[6] = 50;
-        assert_eq!(power_17(&p), None); // сумма не сошлась
-
         let mut i = [0u8; 33];
         (i[1], i[4], i[13], i[14]) = (0x10, 11, 1, 73);
         i[32] = 74;

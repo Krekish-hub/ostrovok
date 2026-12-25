@@ -1,4 +1,5 @@
 //! Служебные каналы USB-устройств (HID): какие есть и как с ними переговорить, не дожидаясь спящих.
+use std::time::{Duration, Instant};
 use windows::core::PCWSTR;
 use windows::Win32::Devices::DeviceAndDriverInstallation::*;
 use windows::Win32::Devices::HumanInterfaceDevice::*;
@@ -39,6 +40,15 @@ impl Face {
         let mut bits = self.path.split('#');
         let (_, id, node) = (bits.next(), bits.next().unwrap_or(""), bits.next().unwrap_or(""));
         format!("{}#{}", &id[..id.find("&col").unwrap_or(id.len())], &node[..cut(node)])
+    }
+
+    pub fn is(&self, vid: u16, pids: &[u16]) -> bool {
+        self.vid == vid && pids.contains(&self.pid)
+    }
+
+    /// Служебный канал с такими длинами сообщений.
+    pub fn own(&self, input: usize, output: usize) -> bool {
+        self.page >= 0xFF00 && (self.input, self.output) == (input, output)
     }
 
     /// Через Bluetooth, а не через приёмник и не по проводу.
@@ -90,6 +100,11 @@ fn open(path: &str, access: u32, flags: FILE_FLAGS_AND_ATTRIBUTES) -> Option<Por
 /// Канал, из которого можно читать с ограничением по времени: спящее устройство не отвечает вовсе.
 pub fn talk(path: &str) -> Option<Port> {
     open(path, GENERIC_READ.0 | GENERIC_WRITE.0, FILE_FLAG_OVERLAPPED)
+}
+
+/// Канал, который только слушаем: вещь сама рассказывает о заряде.
+pub fn listen(path: &str) -> Option<Port> {
+    open(path, GENERIC_READ.0, FILE_FLAG_OVERLAPPED)
 }
 
 /// Канал только для отчётов свойств. Каналы мыши и клавиатуры Windows читать не даёт, а свойства отдаёт и так.
@@ -147,8 +162,26 @@ impl Port {
     }
 
     /// Ждём свой ответ: в канал приходят и чужие сообщения.
-    pub fn answer<T>(&self, len: usize, good: impl Fn(&[u8]) -> Option<T>) -> Option<T> {
-        (0..12).find_map(|_| self.hear(len, 250).and_then(|got| good(&got)))
+    pub fn answer<T>(&self, len: usize, good: impl FnMut(&[u8]) -> Option<T>) -> Option<T> {
+        self.wait(len, 3000, good)
+    }
+
+    /// То же, но не дольше `ms`.
+    pub fn wait<T>(&self, len: usize, ms: u64, mut good: impl FnMut(&[u8]) -> Option<T>) -> Option<T> {
+        let end = Instant::now() + Duration::from_millis(ms);
+        loop {
+            let left = end.saturating_duration_since(Instant::now()).as_millis() as u32;
+            if left == 0 {
+                return None;
+            }
+            match self.hear(len, left) {
+                Some(got) => if let Some(v) = good(&got) {
+                    return Some(v);
+                },
+                // отказ сразу, а не по времени: устройство вынули, крутиться незачем
+                None => std::thread::sleep(Duration::from_millis(20)),
+            }
+        }
     }
 
     /// Одно сообщение, если придёт за `ms`.

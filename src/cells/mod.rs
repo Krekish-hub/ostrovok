@@ -12,8 +12,11 @@ use tao::event_loop::EventLoopProxy;
 
 mod ajazz;
 pub mod blue;
+mod compx;
 mod hid;
 mod logi;
+mod mice;
+mod razer;
 
 use hid::Face;
 
@@ -56,10 +59,26 @@ pub struct Cell {
 
 /// Семейство: смотрит на подключённые каналы и спрашивает только свои.
 type Family = fn(&[Face]) -> Vec<Cell>;
-const FAMILIES: [(&str, Family); 3] = [("AJAZZ", ajazz::read), ("Logitech", logi::read), ("Bluetooth", blue::read)];
+const FAMILIES: [(&str, Family); 6] = [("AJAZZ", ajazz::read), ("CompX", compx::read), ("Logitech", logi::read), ("Razer", razer::read), ("мыши", mice::read), ("Bluetooth", blue::read)];
+
+/// По имени от завода: за одинаковыми приёмниками бывают и мыши, и клавиатуры.
+fn keyboard(name: &str) -> bool {
+    let name = name.to_lowercase();
+    ["keyboard", "keys", "клавиат", " kb"].iter().any(|w| name.contains(w))
+}
 
 fn ask(faces: &[Face]) -> Vec<(&'static str, Cell)> {
-    FAMILIES.iter().flat_map(|(name, read)| read(faces).into_iter().map(move |c| (*name, c))).collect()
+    FAMILIES.iter().flat_map(|(name, read)| read(faces).into_iter().map(move |c| (*name, sober(c)))).collect()
+}
+
+/// Ноль без зарядки почти у всех значит «сплю», а не «села».
+fn sober(c: Cell) -> Cell {
+    let state = match c.state {
+        State::Level(0, false) => State::Asleep,
+        State::Level(v, on) => State::Level(v.min(100), on),
+        other => other,
+    };
+    Cell { state, ..c }
 }
 
 /// Что сказать островку о вещах одного вида. Их бывает и две: важнее та, что сядет раньше.
