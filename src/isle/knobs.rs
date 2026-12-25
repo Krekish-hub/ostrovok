@@ -15,6 +15,8 @@ const SMALL: S = TEXT.size(110);
 /// Строка с подсказкой и без неё.
 const TALL: f32 = 40.0;
 const LOW: f32 = 31.0;
+/// Раздел: при такой высоте под последним видно «Язык», а не обрезок от него, и понятно, что список едет.
+const PART: f32 = 29.0;
 /// Просвет, который отделяет общее от разделов, и место под последней строкой.
 const GAP: f32 = 11.0;
 const FOOT: f32 = 14.0;
@@ -212,7 +214,7 @@ impl Knob {
     fn tall(&self) -> f32 {
         match self.how {
             Own(h) => h,
-            Go(to, ..) if self.at == Tab::Settings && to != Tab::Settings => LOW,
+            Go(to, ..) if self.at == Tab::Settings && to != Tab::Settings => PART,
             _ if self.key == "update" || self.key == "hide" || !self.hint.is_empty() => TALL,
             _ => LOW,
         }
