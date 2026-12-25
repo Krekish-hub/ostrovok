@@ -4,6 +4,7 @@ use super::tune::line;
 use super::ui::{Key, Kind, Part, Skin, MAIN, PLAIN};
 use super::*;
 use crate::paint::{r, R, S, TEXT};
+use crate::lang::L;
 use crate::view::window::quiet;
 use std::sync::OnceLock;
 use windows::core::PCWSTR;
@@ -12,7 +13,7 @@ use windows::Win32::Media::Audio::{PlaySoundW, SND_ASYNC, SND_MEMORY, SND_NODEFA
 /// Крупные часы и таймер.
 const BIG: S = TEXT.size(460).bold().num().show();
 /// Готовые времена, минуты.
-const READY: [(u32, &str); 5] = [(1, "1 мин"), (5, "5 мин"), (15, "15 мин"), (25, "25 мин"), (60, "1 час")];
+const READY: [(u32, L); 5] = [(1, L("1 мин", "1 min")), (5, L("5 мин", "5 min")), (15, L("15 мин", "15 min")), (25, L("25 мин", "25 min")), (60, L("1 час", "1 hour"))];
 /// Часы вместе с датой.
 const LEFT: f32 = 68.9;
 
@@ -288,15 +289,15 @@ impl Isle {
         // справа налево: главная кнопка, левее её остальные
         let (y, end) = (a.y + 8.0, a.right());
         let (main, name) = match timer {
-            None => ("start", "Старт"),
-            Some(t) => ("pause", if t.paused.is_some() { "Дальше" } else { "Пауза" }),
+            None => ("start", t!("Старт", "Start")),
+            Some(t) => ("pause", if t.paused.is_some() { t!("Дальше", "Resume") } else { t!("Пауза", "Pause") }),
         };
         let wide = p.exact(name, MAIN.s) + 30.0;
         self.pill(p, key(main, 0), r(end - wide, y, wide, 36.0), name, MAIN);
         let end = end - wide - 8.0;
         if timer.is_some() {
-            let wide = p.exact("Сброс", TEXT) + 30.0;
-            self.pill(p, key("reset", 0), r(end - wide, y, wide, 36.0), "Сброс", PLAIN);
+            let wide = p.exact(t!("Сброс", "Reset"), TEXT) + 30.0;
+            self.pill(p, key("reset", 0), r(end - wide, y, wide, 36.0), t!("Сброс", "Reset"), PLAIN);
         } else {
             for (n, sign) in ["−", "+"].into_iter().enumerate() {
                 self.pill(p, key("step", n), r(end - 80.0 + 44.0 * n as f32, y, 36.0, 36.0), sign, Skin { s: TEXT.size(180), ..PLAIN });
@@ -304,17 +305,17 @@ impl Isle {
         }
         let wide = (a.w - 32.0) / 5.0;
         for (n, (_, name)) in READY.into_iter().enumerate() {
-            self.pill(p, key("ready", n), r(a.x + (wide + 8.0) * n as f32, a.y + 66.0, wide, 36.0), name, PLAIN);
+            self.pill(p, key("ready", n), r(a.x + (wide + 8.0) * n as f32, a.y + 66.0, wide, 36.0), &name, PLAIN);
         }
         let asks = self.ui.tw(key("start", 0), 3, self.focus_asks(Part::Home) as u8 as f32, 0.2, EASE);
-        for (text, c, seen) in [("Звук, когда время выйдет", INK, 1.0 - 2.0 * asks), ("Нажмите ещё раз: таймер заменит фокус", AMBER, 2.0 * asks - 1.0)] {
+        for (text, c, seen) in [(t!("Звук, когда время выйдет", "A sound when the time is up"), INK, 1.0 - 2.0 * asks), (t!("Нажмите ещё раз: таймер заменит фокус", "Press again: the timer replaces focus"), AMBER, 2.0 * asks - 1.0)] {
             if seen > 0.0 {
                 ui::say(p, text, TEXT, r(a.x, a.y + 111.0, 300.0, 26.0), ui::fade(c, seen));
             }
         }
         self.switch(p, key("sound", 0), (a.right(), a.y + 124.0), self.flag("sound", true));
         let mut y = a.y + 147.0;
-        for (on, text, name, button) in [(self.focus_on(), "Круги работы и отдыха", "focus", "Фокус"), (self.jot_on(), "Дела и напоминания", "jot", "Заметки")] {
+        for (on, text, name, button) in [(self.focus_on(), t!("Круги работы и отдыха", "Rounds of work and rest"), "focus", t!("Фокус", "Focus")), (self.jot_on(), t!("Дела и напоминания", "To-dos and reminders"), "jot", t!("Заметки", "Notes"))] {
             if on {
                 self.label(p, r(a.x, y + 1.0, 260.0, 26.0), text);
                 let wide = p.exact(button, TEXT) + 26.0;

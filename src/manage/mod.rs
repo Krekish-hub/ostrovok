@@ -1,9 +1,12 @@
 //! Диспетчер задач: своё окно в своём процессе, без веб-страницы. Закрыли, и от него ничего не остаётся.
 //! Данные собирает `tasks::watch` в отдельном потоке, здесь то, что с ними происходит на экране.
 mod draw;
+#[cfg(test)]
+mod film;
 mod window;
 
 use crate::field::Field;
+use crate::lang::{cent, point, L};
 use crate::paint::{Card, Glide, Paint, C, R};
 use crate::startup;
 use crate::tasks::Cmd;
@@ -23,7 +26,7 @@ const AUTO: f32 = 52.0;
 /// Сколько замеров помнит график.
 const POINTS: usize = 60;
 /// Кнопка рядом со словами «Островок закрыт».
-const WAKE: &str = "Открыть снова";
+const WAKE: L = L("Открыть снова", "Open again");
 /// Столько ждём второго нажатия на «Завершить».
 const SURE: Duration = Duration::from_millis(3500);
 
@@ -287,20 +290,20 @@ pub struct View {
 
 fn size(b: f64) -> String {
     if b >= 1_073_741_824.0 {
-        format!("{:.1} ГБ", b / 1_073_741_824.0).replace('.', ",")
+        point(f!("{:.1} ГБ", "{:.1} GB", b / 1_073_741_824.0))
     } else if b >= 1_048_576.0 {
-        format!("{} МБ", (b / 1_048_576.0).round())
+        f!("{} МБ", "{} MB", (b / 1_048_576.0).round())
     } else {
-        format!("{} КБ", (b / 1024.0).round())
+        f!("{} КБ", "{} KB", (b / 1024.0).round())
     }
 }
 
 fn pace(b: f64) -> String {
-    if b < 1024.0 { "0".into() } else { size(b) + "/с" }
+    if b < 1024.0 { "0".into() } else { size(b) + t!("/с", "/s") }
 }
 
 fn percent(v: f32) -> String {
-    format!("{v:.1} %").replace('.', ",")
+    point(cent(format_args!("{v:.1}")))
 }
 
 /// 5 432: тысячи отделены неразрывным пробелом.
@@ -309,7 +312,7 @@ fn thousands(n: u64) -> String {
     let mut out = String::new();
     for (i, c) in s.chars().enumerate() {
         if i > 0 && (s.len() - i) % 3 == 0 {
-            out.push('\u{a0}');
+            out.push(if crate::lang::en() { ',' } else { '\u{a0}' });
         }
         out.push(c);
     }
@@ -372,7 +375,7 @@ impl View {
         View {
             h, p: None, card: None, glass, calm, w, tall, scale, to, icons, place: place.try_into().ok(), full: v["full"] == true,
             about: Default::default(), last_say: Value::Null, groups: Vec::new(),
-            cards: vec![card("Процессор", 0x5ac8faff), card("Память", 0xb79cffff), card("Видеокарта", 0x3ddc75ff), card("Диск", 0xffa630ff), card("Сеть", 0xff7eb6ff)],
+            cards: vec![card(t!("Процессор", "CPU"), 0x5ac8faff), card(t!("Память", "Memory"), 0xb79cffff), card(t!("Видеокарта", "GPU"), 0x3ddc75ff), card(t!("Диск", "Disk"), 0xffa630ff), card(t!("Сеть", "Network"), 0xff7eb6ff)],
             big: None, big_was: 0, big_k: Glide::at(0.0), big_bmp: None, big_drawn: 0.0, slid: None,
             kind: 0, by: 1, find: Field::default(), typed: String::new(), focus: Focus::List, open: HashSet::new(), order: Vec::new(), hold: false, lines: Vec::new(), count: 0, empty: false,
             autos: Vec::new(), booted: false, scroll: Default::default(), sel: [None, None], page: Glide::at(0.0), pill: (Glide::at(0.0), Glide::at(0.0), false),
@@ -421,7 +424,7 @@ impl View {
                 self.ours = v["ours"].as_bool();
                 self.ours_k = Glide::at((self.ours == Some(true)) as u8 as f32);
                 if v["old"] == true {
-                    self.say("Замену диспетчера Windows пора обновить", Some("Обновить"));
+                    self.say(t!("Замену диспетчера Windows пора обновить", "The Task Manager replacement needs an update"), Some(t!("Обновить", "Update")));
                 }
             }
             "list" => self.listed(v),
@@ -433,7 +436,7 @@ impl View {
                     a.on = (v["on"] == true) == ok;
                 }
                 if !ok {
-                    self.say("Не изменено: Windows не разрешила", None);
+                    self.say(t!("Не изменено: Windows не разрешила", "Not changed: Windows didn’t allow it"), None);
                 }
             }
             "ours" => {
@@ -441,16 +444,16 @@ impl View {
                 let on = v["on"] == true;
                 self.ours = Some(on);
                 self.say(
-                    if v["on"] != v["want"] { "Не изменено: Windows не разрешила" }
-                    else if on { "Готово: Ctrl + Shift + Esc открывает этот диспетчер" }
-                    else { "Готово: снова открывается диспетчер Windows" }, None);
+                    if v["on"] != v["want"] { t!("Не изменено: Windows не разрешила", "Not changed: Windows didn’t allow it") }
+                    else if on { t!("Готово: Ctrl + Shift + Esc открывает этот диспетчер", "Done: Ctrl + Shift + Esc opens this task manager") }
+                    else { t!("Готово: снова открывается диспетчер Windows", "Done: the Windows Task Manager opens again") }, None);
             }
             "end" if v["denied"].as_u64().unwrap_or(0) > 0 => {
-                self.say(if v["done"].as_u64().unwrap_or(0) > 0 { "Завершено не всё" } else { "Нужны права администратора" }, Some("Завершить с ними"));
+                self.say(if v["done"].as_u64().unwrap_or(0) > 0 { t!("Завершено не всё", "Not everything was ended") } else { t!("Нужны права администратора", "Administrator rights needed") }, Some(t!("Завершить с ними", "End with them")));
             }
-            "end" if v["own"] == true => self.say("Островок закрыт", Some(WAKE)),
-            "end" => self.say("Завершено", None),
-            "force" => self.say(if v["ok"] == true { "Завершено" } else { "Завершить не получилось" }, None),
+            "end" if v["own"] == true => self.say(t!("Островок закрыт", "Ostrovok is closed"), Some(WAKE.t())),
+            "end" => self.say(t!("Завершено", "Ended"), None),
+            "force" => self.say(if v["ok"] == true { t!("Завершено", "Ended") } else { t!("Завершить не получилось", "Couldn’t end it") }, None),
             _ => {}
         }
     }
@@ -489,7 +492,7 @@ impl View {
             if c.data.len() > POINTS {
                 c.data.pop_front();
             }
-            c.text = if i == 4 { pace(x as f64) } else { format!("{} %", x.round()) };
+            c.text = if i == 4 { pace(x as f64) } else { cent(x.round()) };
             c.drawn = 0.0;
         }
         self.big_drawn = 0.0;
@@ -499,20 +502,20 @@ impl View {
     fn facts(&self) -> Vec<(&'static str, String)> {
         let m = &self.last_say;
         let (f, g) = (|v: &Value| v.as_f64().unwrap_or(0.0), &m["gpu"]);
-        let part = |name, v: &Value, end: &str| v.as_u64().map(|v| (name, format!("{v} {end}")));
+        let part = |name, v: &Value, end: &str| v.as_u64().map(|v| (name, if end == "%" { cent(v as f64) } else { format!("{v} {end}") }));
         match self.big_was {
-            0 => vec![("Загрузка", percent(f(&m["cpu"]) as f32)), ("Процессор", self.about.0.clone()), ("Потоков процессора", self.about.1.to_string()), ("Процессов", f(&m["count"]).to_string()), ("Потоков", thousands(f(&m["threads"]) as u64))],
-            1 => vec![("Занято", size(f(&m["ram"][0]))), ("Свободно", size(f(&m["ram"][1]) - f(&m["ram"][0]))), ("Всего", size(f(&m["ram"][1])))],
-            2 => [part("Загрузка", &g["gpu"], "%"), part("Температура", &g["temp"], "°C"), part("Видеопамять", &g["vram"], "%"), part("Вентилятор", &g["fan"], "%").filter(|_| f(&g["fan"]) > 0.0)].into_iter().flatten().collect(),
-            3 => [Some(("Занятость", format!("{} %", f(&m["disk"]["busy"])))), Some(("Чтение", pace(f(&m["disk"]["read"])))), Some(("Запись", pace(f(&m["disk"]["write"])))), part("Заполнен", &g["disk"], "%")].into_iter().flatten().collect(),
-            _ => vec![("Приём", pace(f(&m["net"][0]))), ("Отправка", pace(f(&m["net"][1])))],
+            0 => vec![(t!("Загрузка", "Load"), percent(f(&m["cpu"]) as f32)), (t!("Процессор", "CPU"), self.about.0.clone()), (t!("Потоков процессора", "CPU threads"), self.about.1.to_string()), (t!("Процессов", "Processes"), f(&m["count"]).to_string()), (t!("Потоков", "Threads"), thousands(f(&m["threads"]) as u64))],
+            1 => vec![(t!("Занято", "In use"), size(f(&m["ram"][0]))), (t!("Свободно", "Free"), size(f(&m["ram"][1]) - f(&m["ram"][0]))), (t!("Всего", "Total"), size(f(&m["ram"][1])))],
+            2 => [part(t!("Загрузка", "Load"), &g["gpu"], "%"), part(t!("Температура", "Temperature"), &g["temp"], "°C"), part(t!("Видеопамять", "Video memory"), &g["vram"], "%"), part(t!("Вентилятор", "Fan"), &g["fan"], "%").filter(|_| f(&g["fan"]) > 0.0)].into_iter().flatten().collect(),
+            3 => [Some((t!("Занятость", "Busy"), cent(f(&m["disk"]["busy"])))), Some((t!("Чтение", "Read"), pace(f(&m["disk"]["read"])))), Some((t!("Запись", "Write"), pace(f(&m["disk"]["write"])))), part(t!("Заполнен", "Full"), &g["disk"], "%")].into_iter().flatten().collect(),
+            _ => vec![(t!("Приём", "Receive"), pace(f(&m["net"][0]))), (t!("Отправка", "Send"), pace(f(&m["net"][1])))],
         }
     }
 
     fn uptime(&self) -> String {
         let up = self.last_say["up"].as_u64().unwrap_or(0);
         let days = up / 86400;
-        format!("Компьютер включён: {}{} ч {} мин", if days > 0 { format!("{days} дн ") } else { String::new() }, up / 3600 % 24, up / 60 % 60)
+        f!("Компьютер включён: {}{} ч {} мин", "Computer is on: {}{} h {} min", if days > 0 { f!("{days} дн ", "{days} d ") } else { String::new() }, up / 3600 % 24, up / 60 % 60)
     }
 
     // ---------- порядок строк ----------
@@ -582,7 +585,7 @@ impl View {
                 kind = g.kind();
                 let mut l = put(["", "#app", "#back", "#win"][kind as usize].into(), What::Title, TITLE, &mut y);
                 let many = rank.iter().filter(|i| self.groups[**i].kind() == kind).count();
-                l.name = format!("{}, {many}", ["", "Приложения", "Фоновые процессы", "Windows"][kind as usize]);
+                l.name = format!("{}, {many}", ["", t!("Приложения", "Apps"), t!("Фоновые процессы", "Background processes"), "Windows"][kind as usize]);
                 out.push(l);
             }
             let open = g.list.len() > 1 && self.open.contains(&g.key);
@@ -645,7 +648,7 @@ impl View {
                 id: text(&i["id"]),
                 name: text(&i["n"]),
                 key: text(&i["k"]),
-                note: if gone { "Программа удалена, осталась только запись".into() } else { text(&i["place"]) + if admin { ", нужны права администратора" } else { "" } },
+                note: if gone { t!("Программа удалена, осталась только запись", "The app is gone, only the entry is left").into() } else { text(&i["place"]) + if admin { t!(", нужны права администратора", ", administrator rights needed") } else { "" } },
                 gone, admin, on, wait: false, k: Glide::at(on as u8 as f32),
             }
         }).collect();
@@ -661,9 +664,9 @@ impl View {
 
     fn counted(&self) -> String {
         if self.autos.is_empty() {
-            return if self.booted { "Вместе с Windows ничего не запускается".into() } else { String::new() };
+            return if self.booted { t!("Вместе с Windows ничего не запускается", "Nothing starts with Windows").into() } else { String::new() };
         }
-        format!("Вместе с Windows запускается {} из {}. Изменения действуют со следующего включения компьютера.", self.autos.iter().filter(|a| a.on).count(), self.autos.len())
+        f!("Вместе с Windows запускается {} из {}. Изменения действуют со следующего включения компьютера.", "{} of {} start with Windows. Changes apply from the next time the computer starts.", self.autos.iter().filter(|a| a.on).count(), self.autos.len())
     }
 
     fn flip(&mut self, n: u32) {
@@ -739,7 +742,7 @@ impl View {
         // приложения магазина и системные процессы файла не показывают
         if key.contains('\\') && !key.starts_with("shell:") {
             self.ask(Cmd::Reveal(key));
-            self.say("Показываю файл программы", None);
+            self.say(t!("Показываю файл программы", "Showing the app’s file"), None);
         }
     }
 
@@ -762,12 +765,12 @@ impl View {
                 self.asking = true;
                 let on = self.ours != Some(true);
                 self.ask(Cmd::Replace(on));
-                self.say("Windows спросит разрешение", None);
+                self.say(t!("Windows спросит разрешение", "Windows will ask for permission"), None);
             }
             Id::Act => {
                 match self.toast.take().and_then(|t| t.act) {
-                    Some("Обновить") => return self.ask(Cmd::Replace(true)),
-                    Some(WAKE) => return self.ask(Cmd::Wake),
+                    Some(t) if t == t!("Обновить", "Update") => return self.ask(Cmd::Replace(true)),
+                    Some(t) if t == WAKE.t() => return self.ask(Cmd::Wake),
                     _ => {}
                 }
                 let list = std::mem::take(&mut self.ended);
@@ -1086,7 +1089,7 @@ impl View {
             "cards": self.cards.iter().map(|c| json!([c.name, c.text, c.on])).collect::<Vec<_>>(),
             "rows": lines.iter().map(|l| json!({"id": l.id, "kind": format!("{:?}", l.what), "name": l.name, "y": l.y.x, "to": l.to, "c": l.cpu, "m": l.mem, "d": l.io, "t": [if l.cpu < 0.05 { "0".into() } else { percent(l.cpu) }, size(l.mem), pace(l.io)], "vital": l.vital, "count": l.count, "open": l.open})).collect::<Vec<_>>(),
             "autos": self.autos.iter().map(|a| json!({"id": a.id, "n": a.name, "on": a.on, "wait": a.wait, "note": a.note, "shown": self.shows(a)})).collect::<Vec<_>>(),
-            "count": self.counted(), "foot": [format!("Процессов: {}", self.last_say["count"]), self.uptime()], "facts": self.facts(),
+            "count": self.counted(), "foot": [f!("Процессов: {}", "Processes: {}", self.last_say["count"]), self.uptime()], "facts": self.facts(),
             "hits": self.hits.iter().map(|h| json!([name(h.id), h.a.x, h.a.y, h.a.w, h.a.h])).collect::<Vec<_>>(),
             "pics": self.pics.values().filter(|p| p.bmp.is_some()).count(), "paces": self.paces, "sent": self.sent, "live": self.live,
         })

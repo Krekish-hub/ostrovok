@@ -123,7 +123,7 @@ pub fn level(n: u64) -> usize {
 /// Как зовут и чем угощать.
 pub fn who(id: &str) -> (&'static str, &'static str) {
     let pet = &all()["pets"][id];
-    (pet["name"].as_str().unwrap_or(""), pet["food"].as_str().unwrap_or(""))
+    (pet[if crate::lang::en() { "en" } else { "name" }].as_str().unwrap_or(""), pet["food"].as_str().unwrap_or(""))
 }
 
 /// Рисунок для кнопки, без движения: питомец в клетке 32 на 32 или один наряд, как он сидит на облачке.
@@ -565,6 +565,14 @@ impl Pet {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn named() {
+        for id in all()["pets"].as_object().unwrap().keys() {
+            let (ru, en) = (who(id).0, crate::lang::english(|| who(id).0));
+            assert!(!ru.is_empty() && !en.is_empty() && ru != en && en.is_ascii(), "{id}: {ru}, {en}");
+        }
+    }
 
     #[test]
     fn everyone() {

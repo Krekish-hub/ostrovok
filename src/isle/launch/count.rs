@@ -1,4 +1,5 @@
 //! Счёт в строке поиска: свой маленький разборщик. Чушь, деление на ноль и просто число ответа не дают.
+use crate::lang::{en, point};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum T {
@@ -88,22 +89,37 @@ fn tokens(q: &str) -> Option<Vec<T>> {
             let word: String = c[from..i].iter().collect();
             match word.as_str() {
                 "x" | "х" => out.push(T::Times),
-                "плюс" => out.push(T::Plus),
-                "минус" => out.push(T::Minus),
+                "плюс" | "plus" => out.push(T::Plus),
+                "минус" | "minus" => out.push(T::Minus),
+                "times" => out.push(T::Times),
+                "multiplied" | "divided" => {
+                    skip(&mut i, "by");
+                    out.push(if word == "multiplied" { T::Times } else { T::Over });
+                }
                 "умножить" | "разделить" | "делить" | "поделить" => {
                     skip(&mut i, "на");
                     out.push(if word == "умножить" { T::Times } else { T::Over });
                 }
                 "корень" | "sqrt" => {
-                    skip(&mut i, "из");
+                    let _ = skip(&mut i, "из") || skip(&mut i, "of");
                     out.push(T::Root);
+                }
+                "square" if skip(&mut i, "root") => {
+                    skip(&mut i, "of");
+                    out.push(T::Root);
+                }
+                "squared" => out.extend([T::Power, T::Num(2.0)]),
+                "cubed" => out.extend([T::Power, T::Num(3.0)]),
+                "to" if skip(&mut i, "the") && skip(&mut i, "power") => {
+                    skip(&mut i, "of");
+                    out.push(T::Power);
                 }
                 "в" if skip(&mut i, "квадрате") => out.extend([T::Power, T::Num(2.0)]),
                 "в" if skip(&mut i, "кубе") => out.extend([T::Power, T::Num(3.0)]),
                 "в" if skip(&mut i, "степени") => out.push(T::Power),
                 "от" | "of" | "из" => out.push(T::Of),
                 "пи" | "pi" => out.push(T::Num(std::f64::consts::PI)),
-                w if w.starts_with("процент") => out.push(T::Cent),
+                w if w.starts_with("процент") || w == "percent" => out.push(T::Cent),
                 _ => return None,
             }
             continue;
@@ -262,7 +278,7 @@ pub fn show(v: f64) -> String {
     neat(v, if whole == 0 { 8 } else { (whole + 8).min(13) })
 }
 
-/// Число по-русски: «15 480», «0,33333333». `signs`: сколько цифр оставить, целую часть не режем никогда.
+/// «15 480», «0,33333333», по-английски «0.33333333». `signs`: сколько цифр оставить, целую часть не режем никогда.
 pub fn neat(v: f64, signs: i32) -> String {
     let size = v.abs();
     if size == 0.0 || !v.is_finite() {
@@ -273,7 +289,7 @@ pub fn neat(v: f64, signs: i32) -> String {
     if !(1e-9..1e15).contains(&size) {
         let t = format!("{size:.9e}");
         let (head, tail) = t.split_once('e').unwrap_or((&t, "0"));
-        return format!("{sign}{}·10^{}", trim(head).replace('.', ","), tail.replace('-', "−"));
+        return format!("{sign}{}·10^{}", point(trim(head)), tail.replace('-', "−"));
     }
     let places = (signs - 1 - size.log10().floor() as i32).clamp(0, 17) as usize;
     let t = trim(&format!("{size:.places$}"));
@@ -286,7 +302,7 @@ pub fn neat(v: f64, signs: i32) -> String {
         out.push(c);
     }
     if !part.is_empty() {
-        out.push(',');
+        out.push(if en() { '.' } else { ',' });
         out.push_str(part);
     }
     out
@@ -318,6 +334,18 @@ mod tests {
         ] {
             assert_eq!(say(q), want, "{q}");
         }
+    }
+
+    #[test]
+    fn english() {
+        crate::lang::english(|| {
+            for (q, want) in [
+                ("7 plus 5 minus 2", "10"), ("6 times 7", "42"), ("6 multiplied by 7", "42"), ("9 divided by 2", "4.5"), ("15 percent of 2400", "360"), ("15% of 2400", "360"), ("square root of 144", "12"), ("sqrt of 2", "1.41421356"),
+                ("5 squared", "25"), ("2 cubed", "8"), ("2 to the power of 5", "32"), ("2^64", "1.844674407·10^19"),
+            ] {
+                assert_eq!(say(q), want, "{q}");
+            }
+        });
     }
 
     #[test]

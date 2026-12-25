@@ -1,5 +1,6 @@
 //! Время и даты по-русски: часы панели и месяц в календаре.
 use windows::Win32::System::SystemInformation::GetLocalTime;
+use crate::lang::L;
 
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
 pub struct Moment {
@@ -13,12 +14,12 @@ pub struct Moment {
     pub ms: i32,
 }
 
-const MONTHS: [&str; 12] = ["Январь", "Февраль", "Март", "Апрель", "Май", "Июнь", "Июль", "Август", "Сентябрь", "Октябрь", "Ноябрь", "Декабрь"];
-const OF: [&str; 12] = ["января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября", "ноября", "декабря"];
-const SHORT: [&str; 12] = ["янв", "февр", "мар", "апр", "мая", "июн", "июл", "авг", "сент", "окт", "нояб", "дек"];
-const WEEK: [&str; 7] = ["понедельник", "вторник", "среда", "четверг", "пятница", "суббота", "воскресенье"];
+const MONTHS: [L; 12] = [L("Январь", "January"), L("Февраль", "February"), L("Март", "March"), L("Апрель", "April"), L("Май", "May"), L("Июнь", "June"), L("Июль", "July"), L("Август", "August"), L("Сентябрь", "September"), L("Октябрь", "October"), L("Ноябрь", "November"), L("Декабрь", "December")];
+const OF: [L; 12] = [L("января", "January"), L("февраля", "February"), L("марта", "March"), L("апреля", "April"), L("мая", "May"), L("июня", "June"), L("июля", "July"), L("августа", "August"), L("сентября", "September"), L("октября", "October"), L("ноября", "November"), L("декабря", "December")];
+const SHORT: [L; 12] = [L("янв", "Jan"), L("февр", "Feb"), L("мар", "Mar"), L("апр", "Apr"), L("мая", "May"), L("июн", "Jun"), L("июл", "Jul"), L("авг", "Aug"), L("сент", "Sep"), L("окт", "Oct"), L("нояб", "Nov"), L("дек", "Dec")];
+const WEEK: [L; 7] = [L("понедельник", "Monday"), L("вторник", "Tuesday"), L("среда", "Wednesday"), L("четверг", "Thursday"), L("пятница", "Friday"), L("суббота", "Saturday"), L("воскресенье", "Sunday")];
 
-const WEEKDAY: [&str; 7] = ["пн", "вт", "ср", "чт", "пт", "сб", "вс"];
+const WEEKDAY: [L; 7] = [L("пн", "Mon"), L("вт", "Tue"), L("ср", "Wed"), L("чт", "Thu"), L("пт", "Fri"), L("сб", "Sat"), L("вс", "Sun")];
 
 /// Сколько дней от 1.1.1970.
 fn days(y: i32, m: i32, d: i32) -> i32 {
@@ -85,7 +86,7 @@ impl Moment {
     /// Месяц через `by` месяцев: номер его первого дня и название.
     pub fn moon(&self, by: i32) -> (i32, &'static str) {
         let (y, m) = self.turned(by);
-        (days(y, m, 1), MONTHS[m as usize - 1])
+        (days(y, m, 1), MONTHS[m as usize - 1].t())
     }
     pub fn clock(&self) -> String {
         format!("{:02}:{:02}", self.hour, self.min)

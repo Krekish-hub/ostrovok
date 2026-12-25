@@ -110,9 +110,9 @@ impl One {
 
     fn title(&self) -> &str {
         match self.what {
-            What::Load if self.name.is_empty() => "Загрузка файла",
-            What::Copy if self.name.is_empty() => "Файлы",
-            What::App if self.name.is_empty() => "Программа",
+            What::Load if self.name.is_empty() => t!("Загрузка файла", "File download"),
+            What::Copy if self.name.is_empty() => t!("Файлы", "Files"),
+            What::App if self.name.is_empty() => t!("Программа", "App"),
             _ => &self.name,
         }
     }
@@ -123,35 +123,35 @@ impl One {
             return self.note.clone();
         }
         if self.failed {
-            return "Не вышло".into();
+            return t!("Не вышло", "It didn’t work").into();
         }
         let size = if self.size > 0.0 { weigh(self.size) } else { String::new() };
-        let speed = if self.speed >= 1000.0 { format!("{}/с", weigh(self.speed)) } else { String::new() };
-        let left = self.left.map(|s| format!("осталось {}", term(s))).unwrap_or_default();
+        let speed = if self.speed >= 1000.0 { f!("{}/с", "{}/s", weigh(self.speed)) } else { String::new() };
+        let left = self.left.map(|s| f!("осталось {}", "{} left", term(s))).unwrap_or_default();
         let act = match (self.how.as_str(), self.done()) {
-            ("move", false) => "Перемещение",
-            ("move", true) => "Перемещено",
-            ("extract", false) => "Распаковка",
-            ("extract", true) => "Распаковано",
-            ("explorer", false) => "Работает с файлами",
-            (_, true) if self.what == What::Copy => "Скопировано",
-            (_, true) => "Готово",
-            _ if self.what == What::Copy => "Копирование",
+            ("move", false) => t!("Перемещение", "Moving"),
+            ("move", true) => t!("Перемещено", "Moved"),
+            ("extract", false) => t!("Распаковка", "Unpacking"),
+            ("extract", true) => t!("Распаковано", "Unpacked"),
+            ("explorer", false) => t!("Работает с файлами", "Working with files"),
+            (_, true) if self.what == What::Copy => t!("Скопировано", "Copied"),
+            (_, true) => t!("Готово", "Done"),
+            _ if self.what == What::Copy => t!("Копирование", "Copying"),
             _ => "",
         };
         match (self.what, self.state) {
-            (What::Call, _) if self.muted => "микрофон выключен".into(),
-            (What::Call, _) if self.many => "слушают микрофон".into(),
-            (What::Call, _) => "слушает микрофон".into(),
-            (What::Load, State::Done) => join(&["Скачано", &size]),
+            (What::Call, _) if self.muted => t!("микрофон выключен", "microphone is off").into(),
+            (What::Call, _) if self.many => t!("слушают микрофон", "are using the microphone").into(),
+            (What::Call, _) => t!("слушает микрофон", "is using the microphone").into(),
+            (What::Load, State::Done) => join(&[t!("Скачано", "Downloaded"), &size]),
             (_, State::Done) => act.into(),
-            (What::Load, State::Wait) => join(&["Ждёт", &size]),
-            (_, State::Wait) => "Пауза".into(),
-            (_, State::Stuck) => "Не получается, посмотрите в окне".into(),
+            (What::Load, State::Wait) => join(&[t!("Ждёт", "Waiting"), &size]),
+            (_, State::Wait) => t!("Пауза", "Pause").into(),
+            (_, State::Stuck) => t!("Не получается, посмотрите в окне", "Something’s wrong, check its window").into(),
             (What::Load, _) if self.left.is_some() => join(&[&left, &speed]),
-            (What::Load, _) if size.is_empty() => "Начинается".into(),
+            (What::Load, _) if size.is_empty() => t!("Начинается", "Starting").into(),
             (What::Load, _) => join(&[&size, &speed]),
-            _ if act.is_empty() && left.is_empty() => "Идёт работа".into(),
+            _ if act.is_empty() && left.is_empty() => t!("Идёт работа", "Working").into(),
             _ if act.is_empty() => left,
             _ => join(&[act, &left]),
         }
@@ -189,9 +189,9 @@ fn join(all: &[&str]) -> String {
 /// Сколько осталось, словами: «12 с», «3 мин», «1 ч 20 мин».
 fn term(s: f64) -> String {
     match s.round() as u64 {
-        s @ 0..=59 => format!("{} с", s.max(1)),
-        s @ 60..=3599 => format!("{} мин", (s + 30) / 60),
-        s => format!("{} ч {} мин", s / 3600, s % 3600 / 60),
+        s @ 0..=59 => f!("{} с", "{} s", s.max(1)),
+        s @ 60..=3599 => f!("{} мин", "{} min", (s + 30) / 60),
+        s => f!("{} ч {} мин", "{} h {} min", s / 3600, s % 3600 / 60),
     }
 }
 
@@ -747,14 +747,14 @@ impl Isle {
         let half = |n: f32| r(row.x + n * (row.w + 8.0) / 2.0, row.y, (row.w - 8.0) / 2.0, row.h);
         match o.what {
             What::Call => {
-                let (t, how) = if o.muted { ("Включить микрофон", Skin { bg: WARN, hot: 0xff7a73ff, ink: 0x2a0503ff, ..NEW }) } else { ("Выключить микрофон", PLAIN) };
+                let (t, how) = if o.muted { (t!("Включить микрофон", "Unmute the microphone"), Skin { bg: WARN, hot: 0xff7a73ff, ink: 0x2a0503ff, ..NEW }) } else { (t!("Выключить микрофон", "Mute the microphone"), PLAIN) };
                 self.pill(p, Isle::event_key("mute", 0), row, t, how);
             }
             What::Load if o.buttons() => {
-                self.pill(p, Isle::event_key("open", 0), half(0.0), "Открыть", Skin { bg: self.look.shelf, ..NEW });
-                self.pill(p, Isle::event_key("shelf", 0), half(1.0), "На полку", PLAIN);
+                self.pill(p, Isle::event_key("open", 0), half(0.0), t!("Открыть", "Open"), Skin { bg: self.look.shelf, ..NEW });
+                self.pill(p, Isle::event_key("shelf", 0), half(1.0), t!("На полку", "To shelf"), PLAIN);
             }
-            _ if o.buttons() => self.pill(p, Isle::event_key("reveal", 0), row, "Показать в папке", PLAIN),
+            _ if o.buttons() => self.pill(p, Isle::event_key("reveal", 0), row, t!("Показать в папке", "Show in folder"), PLAIN),
             _ => {}
         }
     }

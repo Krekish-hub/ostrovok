@@ -125,7 +125,7 @@ fn sum(pic: &Pic) -> u64 {
 impl Shot {
     fn new(size: (u32, u32), sum: u64, raw: Option<Arc<Raw>>, path: Option<PathBuf>) -> Shot {
         let t = unsafe { GetLocalTime() };
-        let name = format!("Снимок экрана {}-{:02}-{:02} {:02}{:02}{:02}", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond);
+        let name = f!("Снимок экрана {}-{:02}-{:02} {:02}{:02}{:02}", "Screenshot {}-{:02}-{:02} {:02}{:02}{:02}", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond);
         Shot { id: NEXT.fetch_add(1, SeqCst) + 1, size, name, raw, file: path.is_some(), path, temp: None, both: false, at: Instant::now(), sum }
     }
 

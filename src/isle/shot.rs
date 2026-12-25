@@ -4,6 +4,7 @@ use super::pops::{keys, lines};
 use super::ui::{fade, say, Carry, Key, Kind, Part, PLAIN};
 use super::*;
 use crate::paint::{r, Align, R, S, TEXT};
+use crate::lang::many;
 
 /// Место картинки: больше она не бывает, а тоньше `THIN` её не разглядеть и не взять мышью.
 const BOX: (f32, f32) = (148.0, 84.0);
@@ -65,14 +66,14 @@ impl Said {
     fn words(self, (w, h): (u32, u32)) -> String {
         match self {
             Said::Size => format!("{w} × {h}"),
-            Said::Hint => "Тяните в чат или папку".into(),
-            Said::Reading => "Читаю текст…".into(),
-            Said::Copied(n) => format!("Скопировано {n} {}", many(n, "слово", "слова", "слов")),
-            Said::Empty => "Текста не нашлось".into(),
-            Said::Saved => "Сохранено".into(),
-            Said::Shelf => "Лежит на полке".into(),
-            Said::Busy => "Буфер обмена занят".into(),
-            Said::Failed => "Не получилось".into(),
+            Said::Hint => t!("Тяните в чат или папку", "Drag into a chat or folder").into(),
+            Said::Reading => t!("Читаю текст…", "Reading the text…").into(),
+            Said::Copied(n) => f!("Скопировано {n} {}", "Copied {n} {}", many(n, t!("слово", "word"), t!("слова", "words"), t!("слов", "words"))),
+            Said::Empty => t!("Текста не нашлось", "No text found").into(),
+            Said::Saved => t!("Сохранено", "Saved").into(),
+            Said::Shelf => t!("Лежит на полке", "On the shelf").into(),
+            Said::Busy => t!("Буфер обмена занят", "The clipboard is busy").into(),
+            Said::Failed => t!("Не получилось", "It didn’t work").into(),
         }
     }
 
@@ -232,8 +233,8 @@ impl Isle {
     fn shot_wide(&mut self) {
         let (read, shelf) = (self.shot.read, self.has("shelf"));
         if let Some(p) = &mut self.p {
-            let more = if read { p.exact("Текст", TEXT) + 34.0 } else { 0.0 } + if shelf { 38.0 } else { 0.0 };
-            self.shot.col = p.exact("Показать в папке", TEXT) + 28.0 + more;
+            let more = if read { p.exact(t!("Текст", "Text"), TEXT) + 34.0 } else { 0.0 } + if shelf { 38.0 } else { 0.0 };
+            self.shot.col = p.exact(t!("Показать в папке", "Show in folder"), TEXT) + 28.0 + more;
         }
     }
 
@@ -337,8 +338,8 @@ impl Isle {
     pub(super) fn shot_about(&self, name: &str) -> Option<&'static str> {
         match name {
             // подсказка встаёт на место ответа, а он сейчас важнее
-            "text" if self.shot.said == Said::Size => Some("Скопировать текст"),
-            "shelf" if self.shot.said != Said::Shelf => Some("На полку"),
+            "text" if self.shot.said == Said::Size => Some(t!("Скопировать текст", "Copy the text")),
+            "shelf" if self.shot.said != Said::Shelf => Some(t!("На полку", "To shelf")),
             _ => None,
         }
     }
@@ -427,12 +428,12 @@ impl Isle {
         p.alpha = was * seen;
         p.push((0.0, 0.0), (1.0, 1.0), (0.0, by));
         let w = col - if self.pet_in() { 34.0 } else { 0.0 };
-        lines(p, (x, a.y + 25.0), w, &[("Снимок экрана", HEAD, INK)]);
+        lines(p, (x, a.y + 25.0), w, &[(t!("Снимок экрана", "Screenshot"), HEAD, INK)]);
         self.shot_line(p, r(x, a.y + 36.0, w, 18.0), full);
         p.pop();
         let y = a.y + TALL - PAD - 32.0;
         // первая кнопка: сохранить, а сохранённое показать. Слова сменяют друг друга, проезжая вверх
-        let (key, wide) = (Key(Part::Shot, "keep", 0), p.exact("Показать в папке", TEXT) + 28.0);
+        let (key, wide) = (Key(Part::Shot, "keep", 0), p.exact(t!("Показать в папке", "Show in folder"), TEXT) + 28.0);
         let k = self.ui.tw(key, 0, saved as u8 as f32, 0.32, EASE);
         let (seen, by) = self.rise(t, 0.26, 0.45);
         let b = r(x, y, wide, 32.0);
@@ -441,7 +442,7 @@ impl Isle {
         p.alpha = was * seen;
         p.push(b.mid(), (sink, sink), (0.0, by));
         p.fill(b, 16.0, mix(PLAIN.bg, PLAIN.hot, hot));
-        for (t, seen, dy) in [("Сохранить", 1.0 - 2.0 * k, -9.0 * k), ("Показать в папке", 2.0 * k - 1.0, 9.0 * (1.0 - k))] {
+        for (t, seen, dy) in [(t!("Сохранить", "Save"), 1.0 - 2.0 * k, -9.0 * k), (t!("Показать в папке", "Show in folder"), 2.0 * k - 1.0, 9.0 * (1.0 - k))] {
             if seen > 0.01 {
                 let own = p.alpha;
                 p.alpha = own * seen;
@@ -453,10 +454,10 @@ impl Isle {
         let mut at = x + wide + 6.0;
         if self.shot.read {
             let (seen, by) = self.rise(t, 0.33, 0.45);
-            let w = p.exact("Текст", TEXT) + 28.0;
+            let w = p.exact(t!("Текст", "Text"), TEXT) + 28.0;
             p.alpha = was * seen;
             p.push((0.0, 0.0), (1.0, 1.0), (0.0, by));
-            self.pill(p, Key(Part::Shot, "text", 0), r(at, y, w, 32.0), "Текст", PLAIN);
+            self.pill(p, Key(Part::Shot, "text", 0), r(at, y, w, 32.0), t!("Текст", "Text"), PLAIN);
             p.pop();
             at += w + 6.0;
         }

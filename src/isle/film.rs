@@ -1,0 +1,172 @@
+//! Снимки: рисуем страницы и плашки на обоих языках и смотрим, все ли надписи поместились.
+//! С `OSTROVOK_FILM=папка` кадры складываются туда, по ним видно и то, чего словами не проверить.
+
+use super::*;
+use crate::lang;
+use windows::Win32::UI::Input::KeyboardAndMouse::VK_A;
+
+const SCALE: f32 = 2.0;
+
+struct Film {
+    i: Isle,
+    /// С чего начинаются имена кадров.
+    name: &'static str,
+    /// Что не поместилось: кадр, надпись, сколько нужно и сколько есть.
+    cut: Vec<String>,
+}
+
+impl Film {
+    fn new(name: &'static str, keep: Value) -> Option<Film> {
+        let mut i = Isle::new(HWND::default(), Spot { x: 0, y: 0, scale: SCALE, covered: false }, keep.as_object().unwrap(), Box::new(|_| {}), false);
+        i.p = Some(Paint::off(STAGE, SCALE)?);
+        i.fixed = Moment::of("2026-12-25T14:05:00");
+        i.tick();
+        i.settle();
+        Some(Film { i, name, cut: Vec::new() })
+    }
+
+    /// Дать всему доехать. Второе: движется ли что-то ещё.
+    fn run(&mut self) -> bool {
+        let mut busy = false;
+        for _ in 0..75 {
+            self.i.now += 1.0 / 30.0;
+            self.i.overdue();
+            busy = self.i.step(1.0 / 30.0);
+        }
+        busy
+    }
+
+    /// Первый кадр задаёт места, нужен последний.
+    fn shot(&mut self, name: &str) {
+        self.i.frame(true).expect("кадр");
+        let busy = self.run();
+        self.i.p.as_mut().unwrap().cut.clear();
+        self.i.frame(busy).expect("кадр");
+        let p = self.i.p.as_ref().unwrap();
+        self.cut.extend(p.cut.iter().map(|(t, (need, have))| format!("{}-{name}: «{t}» нужно {need}, есть {have}", self.name)));
+        p.dump(&format!("{}-{name}", self.name));
+    }
+
+    fn tell(&mut self, v: Value) {
+        self.i.heard(&v);
+    }
+}
+
+/// Островок, на котором есть всё: музыка, погода, датчики, буфер, заметки.
+fn rich(name: &'static str) -> Option<Film> {
+    let rich = json!({"pet": true, "pet.id": "cat", "sky": {"on": true, "auto": true}, "clip": true, "shot": true, "hours": true, "jot": true, "focus": true, "wall": {"id": "waves", "tone": 1}, "rings": ["cpu", "ram", "batt"]});
+    let mut f = Film::new(name, rich)?;
+    f.tell(json!({"t": "sys", "cpu": 30, "ram": 50, "batt": 80, "ac": true}));
+    f.tell(json!({"t": "sense", "temp": 61, "gpu": 40, "fan": 35, "vram": 52, "disk": 47}));
+    f.tell(json!({"t": "mouse", "v": 60, "name": "MX"}));
+    f.tell(json!({"t": "phones", "v": 45, "name": "WH"}));
+    f.tell(json!({"t": "vol", "v": 0.45}));
+    f.tell(json!({"t": "bright", "v": 0.7}));
+    f.tell(json!({"t": "sky", "state": "ok", "v": -12, "feel": -17, "code": 73, "day": true, "wind": 4, "place": "Oslo", "at": unix(),
+        "hours": [{"h": 15, "v": -12, "code": 73, "day": true}, {"h": 16, "v": -13, "code": 3, "day": false}, {"h": 17, "v": -13, "code": 61, "day": false}, {"h": 18, "v": -13, "code": 0, "day": false}, {"h": 19, "v": -13, "code": 95, "day": false}, {"h": 20, "v": -14, "code": 45, "day": false}],
+        "days": [{"d": 5, "max": -9, "min": -14, "code": 71}, {"d": 6, "max": 0, "min": -3, "code": 0}, {"d": 0, "max": 2, "min": -3, "code": 61}, {"d": 1, "max": 3, "min": -1, "code": 3}]}));
+    f.tell(json!({"t": "clips", "list": [
+        {"id": 1, "kind": "text", "text": "ostrovok", "note": "", "at": unix() - 60e3, "pin": true}, {"id": 2, "kind": "color", "text": "#FF8800", "note": "", "at": unix() - 3600e3, "pin": false},
+        {"id": 3, "kind": "link", "text": "example.com", "note": "", "at": unix() - 9e6, "pin": false}]}));
+    let at = launch::when::secs(&f.i.time());
+    for (text, late) in [("Milk", 3600), ("Call", 90_000), ("Trash", -600)] {
+        f.i.jot_put(crate::jot::Note { text: text.into(), at: Some(at + late), ..Default::default() }, 0.0);
+    }
+    f.i.hover(true);
+    Some(f)
+}
+
+fn song() -> Value {
+    json!({"t": "media", "title": "Nocturne", "artist": "Chopin", "playing": true, "pos": 65, "at": unix(), "dur": 270, "seek": true, "next": true, "prev": true})
+}
+
+fn pages(name: &'static str) -> Option<Vec<String>> {
+    let mut f = rich(name)?;
+    f.shot("peek");
+    for t in TABS {
+        f.i.show(t);
+        if t == Tab::Start {
+            f.tell(json!({"t": "apps", "list": [{"id": "a", "name": "Paint"}, {"id": "b", "name": "Word"}, {"id": "c", "name": "Zoom"}]}));
+        }
+        f.shot(&format!("page-{}", format!("{t:?}").to_lowercase()));
+    }
+    Some(f.cut)
+}
+
+fn moods(name: &'static str) -> Option<Vec<String>> {
+    let mut f = rich(name)?;
+    f.i.keep.remove("sky");
+    f.i.show(Tab::Sky);
+    f.shot("page-sky-new");
+    f.i.show(Tab::Music);
+    f.tell(song());
+    f.shot("page-music-on");
+    f.i.show(Tab::Home);
+    f.shot("page-home-song");
+    f.i.show(Tab::Focus);
+    f.i.focus_go();
+    f.shot("page-focus-on");
+    f.i.show(Tab::Start);
+    f.shot("find");
+    for (n, q) in ["10 км в мили", "10 km in miles", "timer 5 min", "таймер 5 мин", "note Milk tomorrow at 9", "запиши Milk завтра в 9", "display", "2+2*7", "zzzz", "sleep"].into_iter().enumerate() {
+        f.i.launch_key(VK_A, true, false);
+        q.encode_utf16().for_each(|c| f.i.launch_letter(c));
+        f.shot(&format!("find-{n}"));
+    }
+    Some(f.cut)
+}
+
+/// Плашки: каждая на своём островке, чтобы прежняя не мешала.
+fn pops(name: &'static str) -> Option<Vec<String>> {
+    let pops = [
+        ("volume", json!({"t": "vol", "v": 0.3, "pop": true})),
+        ("note", json!({"t": "note", "app": "Mail", "title": "Anna", "text": "Hi"})),
+        ("device", json!({"t": "device", "name": "WH", "kind": "headphones", "on": true})),
+        ("update", json!({"t": "update", "state": "found", "v": "9.9.9"})),
+        ("update-self", json!({"t": "update", "state": "self"})),
+        ("update-busy", json!({"t": "update", "state": "busy"})),
+        ("update-forged", json!({"t": "update", "state": "forged"})),
+        ("update-failed", json!({"t": "update", "state": "failed"})),
+        ("share", json!({"t": "share", "ask": true})),
+        ("share-more", json!({"t": "share", "ask": true, "more": true})),
+        ("game", json!({"t": "game", "name": "Snake", "secs": 7300, "hot": 71, "missed": 3})),
+        ("style", json!({"t": "style", "bad": true})),
+        ("load", json!({"t": "event", "id": "a", "kind": "load", "state": "on", "name": "Snow.zip", "size": 124e6, "speed": 8e6})),
+        ("loaded", json!({"t": "event", "id": "a", "kind": "load", "state": "done", "name": "Snow.zip", "path": "C:\\Snow.zip", "size": 124e6})),
+        ("call", json!({"t": "event", "id": "call", "kind": "call", "state": "on", "name": "Discord"})),
+        ("shot", json!({"t": "shot", "id": 1, "w": 1920, "h": 1080, "path": null, "read": true})),
+        ("song", song()),
+    ];
+    let mut cut = Vec::new();
+    for (what, v) in pops {
+        let mut f = Film::new(name, json!({"shot": true, "pet.id": "cat"}))?;
+        f.tell(json!({"t": "sys", "cpu": 30, "ram": 50, "batt": 80, "ac": true}));
+        f.run();
+        f.tell(v);
+        f.shot(&format!("pop-{what}"));
+        f.i.hover(true);
+        f.shot(&format!("pop-{what}-near"));
+        cut.append(&mut f.cut);
+    }
+    Some(cut)
+}
+
+/// Один и тот же набор на обоих языках.
+fn fits(all: fn(&'static str) -> Option<Vec<String>>) {
+    crate::paint::judge(all("ru"), lang::english(|| all("en")));
+}
+
+#[test]
+fn pages_fit() {
+    fits(pages);
+}
+
+#[test]
+fn moods_fit() {
+    fits(moods);
+}
+
+#[test]
+fn pops_fit() {
+    fits(pops);
+}

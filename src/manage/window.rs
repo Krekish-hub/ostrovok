@@ -5,7 +5,7 @@ use crate::{files, log, tasks};
 use std::cell::RefCell;
 use std::os::windows::process::CommandExt;
 use std::sync::Mutex;
-use windows::core::{w, Result, PCWSTR};
+use windows::core::{w, Result, HSTRING, PCWSTR};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
@@ -391,6 +391,7 @@ fn run() -> Result<()> {
         let _ = SetCurrentProcessExplicitAppUserModelID(w!("Ostrovok.Tasks"));
         // под этим названием окно видно в списках Windows, доке и в самом диспетчере
         let (h, glass) = make(CLASS, w!("Диспетчер"), Some(heard))?;
+        let _ = SetWindowTextW(h, &HSTRING::from(t!("Диспетчер", "Task manager")));
         let id = h.0 as isize;
         let (to, commands) = std::sync::mpsc::channel();
         std::thread::spawn(move || tasks::watch(std::sync::Arc::new(move |v| hand(id, In::Say(v))), commands, id));

@@ -352,8 +352,8 @@ fn program(h: windows::Win32::Foundation::HWND, names: &mut HashMap<String, Stri
 
 fn title(path: &str, exe: &str) -> String {
     let own = match path {
-        "#files" => Some("Проводник островка".into()),
-        "#tasks" => Some("Диспетчер островка".into()),
+        "#files" => Some(t!("Проводник островка", "Ostrovok Files").into()),
+        "#tasks" => Some(t!("Диспетчер островка", "Ostrovok Task manager").into()),
         _ if path != exe => start::by_path(path).and_then(|i| start::label(&i)),
         _ => tasks::describe(exe),
     };

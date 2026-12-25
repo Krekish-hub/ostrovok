@@ -39,7 +39,7 @@ pub fn path(key: &str) -> Option<PathBuf> {
 
 pub fn title(key: &str) -> String {
     match key.trim_start_matches('*') {
-        "downloads" => "Загрузки".into(),
+        "downloads" => t!("Загрузки", "Downloads").into(),
         p => p.trim_end_matches('\\').rsplit('\\').next().unwrap_or(p).into(),
     }
 }

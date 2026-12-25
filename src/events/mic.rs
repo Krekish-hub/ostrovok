@@ -63,10 +63,10 @@ impl Call {
 /// Кто слушает, словами: «Discord», «Discord и OBS Studio», «Discord и ещё 2».
 pub fn names(all: &[String]) -> String {
     match all {
-        [] => "Программа".into(),
+        [] => t!("Программа", "An app").into(),
         [a] => a.clone(),
-        [a, b] => format!("{a} и {b}"),
-        [a, rest @ ..] => format!("{a} и ещё {}", rest.len()),
+        [a, b] => f!("{a} и {b}", "{a} and {b}"),
+        [a, rest @ ..] => f!("{a} и ещё {}", "{a} and {} more", rest.len()),
     }
 }
 

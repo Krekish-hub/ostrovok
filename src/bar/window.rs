@@ -306,7 +306,7 @@ unsafe extern "system" fn heard(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESUL
 
 impl View {
     /// Точек окна в одной точке страницы.
-    fn unit(&self) -> f32 {
+    pub(super) fn unit(&self) -> f32 {
         self.spot.scale as f32 * self.z
     }
 
@@ -432,7 +432,7 @@ impl View {
         Some(())
     }
 
-    fn size(&self) -> (u32, u32) {
+    pub(super) fn size(&self) -> (u32, u32) {
         let s = &self.spot;
         (((SIZE.0 * s.scale) as i32).min(s.w) as u32, ((SIZE.1 * s.scale) as i32).min(s.h) as u32)
     }

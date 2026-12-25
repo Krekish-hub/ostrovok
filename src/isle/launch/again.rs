@@ -1,17 +1,17 @@
 //! Повтор словами: «каждый день», «по будням», «вт и чт», «каждое 15 число», «каждые 2 часа». Час суток понимает `when.rs`.
 //! Сомневаемся («каждый из нас», «по средам обитания»): не повтор, лучше оставить обычную заметку.
-use super::units::plural;
 use super::wait::long;
 use super::when::{hours, moment, number, say as once, weekday, MONTHS, WEEK};
 use crate::bar::when::Moment;
 use crate::jot::{Again, WORK};
+use crate::lang::{en, plural, L};
 
 const ALL: u8 = 0b111_1111;
 const REST: u8 = 0b110_0000;
 
 const BY: [&str; 7] = ["понедельникам", "вторникам", "средам", "четвергам", "пятницам", "субботам", "воскресеньям"];
-const EACH: [&str; 7] = ["каждый понедельник", "каждый вторник", "каждую среду", "каждый четверг", "каждую пятницу", "каждую субботу", "каждое воскресенье"];
-const SHORT: [&str; 7] = ["пн", "вт", "ср", "чт", "пт", "сб", "вс"];
+const EACH: [L; 7] = [L("каждый понедельник", "every Monday"), L("каждый вторник", "every Tuesday"), L("каждую среду", "every Wednesday"), L("каждый четверг", "every Thursday"), L("каждую пятницу", "every Friday"), L("каждую субботу", "every Saturday"), L("каждое воскресенье", "every Sunday")];
+const SHORT: [L; 7] = [L("пн", "Mon"), L("вт", "Tue"), L("ср", "Wed"), L("чт", "Thu"), L("пт", "Fri"), L("сб", "Sat"), L("вс", "Sun")];
 const OF: [&str; 11] = ["понедельника", "вторника", "среды", "четверга", "пятницы", "субботы", "воскресенья", "выходных", "конца", "начала", "нового"];
 /// «каждый день рождения», «каждый час пик», «каждый час на счету», «по средам обитания»: о повторе здесь ни слова.
 fn odd(last: &str, next: &str) -> bool {
@@ -145,7 +145,7 @@ fn short(t: &str) -> Option<u8> {
         "пн-пт" => Some(WORK),
         "пн-вс" => Some(ALL),
         "сб-вс" => Some(REST),
-        t => t.split(',').map(|t| SHORT.iter().position(|w| *w == t).map(|d| 1 << d)).try_fold(0, |all, d: Option<u8>| Some(all | d?)),
+        t => t.split(',').map(|t| SHORT.iter().position(|w| w.0 == t).map(|d| 1 << d)).try_fold(0, |all, d: Option<u8>| Some(all | d?)),
     }
 }
 
@@ -158,27 +158,38 @@ fn date(low: &[String], n: usize) -> Option<(i32, usize)> {
     (tail + own > 0).then_some((d, n + 1 + tail + own))
 }
 
+/// 1st, 2nd, 3rd, 11th, 21st.
+fn tail(d: i32) -> &'static str {
+    match (d % 10, d) {
+        (_, 11..=13) => "th",
+        (1, _) => "st",
+        (2, _) => "nd",
+        (3, _) => "rd",
+        _ => "th",
+    }
+}
+
 /// Без часа: «каждый день», «вт и чт», «каждые 2 часа».
 fn name(a: Again) -> String {
     match a {
-        Again::Week(ALL, _) => "каждый день".into(),
-        Again::Week(WORK, _) => "по будням".into(),
-        Again::Week(REST, _) => "по выходным".into(),
+        Again::Week(ALL, _) => t!("каждый день", "every day").into(),
+        Again::Week(WORK, _) => t!("по будням", "every weekday").into(),
+        Again::Week(REST, _) => t!("по выходным", "every weekend").into(),
         Again::Week(days, _) => {
             let list: Vec<usize> = (0..7).filter(|n| days >> n & 1 == 1).collect();
             match list[..] {
-                [d] => EACH[d].into(),
-                [ref most @ .., last] => format!("{} и {}", most.iter().map(|d| SHORT[*d]).collect::<Vec<_>>().join(", "), SHORT[last]),
+                [d] => EACH[d].t().into(),
+                [ref most @ .., last] => f!("{} и {}", "every {} and {}", most.iter().map(|d| SHORT[*d].t()).collect::<Vec<_>>().join(", "), SHORT[last]),
                 [] => String::new(),
             }
         }
-        Again::Month(d, _) => format!("каждое {d} число"),
-        Again::Every(60) => "каждый час".into(),
+        Again::Month(d, _) => if en() { format!("every {d}{}", tail(d)) } else { format!("каждое {d} число") },
+        Again::Every(60) => t!("каждый час", "every hour").into(),
         Again::Every(m) => {
             let unit = |n: i32, w: [&str; 3]| if n > 0 { format!(" {n} {}", w[plural(n as u64)]) } else { String::new() };
             // «каждые 90 минут», но «каждые 2 часа 30 минут»
             let (h, m) = if m % 60 == 0 || m > 120 { (m / 60, m % 60) } else { (0, m) };
-            format!("каждые{}{}", unit(h, ["час", "часа", "часов"]), unit(m, ["минуту", "минуты", "минут"]))
+            f!("каждые{}{}", "every{}{}", unit(h, [t!("час", "hour"), t!("часа", "hours"), t!("часов", "hours")]), unit(m, [t!("минуту", "minute"), t!("минуты", "minutes"), t!("минут", "minutes")]))
         }
     }
 }
@@ -190,7 +201,7 @@ fn clock(a: Again) -> Option<String> {
 
 /// «каждый день в 9:00»: то же самое прочитает и `when::read`.
 pub fn say(a: Again) -> String {
-    clock(a).map_or(name(a), |t| format!("{} в {t}", name(a)))
+    clock(a).map_or(name(a), |t| f!("{} в {t}", "{} at {t}", name(a)))
 }
 
 /// Для крупной строки в «Пуске»: «9:00» и рядом мельче «каждый день».
@@ -203,14 +214,14 @@ pub fn near(a: Again, at: i64, now: &Moment) -> String {
     let t = moment(at);
     let by = t.number() - now.number();
     if matches!(a, Again::Every(_)) || !a.fits(at) {
-        return if by == 0 { format!("в {}", hours(&t)) } else { once(at, now) };
+        return if by == 0 { f!("в {}", "at {}", hours(&t)) } else { once(at, now) };
     }
     match by {
         0 => String::new(),
-        1 => "завтра".into(),
+        1 => t!("завтра", "tomorrow").into(),
         // «каждую пятницу» и ещё раз «в пятницу»
         2..=6 if matches!(a, Again::Week(d, _) if d.count_ones() == 1) => String::new(),
-        2..=6 => WEEK[(t.number() + 3).rem_euclid(7) as usize].into(),
+        2..=6 => WEEK[(t.number() + 3).rem_euclid(7) as usize].t().into(),
         _ => format!("{} {}", t.day, MONTHS[(t.month - 1).clamp(0, 11) as usize]),
     }
 }
@@ -226,6 +237,60 @@ mod tests {
     fn told(q: &str) -> Option<(String, String, String)> {
         let t = read(q, &NOW)?;
         Some((say(t.again?), format!("{} {}", moment(t.at).short(), hours(&moment(t.at))), t.text))
+    }
+
+    #[test]
+    fn english() {
+        for (q, what, at, text) in [
+            ("pills every day at 9", "every day at 9:00", "25 дек 9:00", "pills"),
+            ("Every day at 9:30pm diary", "every day at 21:30", "24 дек 21:30", "Diary"),
+            ("daily at 21:00 diary", "every day at 21:00", "24 дек 21:00", "diary"),
+            ("every morning at 7 workout", "every day at 7:00", "25 дек 7:00", "workout"),
+            ("every evening at 9 diary", "every day at 21:00", "24 дек 21:00", "diary"),
+            ("every weekday at 8:30 workout", "every weekday at 8:30", "25 дек 8:30", "workout"),
+            ("standup on weekdays at 10", "every weekday at 10:00", "25 дек 10:00", "standup"),
+            ("mon-fri at 10:00 standup", "every weekday at 10:00", "25 дек 10:00", "standup"),
+            ("every weekend at 11 cleaning", "every weekend at 11:00", "26 дек 11:00", "cleaning"),
+            ("report every Friday at 6pm", "every Friday at 18:00", "25 дек 18:00", "report"),
+            ("every week on friday at 18:00 report", "every Friday at 18:00", "25 дек 18:00", "report"),
+            ("on fridays at 18:00 report", "every Friday at 18:00", "25 дек 18:00", "report"),
+            ("training on tuesdays and thursdays at 19:00", "every Tue and Thu at 19:00", "24 дек 19:00", "training"),
+            ("every mon, wed and fri at 7 run", "every Mon, Wed and Fri at 7:00", "25 дек 7:00", "run"),
+            ("every 1st at 10:00 rent", "every 1st at 10:00", "1 янв 10:00", "rent"),
+            ("every month on the 15th at 12 meter readings", "every 15th at 12:00", "15 янв 12:00", "meter readings"),
+            ("rent on the 5th of every month at 9:00", "every 5th at 9:00", "5 янв 9:00", "rent"),
+            ("monthly on the 22nd at 9:00 rent", "every 22nd at 9:00", "22 янв 9:00", "rent"),
+            ("last day of every month at 18:00 report", "every 31st at 18:00", "31 дек 18:00", "report"),
+            ("every 2 hours water", "every 2 hours", "24 дек 16:20", "water"),
+            ("every hour stretch", "every hour", "24 дек 15:20", "stretch"),
+            ("every half hour stretch", "every 30 minutes", "24 дек 14:50", "stretch"),
+            ("remind me every day at 9 to take pills", "every day at 9:00", "25 дек 9:00", "take pills"),
+        ] {
+            let got = crate::lang::english(|| read(q, &NOW).and_then(|t| Some((say(t.again?), t.at, t.text)))).map(|t| (t.0, format!("{} {}", moment(t.1).short(), hours(&moment(t.1))), t.2));
+            assert_eq!(got, Some((what.into(), at.into(), text.into())), "{q}");
+        }
+        for q in ["every other day at 9 pills", "every 2nd day at 9 pills", "every day until friday at 9 pills", "every day at 9 until friday pills", "every one of us at 9", "every day except friday at 9 pills", "weekly report at 9"] {
+            assert_eq!(read(q, &NOW), None, "{q}");
+        }
+    }
+
+    /// Свои же английские слова островок читает обратно: их дописываем в поле, когда заметку правят.
+    #[test]
+    fn english_back() {
+        crate::lang::english(|| {
+            for days in 1..=ALL {
+                let a = Again::Week(days, 9 * 60 + 5);
+                assert_eq!(read(&say(a), &NOW).and_then(|t| t.again), Some(a), "{}", say(a));
+            }
+            for a in (1..=31).map(|d| Again::Month(d, 1200)).chain(Again::EVERY.into_iter().map(Again::Every)) {
+                assert_eq!(read(&say(a), &NOW).and_then(|t| t.again), Some(a), "{}", say(a));
+            }
+            for by in 1..300 {
+                let at = secs(&NOW) / 60 * 60 + by * 5 * 3600;
+                let t = super::super::when::say(at, &NOW);
+                assert_eq!(read(&t, &NOW).map(|t| (t.at, t.text)), Some((at, String::new())), "{t}");
+            }
+        });
     }
 
     #[test]

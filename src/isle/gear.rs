@@ -43,9 +43,9 @@ impl Isle {
             return;
         }
         let (pic, sub) = match v["kind"].as_str() {
-            Some("phones") => (PHONES, if v["fresh"] == true { "Наушники подключены" } else { "Звук в наушниках" }),
-            Some("screen") => (SCREEN, "Звук идёт через монитор"),
-            _ => (SPEAKER, "Звук идёт сюда"),
+            Some("phones") => (PHONES, if v["fresh"] == true { t!("Наушники подключены", "Headphones connected") } else { t!("Звук в наушниках", "Sound in the headphones") }),
+            Some("screen") => (SCREEN, t!("Звук идёт через монитор", "Sound goes through the monitor")),
+            _ => (SPEAKER, t!("Звук идёт сюда", "Sound goes here")),
         };
         self.gear_show(Pic::Thing(pic), v["name"].as_str().unwrap_or(""), sub, 3.8);
         self.fill_ring(v["batt"].as_f64(), None);
@@ -67,7 +67,7 @@ impl Isle {
         let (busy, on) = (self.engaged(), m["charging"] == true);
         let was = self.pops.gear.cable.insert(id, on);
         if on && was == Some(false) && !busy {
-            self.cell_show(id, v as f32, true, look.words[2], if v >= 100.0 { look.words[3] } else { "Заряд пошёл" }, 4.6);
+            self.cell_show(id, v as f32, true, &look.words[2], if v >= 100.0 { look.words[3].t() } else { t!("Заряд пошёл", "Charging started") }, 4.6);
         }
         let told = self.pref(look.told).as_f64().unwrap_or(100.0);
         if on || v >= 35.0 {
@@ -81,7 +81,7 @@ impl Isle {
             return;
         }
         self.store(look.told, json!(step));
-        self.cell_show(id, v as f32, false, look.words[(v <= 15.0) as usize], "Пора поставить на зарядку", 6.0);
+        self.cell_show(id, v as f32, false, &look.words[(v <= 15.0) as usize], t!("Пора поставить на зарядку", "Time to charge it"), 6.0);
     }
 
     fn cell_show(&mut self, id: &'static str, v: f32, good: bool, name: &str, sub: &str, long: f64) {

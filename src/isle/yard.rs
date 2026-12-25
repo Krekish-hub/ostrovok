@@ -2,6 +2,7 @@
 use super::ui::{fade, say, Key, Kind, Part, PLAIN};
 use super::*;
 use crate::paint::{r, Align, R, S, TEXT};
+use crate::lang::L;
 
 pub(super) const KINDS: [&str; 10] = ["cloud", "cat", "fox", "goat", "billy", "penguin", "slime", "ghost", "robot", "owl"];
 pub(super) const WEARS: [&str; 6] = ["none", "hat", "bow", "crown", "cap", "glasses"];
@@ -10,21 +11,21 @@ pub(super) const WEARS: [&str; 6] = ["none", "hat", "bow", "crown", "cap", "glas
 pub(super) fn about(name: &str, n: usize) -> Option<&'static str> {
     Some(match name {
         "kind" => pet::who(KINDS.get(n)?).0,
-        "wear" => ["Без наряда", "Колпак", "Бантик", "Корона", "Цилиндр", "Очки"].get(n)?,
-        "trick" => "Покажет, что умеет",
-        "desk" => "Гуляет по столу под окнами программ",
-        "roam" => return ROAM.get(n).map(|t| t.2),
-        "walk" => "Выходит погулять на док",
+        "wear" => [t!("Без наряда", "No outfit"), t!("Колпак", "Santa hat"), t!("Бантик", "Bow"), t!("Корона", "Crown"), t!("Цилиндр", "Top hat"), t!("Очки", "Glasses")].get(n)?,
+        "trick" => t!("Покажет, что умеет", "Shows a trick"),
+        "desk" => t!("Гуляет по столу под окнами программ", "Walks on the desktop, under app windows"),
+        "roam" => return ROAM.get(n).map(|t| t.2.t()),
+        "walk" => t!("Выходит погулять на док", "Goes for walks on the dock"),
         _ => return None,
     })
 }
 
 /// Что можно попросить у питомца на рабочем столе: просьба, кнопка, подсказка.
-const ROAM: [(&str, &str, &str); 4] = [
-    ("dance", "Танец", "Под музыку танцует и сам"),
-    ("gun", "Автомат", "Стреляет вверх пробками и конфетти. То же самое: двойной щелчок по питомцу"),
-    ("balloon", "Шарик", "Взлетит. Щёлкните, и шарик лопнет"),
-    ("ride", "Волны", "Катается по волнам живых обоев"),
+const ROAM: [(&str, L, L); 4] = [
+    ("dance", L("Танец", "Dance"), L("Под музыку танцует и сам", "Dances to music by itself too")),
+    ("gun", L("Автомат", "Toy gun"), L("Стреляет вверх пробками и конфетти. То же самое: двойной щелчок по питомцу", "Shoots corks and confetti into the air. Or double-click the pet")),
+    ("balloon", L("Шарик", "Balloon"), L("Взлетит. Щёлкните, и шарик лопнет", "Takes off. Click and the balloon pops")),
+    ("ride", L("Волны", "Waves"), L("Катается по волнам живых обоев", "Surfs the waves of the live wallpaper")),
 ];
 
 /// Как у остальных слабых плиток: фон до того, как навели.
@@ -460,12 +461,12 @@ impl Isle {
             self.ui.deaf |= !self.pet_on;
             self.switch(p, Key(Part::Yard, "walk", 0), (right, y), self.pet_on && self.flag("pet.walk", false));
             self.ui.deaf = deaf;
-            say(p, "По доку", S { align: Align::Right, ..TEXT.size(120) }, r(right - 148.0, y - 10.0, 100.0, 20.0), DIM);
+            say(p, t!("По доку", "On dock"), S { align: Align::Right, ..TEXT.size(120) }, r(right - 148.0, y - 10.0, 100.0, 20.0), DIM);
         }
-        let tip = if self.pet_on { "Гладьте курсором или возьмите мышью" } else { "Питомец спрятан" };
+        let tip = if self.pet_on { t!("Гладьте курсором или возьмите мышью", "Pet it with the cursor or pick it up") } else { t!("Питомец спрятан", "The pet is hidden") };
         p.text(tip, TEXT.size(120), r(x, a.y + 32.05, 232.0, 16.0), DIM);
         let mut bx = x;
-        for (key, text) in [("feed", format!("{food} Угостить")), ("ball", "🎾 Мяч".into()), ("trick", "Трюк".into())] {
+        for (key, text) in [("feed", f!("{food} Угостить", "{food} Treat")), ("ball", t!("🎾 Мяч", "🎾 Ball").into()), ("trick", t!("Трюк", "Trick").into())] {
             let s = TEXT.size(120);
             let b = r(bx, a.y + 59.0, p.exact(&text, s) + 22.0, 28.0);
             // спрятанному предлагать нечего
@@ -478,7 +479,7 @@ impl Isle {
                 let k = self.ui.sink(own, 0.94);
                 p.push(b.mid(), (k, k), (0.0, 0.0));
                 racket(p, r(b.x + 12.7, b.y + 6.5, 15.0, 15.0));
-                say(p, "Мяч", S { align: Align::Right, ..s }, r(b.x, b.y, b.w - 11.0, b.h), INK);
+                say(p, t!("Мяч", "Ball"), S { align: Align::Right, ..s }, r(b.x, b.y, b.w - 11.0, b.h), INK);
                 p.pop();
             }
             bx += b.w + 6.8; // цветные значки у браузера чуть уже
@@ -519,11 +520,11 @@ impl Isle {
         }
         let y = a.y + 173.0;
         self.switch(p, Key(Part::Yard, "pet", 0), (a.right(), y), self.pet_on);
-        say(p, "Виден", S { align: Align::Right, ..TEXT }, r(a.right() - 151.0, y - 13.0, 100.0, 26.0), INK);
+        say(p, t!("Виден", "Visible"), S { align: Align::Right, ..TEXT }, r(a.right() - 151.0, y - 13.0, 100.0, 26.0), INK);
         // рабочий стол: переключатель, а рядом просьбы, пока он там
         let (y, desk) = (y + 31.0, self.pet_on && self.flag("pet.desk", false));
         self.switch(p, Key(Part::Yard, "desk", 0), (a.right(), y), desk);
-        self.label(p, r(a.x, y - 13.0, 220.0, 26.0), if desk { "На столе" } else { "Гуляет по рабочему столу" });
+        self.label(p, r(a.x, y - 13.0, 220.0, 26.0), if desk { t!("На столе", "Desktop") } else { t!("Гуляет по рабочему столу", "Out on the desktop") });
         if desk {
             let wall = self.whole("wall");
             let sea = wall["id"] == "waves" && wall["calm"] != true;

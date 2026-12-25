@@ -216,7 +216,7 @@ impl View {
         let carried = self.drag.as_ref().is_some_and(|d| d.moved);
         let it = if carried || self.open().is_some() { None } else { self.under().filter(|i| !i.sep) };
         let found = it.map(|i| {
-            let name = if i.tool == Some(Tool::Clock) { self.time().long() } else if i.back { format!("{} · работает в фоне", i.name) } else { i.live.percent().map_or_else(|| i.name.clone(), |n| format!("{} · {n} %", i.name)) };
+            let name = if i.tool == Some(Tool::Clock) { self.time().long() } else if i.back { f!("{} · работает в фоне", "{} · in the background", i.name) } else { i.live.percent().map_or_else(|| i.name.clone(), |n| format!("{} · {}", i.name, crate::lang::cent(n))) };
             (name, i.x, self.tall - 31.0 - ICON * i.s)
         });
         self.tip.on = found.is_some();
@@ -396,7 +396,7 @@ impl View {
             let each = (w - 0.62 * e * (tiles.len() - 1) as f32) / tiles.len() as f32;
             for (c, n) in tiles.iter().copied().enumerate() {
                 let b = r(x + c as f32 * (each + 0.62 * e), y, each, 3.7 * e);
-                let (icon, name, id) = [(WIFI, "Wi-Fi", Id::Tile(true)), (BLUETOOTH, "Bluetooth", Id::Tile(false)), (WIRE, "Проводная сеть", Id::Wire)][n];
+                let (icon, name, id) = [(WIFI, "Wi-Fi", Id::Tile(true)), (BLUETOOTH, "Bluetooth", Id::Tile(false)), (WIRE, t!("Проводная сеть", "Wired network"), Id::Wire)][n];
                 let more = if n == 0 && self.q.radio[0] == Some(true) { 2.3 * e } else { 0.0 };
                 let s = 1.0 - 0.03 * self.push(id);
                 p.push(b.mid(), (s, s), (0.0, 0.0));
@@ -425,7 +425,7 @@ impl View {
             self.line(p, false, r(x, y, w, 2.9 * e), on);
             y += 2.9 * e;
         }
-        self.foot(p, "Все параметры", x + w, y + 0.3 * e, Id::All, on, false);
+        self.foot(p, t!("Все параметры", "All settings"), x + w, y + 0.3 * e, Id::All, on, false);
     }
 
     /// Стрелка у списка: переворачивается, когда он раскрыт.
@@ -485,14 +485,14 @@ impl View {
         if n == 1 {
             rows.extend(self.q.outs.iter().enumerate().map(|(i, o)| (o.1.clone(), i, o.3)));
         } else if self.q.denied {
-            say(p, self, "Windows показывает сети только с доступом к местоположению", 2, 2.9 * e);
+            say(p, self, t!("Windows показывает сети только с доступом к местоположению", "Windows shows networks only with access to location"), 2, 2.9 * e);
             y += 3.2 * e;
-            rows.extend([("Разрешить в Windows".into(), 0, false), ("Открыть список Windows".into(), 1, false)]);
+            rows.extend([(t!("Разрешить в Windows", "Allow in Windows").into(), 0, false), (t!("Открыть список Windows", "Open the Windows list").into(), 1, false)]);
         } else {
             match &self.q.nets {
-                None => say(p, self, "Ищу сети…", 1, 1.3 * e),
-                Some(l) if l.is_empty() => say(p, self, "Сетей рядом нет", 1, 1.3 * e),
-                Some(l) => rows.extend(l.iter().enumerate().map(|(i, s)| (if self.q.joining == Some(i) { format!("{}: подключаюсь…", s.0) } else { s.0.clone() }, i, s.3))),
+                None => say(p, self, t!("Ищу сети…", "Looking for networks…"), 1, 1.3 * e),
+                Some(l) if l.is_empty() => say(p, self, t!("Сетей рядом нет", "No networks nearby"), 1, 1.3 * e),
+                Some(l) => rows.extend(l.iter().enumerate().map(|(i, s)| (if self.q.joining == Some(i) { f!("{}: подключаюсь…", "{}: connecting…", s.0) } else { s.0.clone() }, i, s.3))),
             }
         }
         for (text, i, chosen) in rows {
@@ -541,7 +541,7 @@ impl View {
             p.pop();
             self.catch(on, b, id);
         }
-        self.foot(p, "Панель Windows", a.x + a.w / 2.0, a.bottom() - 2.92 * e, Id::TrayWin, on, true);
+        self.foot(p, t!("Панель Windows", "Windows taskbar"), a.x + a.w / 2.0, a.bottom() - 2.92 * e, Id::TrayWin, on, true);
     }
 
     fn cal_card(&mut self, p: &mut Paint, a: R, on: bool, t: &Moment) {
@@ -563,7 +563,7 @@ impl View {
         }
         y += 2.2 * e;
         let one = w / 7.0;
-        for (n, d) in ["пн", "вт", "ср", "чт", "пт", "сб", "вс"].into_iter().enumerate() {
+        for (n, d) in [t!("пн", "Mon"), t!("вт", "Tue"), t!("ср", "Wed"), t!("чт", "Thu"), t!("пт", "Fri"), t!("сб", "Sat"), t!("вс", "Sun")].into_iter().enumerate() {
             p.text(d, self.font(0.85).mid(), r(x + n as f32 * one, y + 0.425 * e, one, 1.105 * e), DIM);
         }
         y += 1.785 * e;
@@ -611,7 +611,7 @@ impl View {
             }
             p.alpha = was;
         }
-        self.foot(p, "Уведомления Windows", x + w, a.bottom() - 2.92 * e, Id::CalNote, on, false);
+        self.foot(p, t!("Уведомления Windows", "Windows notifications"), x + w, a.bottom() - 2.92 * e, Id::CalNote, on, false);
     }
 
     /// Карточки миниатюр: где вся карточка и где в ней картинка.

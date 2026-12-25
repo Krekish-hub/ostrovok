@@ -5,6 +5,7 @@ use super::pops::lines;
 use super::ui::{fade, say, Key, Kind, Part, Roller, Skin, PLAIN};
 use super::*;
 use crate::clips::{BOX, PINS};
+use crate::lang::many;
 use crate::paint::{r, Align, R, S, TEXT};
 
 const SMALL: S = TEXT.size(110);
@@ -73,10 +74,10 @@ enum Said {
 impl Said {
     fn words(self) -> (&'static str, bool) {
         match self {
-            Said::Copied => ("Скопировано", true),
-            Said::Pasted => ("Вставлено", true),
-            Said::Busy => ("Буфер занят", false),
-            Said::Full => ("Места больше нет", false),
+            Said::Copied => (t!("Скопировано", "Copied"), true),
+            Said::Pasted => (t!("Вставлено", "Pasted"), true),
+            Said::Busy => (t!("Буфер занят", "Clipboard busy"), false),
+            Said::Full => (t!("Места больше нет", "No more room"), false),
         }
     }
 }
@@ -141,10 +142,10 @@ impl Default for Clip {
 fn ago(ms: f64) -> String {
     let mins = (ms / 60_000.0).max(0.0) as usize;
     match mins {
-        0 => "сейчас".into(),
-        1..60 => format!("{mins} мин назад"),
-        60..1440 => format!("{} ч назад", mins / 60),
-        _ => format!("{} {} назад", mins / 1440, many(mins / 1440, "день", "дня", "дней")),
+        0 => t!("сейчас", "now").into(),
+        1..60 => f!("{mins} мин назад", "{mins} min ago"),
+        60..1440 => f!("{} ч назад", "{} h ago", mins / 60),
+        _ => f!("{} {} назад", "{} {} ago", mins / 1440, many(mins / 1440, t!("день", "day"), t!("дня", "days"), t!("дней", "days"))),
     }
 }
 
@@ -399,10 +400,10 @@ impl Isle {
     pub(super) fn clip_about(&self, name: &str, id: usize) -> Option<&'static str> {
         let pin = self.clip.rows.iter().any(|r| r.id == id as u64 && r.pin);
         Some(match name {
-            "open" => "Буфер обмена",
-            "paste" => "Вставить в окно, где вы работаете",
-            "pin" => if pin { "Открепить" } else { "Закрепить: останется и после перезапуска" },
-            "drop" => "Убрать",
+            "open" => t!("Буфер обмена", "Clipboard"),
+            "paste" => t!("Вставить в окно, где вы работаете", "Paste into the window you work in"),
+            "pin" => if pin { t!("Открепить", "Unpin") } else { t!("Закрепить: останется и после перезапуска", "Pin: stays after a restart") },
+            "drop" => t!("Убрать", "Remove"),
             _ => return None,
         })
     }
@@ -447,8 +448,8 @@ impl Isle {
             p.alpha = was * none * k;
             p.push((0.0, 0.0), (1.0, 1.0), (0.0, by));
             p.icon(BOARD, r(a.x + a.w / 2.0 - 14.0, a.y + 6.0, 28.0, 28.0), DIM, 1.6);
-            say(p, "Скопируйте что-нибудь, и оно появится здесь", TEXT.mid(), r(a.x, a.y + 44.0, a.w, 17.0), INK);
-            say(p, "Помеченное как секретное не запоминаем", SMALL.mid(), r(a.x, a.y + 65.0, a.w, 15.0), DIM);
+            say(p, t!("Скопируйте что-нибудь, и оно появится здесь", "Copy something and it appears here"), TEXT.mid(), r(a.x, a.y + 44.0, a.w, 17.0), INK);
+            say(p, t!("Помеченное как секретное не запоминаем", "Items marked as secret are not remembered"), SMALL.mid(), r(a.x, a.y + 65.0, a.w, 15.0), DIM);
             p.pop();
             p.alpha = was;
         }
@@ -493,7 +494,7 @@ impl Isle {
         }
         let was = p.alpha;
         p.alpha = was * self.rise(went, 0.2, 0.5).0;
-        self.label(p, r(a.x + 2.0, a.y, a.w, a.h), "Показывать листок, когда что-то скопировано");
+        self.label(p, r(a.x + 2.0, a.y, a.w, a.h), t!("Показывать листок, когда что-то скопировано", "Show a small card when something is copied"));
         let deaf = self.ui.deaf;
         // полувыглянувший переключатель не нажимается
         self.ui.deaf |= a.mid().1 + 8.0 > view.bottom() || a.mid().1 - 8.0 < view.y;
@@ -510,10 +511,10 @@ impl Isle {
         let (key, sure) = (Key(Part::Clip, "wipe", 0), self.now < self.clip.sure);
         let (some, pins) = (self.clip.rows.iter().any(|r| !r.pin), self.clip.rows.iter().any(|r| r.pin));
         let (seen, asks) = (self.ui.tw(key, 5, some as u8 as f32, 0.2, EASE), self.ui.tw(key, 6, sure as u8 as f32, 0.2, EASE));
-        let text = if sure { "Точно очистить?" } else { "Очистить" };
+        let text = if sure { t!("Точно очистить?", "Clear for sure?") } else { t!("Очистить", "Clear") };
         let wide = p.exact(text, TEXT) + 30.0;
         let wide = self.ui.tw(key, 7, wide, 0.32, OUT);
-        for (t, k) in [("Помеченное как секретное не запоминаем", 1.0 - 2.0 * asks), (if pins { "Закреплённые останутся" } else { "Вернуть будет нельзя" }, 2.0 * asks - 1.0)] {
+        for (t, k) in [(t!("Помеченное как секретное не запоминаем", "Items marked as secret are not remembered"), 1.0 - 2.0 * asks), (if pins { t!("Закреплённые останутся", "Pinned items stay") } else { t!("Вернуть будет нельзя", "This can’t be undone") }, 2.0 * asks - 1.0)] {
             if k > 0.004 {
                 p.alpha = was * k;
                 say(p, t, SMALL, r(a.x + 2.0, a.y, a.w - 40.0, a.h), DIM);

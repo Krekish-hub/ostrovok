@@ -3,6 +3,7 @@
 use super::ui::fade;
 use super::*;
 use crate::field::Field;
+use crate::lang::L;
 use crate::paint::{r, Align, R, S, TEXT};
 use seek::Item;
 use std::cmp::Reverse;
@@ -10,6 +11,7 @@ use windows::Win32::Globalization::GetUserDefaultUILanguage;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 
 mod count;
+mod english;
 mod pages;
 mod seek;
 pub(super) mod units;
@@ -30,12 +32,12 @@ const LENS: &str = "O11 11 6.5M16 16l4 4";
 const OFF: &str = "M12 4v7M7.5 6.8a7 7 0 1 0 9 0";
 const BAR: &str = "M12 4v8M8.5 7.5 12 4l3.5 3.5Q3.5 15.5 17 5 2";
 /// Кнопки питания: что просим у программы, подпись, значок.
-const POWERS: [(&str, &str, &str); 5] = [
-    ("lock", "Блокировка", "Q5.5 11 13 9 2.5M8.5 11V8a3.5 3.5 0 0 1 7 0v3"),
-    ("sleep", "Сон", "M19.5 14.5A8 8 0 0 1 9.5 4.5a8 8 0 1 0 10 10z"),
-    ("restart", "Перезагрузка", "M19 12a7 7 0 1 1-2-4.9L19.5 9.5M19.5 5v4.5H15"),
-    ("off", "Выключение", OFF),
-    ("real", "Пуск Windows", "M5 5h6v6H5zM13 5h6v6h-6zM5 13h6v6H5zM13 13h6v6h-6z"),
+const POWERS: [(&str, L, &str); 5] = [
+    ("lock", L("Блокировка", "Lock"), "Q5.5 11 13 9 2.5M8.5 11V8a3.5 3.5 0 0 1 7 0v3"),
+    ("sleep", L("Сон", "Sleep"), "M19.5 14.5A8 8 0 0 1 9.5 4.5a8 8 0 1 0 10 10z"),
+    ("restart", L("Перезагрузка", "Restart"), "M19 12a7 7 0 1 1-2-4.9L19.5 9.5M19.5 5v4.5H15"),
+    ("off", L("Выключение", "Shut down"), OFF),
+    ("real", L("Пуск Windows", "Windows Start"), "M5 5h6v6H5zM13 5h6v6h-6zM5 13h6v6H5zM13 13h6v6h-6z"),
 ];
 
 /// Дела на потом.
@@ -698,7 +700,7 @@ impl Isle {
         let b = r(a.x + TYPE.x, a.y - 0.9, TYPE.w, a.h);
         self.ui.hit(b, key, Kind::Slide);
         if self.launch.find.text.is_empty() {
-            p.text("Поиск, пример или таймер", FIND, b, DIM);
+            p.text(t!("Поиск, пример или таймер", "Search, math or a timer"), FIND, b, DIM);
         }
         let wait = self.launch.find.draw(p, b, FIND, on, INK);
         if on && !self.ui.deaf {
@@ -830,7 +832,7 @@ impl Isle {
             let b = if n < 4 {
                 r(a.x + 8.0 + 93.75 * n as f32, y, 86.75, 84.0)
             } else {
-                let w = p.exact(name, SMALL) + 48.0;
+                let w = p.exact(&name, SMALL) + 48.0;
                 r(a.mid().0 - w / 2.0, y + 91.0, w, 30.0)
             };
             self.ui.hit(b, key, Kind::Push);
@@ -840,10 +842,10 @@ impl Isle {
             p.fill(b, if n < 4 { 16.0 } else { 15.0 }, mix(mix(FILL, HOT, hot), WARN, red));
             if n < 4 {
                 p.icon(shape, r(b.mid().0 - 10.0, b.y + 20.75, 20.0, 20.0), INK, 1.8);
-                p.text(if sure { "Точно?" } else { name }, SMALL.mid(), r(b.x, b.y + 47.5, b.w, 15.0), INK);
+                p.text(if sure { t!("Точно?", "Sure?") } else { name.t() }, SMALL.mid(), r(b.x, b.y + 47.5, b.w, 15.0), INK);
             } else {
                 p.icon(shape, r(b.x + 10.0, b.y + 7.0, 16.0, 16.0), INK, 1.8);
-                p.text(name, SMALL, r(b.x + 34.0, b.y - 1.0, b.w, b.h), INK);
+                p.text(&name, SMALL, r(b.x + 34.0, b.y - 1.0, b.w, b.h), INK);
             }
             p.pop();
         }
@@ -854,7 +856,7 @@ impl Isle {
     /// Открытые окна и, если панели задач нет совсем, кнопка, которая её ненадолго покажет.
     fn launch_wins(&mut self, p: &mut Paint, a: R) {
         let wins = std::mem::take(&mut self.launch.wins);
-        let mut name = if wins.is_empty() { "Нет открытых окон" } else { "Открытые окна" };
+        let mut name = if wins.is_empty() { t!("Нет открытых окон", "No open windows") } else { t!("Открытые окна", "Open windows") };
         let mut x = a.x;
         for (n, w) in wins.iter().enumerate() {
             let (key, b) = (Key(Part::Launch, "win", n), r(x, a.y + 1.5, 33.0, 33.0));

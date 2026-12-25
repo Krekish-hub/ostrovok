@@ -162,12 +162,12 @@ impl What {
                     None => ("text", squeeze(t), String::new()),
                 }
             }
-            What::Pic(_, w, h) => ("pic", "Картинка".into(), format!("{w} × {h}")),
+            What::Pic(_, w, h) => ("pic", t!("Картинка", "Picture").into(), format!("{w} × {h}")),
             What::Files(l) => {
                 let first = Path::new(l.first().map_or("", |f| f.as_str()));
                 let name = first.file_name().map_or(first.to_string_lossy(), |n| n.to_string_lossy());
                 let more = l.len().saturating_sub(1);
-                let note = if more > 0 { format!("и ещё {more} {}", isle::many(more, "файл", "файла", "файлов")) } else { first.parent().map_or(String::new(), |d| d.to_string_lossy().into()) };
+                let note = if more > 0 { f!("и ещё {more} {}", "and {more} more {}", crate::lang::many(more, t!("файл", "file"), t!("файла", "files"), t!("файлов", "files"))) } else { first.parent().map_or(String::new(), |d| d.to_string_lossy().into()) };
                 ("files", squeeze(&name), squeeze(&note))
             }
         }

@@ -2,7 +2,7 @@
 //! Здесь что происходит: из чего состоит панель, увеличение, мышь, меню и карточки. Как выглядит: draw.rs, окно: window.rs.
 //! Размеры в точках страницы, как были у страницы: масштаб экрана и размер панели уже внутри `Paint::scale`.
 use crate::days;
-use crate::isle::many;
+use crate::lang::many;
 use crate::paint::{r, Glide, Paint, C, R};
 use crate::tint::{self, Tint};
 use serde_json::{json, Value};
@@ -13,6 +13,8 @@ use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Direct2D::ID2D1Bitmap1;
 
 mod draw;
+#[cfg(test)]
+mod film;
 mod folder;
 mod pic;
 mod signs;
@@ -102,14 +104,14 @@ impl Tool {
     }
     fn name(self) -> &'static str {
         match self {
-            Tool::Start => "Пуск",
-            Tool::Files => "Проводник",
-            Tool::Tasks => "Диспетчер задач",
-            Tool::Tray => "Значки у часов",
-            Tool::Lang => "Сменить раскладку",
-            Tool::Quick => "Сеть, звук и Bluetooth",
-            Tool::Clock => "Календарь",
-            Tool::Bare => "Свернуть всё, ещё раз: вернуть",
+            Tool::Start => t!("Пуск", "Start"),
+            Tool::Files => t!("Проводник", "Files"),
+            Tool::Tasks => t!("Диспетчер задач", "Task manager"),
+            Tool::Tray => t!("Значки у часов", "Tray icons"),
+            Tool::Lang => t!("Сменить раскладку", "Switch keyboard layout"),
+            Tool::Quick => t!("Сеть, звук и Bluetooth", "Network, sound and Bluetooth"),
+            Tool::Clock => t!("Календарь", "Calendar"),
+            Tool::Bare => t!("Свернуть всё, ещё раз: вернуть", "Minimize everything, again: restore"),
         }
     }
 }
@@ -1183,13 +1185,13 @@ impl View {
         self.menu_key = key.into();
         if key == SELF {
             let row = |text: &str, deed| Row { text: text.into(), deed };
-            let home = self.walk.touch.then(|| row("Отправить питомца домой", Deed::Ask("home")));
+            let home = self.walk.touch.then(|| row(t!("Отправить питомца домой", "Send the pet home"), Deed::Ask("home")));
             let own = [
-                row("Свернуть все окна", Deed::Ask("bare")),
-                row("Диспетчер задач", Deed::Ask("tasks")),
+                row(t!("Свернуть все окна", "Minimize all windows"), Deed::Ask("bare")),
+                row(t!("Диспетчер задач", "Task manager"), Deed::Ask("tasks")),
                 row("", Deed::Line),
-                row("Настроить док", Deed::Ask("tune")),
-                row("Вернуть панель Windows", Deed::Ask("plain")),
+                row(t!("Настроить док", "Set up the dock"), Deed::Ask("tune")),
+                row(t!("Вернуть панель Windows", "Bring the Windows taskbar back"), Deed::Ask("plain")),
             ];
             return home.into_iter().chain(own).collect();
         }
@@ -1197,11 +1199,11 @@ impl View {
         let n = self.wins(key).count();
         let mut put = |t: &str, deed| all.push(Row { text: t.into(), deed });
         match key.as_bytes().first() {
-            Some(b'|') => put("Убрать черту", Deed::Rule),
-            Some(b'+') => put("Разобрать папку", Deed::Fold),
+            Some(b'|') => put(t!("Убрать черту", "Remove the divider"), Deed::Rule),
+            Some(b'+') => put(t!("Разобрать папку", "Ungroup the folder"), Deed::Fold),
             Some(b'*') => {
-                put("Открыть папку", Deed::Whole);
-                put("Убрать из дока", Deed::Drop);
+                put(t!("Открыть папку", "Open the folder"), Deed::Whole);
+                put(t!("Убрать из дока", "Remove from the dock"), Deed::Drop);
             }
             _ => {}
         }
@@ -1214,27 +1216,27 @@ impl View {
         // программу без ярлыка тоже можно закрепить: запоминаем её саму
         let listed = self.names.contains_key(key);
         if listed && n > 0 {
-            put("Новое окно", Deed::Launch);
+            put(t!("Новое окно", "New window"), Deed::Launch);
         }
         let grouped = self.near.is_some() && self.groups.values().flatten().any(|k| k == key);
         if !grouped && (listed || is_exe(key)) {
-            put(if self.pins.iter().any(|p| p == key) { "Открепить" } else { "Закрепить" }, Deed::Pin);
+            put(if self.pins.iter().any(|p| p == key) { t!("Открепить", "Unpin") } else { t!("Закрепить", "Pin") }, Deed::Pin);
         }
         if n > 0 {
-            put(if n > 1 { "Закрыть все окна" } else { "Закрыть" }, Deed::Close);
+            put(if n > 1 { t!("Закрыть все окна", "Close all windows") } else { t!("Закрыть", "Close") }, Deed::Close);
         }
         if let Some(id) = self.beside(key) {
-            put("Меню программы", Deed::Own(id));
+            put(t!("Меню программы", "App menu"), Deed::Own(id));
         }
         if let Some((g, _)) = self.groups.iter().find(|g| self.near.is_some() && g.1.iter().any(|k| k == key)) {
             if n > 0 || self.beside(key).is_some() {
                 put("", Deed::Line);
             }
-            put("Вынуть из папки", Deed::Out(g.clone()));
+            put(t!("Вынуть из папки", "Take out of the folder"), Deed::Out(g.clone()));
         } else if self.pins.iter().any(|p| p == key) {
             put("", Deed::Line);
-            put("Собрать папку", Deed::Fold);
-            put("Черта справа", Deed::Rule);
+            put(t!("Собрать папку", "Make a folder"), Deed::Fold);
+            put(t!("Черта справа", "Divider on the right"), Deed::Rule);
         }
         all
     }
@@ -1290,7 +1292,7 @@ impl View {
                 self.later.cap = None;
             }
             None if !self.cap.1 || self.cap.0.is_empty() => {
-                self.cap = (if self.marks.is_empty() { "Пока пусто" } else { "Значки программ" }.into(), false);
+                self.cap = (if self.marks.is_empty() { t!("Пока пусто", "Empty for now") } else { t!("Значки программ", "App icons") }.into(), false);
             }
             None => self.later.cap = self.later.cap.or(Some(Instant::now() + Duration::from_millis(160))),
         }
@@ -1340,7 +1342,7 @@ impl View {
                 let n = !wifi as usize;
                 let on = self.q.radio[n] != Some(true);
                 self.q.radio[n] = Some(on);
-                self.q.note[n] = if on { "Включаю…" } else { "Выключаю…" }.into();
+                self.q.note[n] = if on { t!("Включаю…", "Turning on…") } else { t!("Выключаю…", "Turning off…") }.into();
                 if !on && wifi {
                     self.q.fold[0] = false;
                 }
@@ -1413,19 +1415,19 @@ impl View {
         let t = self.time();
         if let Some(Id::CalDay(n)) = self.hot {
             let d = days::of(n);
-            return (d.name.unwrap_or(if d.free { "Выходной" } else { "Рабочий день" }).into(), Moment::from(n).short());
+            return (d.name.unwrap_or(if d.free { t!("Выходной", "Day off") } else { t!("Рабочий день", "Working day") }).into(), Moment::from(n).short());
         }
         let today = t.number();
-        if let Some(name) = days::of(today).name.filter(|n| self.month == 0 && *n == days::BREAK) {
+        if let Some(name) = days::of(today).name.filter(|n| self.month == 0 && *n == days::BREAK.t()) {
             // до какого дня отдыхаем
             let end = (today..).find(|n| !days::of(*n).free).unwrap_or(today + 1) - 1;
-            return (name.into(), format!("до {}", Moment::from(end).short()));
+            return (name.into(), f!("до {}", "until {}", Moment::from(end).short()));
         }
         let Some((n, name)) = days::ahead(if self.month == 0 { today } else { t.moon(self.month).0 }) else { return Default::default() };
         let when = match n - today {
-            0 => "сегодня".into(),
-            1 => "завтра".into(),
-            k @ 2..=30 if self.month == 0 => format!("через {k} {}", many(k as usize, "день", "дня", "дней")),
+            0 => t!("сегодня", "today").into(),
+            1 => t!("завтра", "tomorrow").into(),
+            k @ 2..=30 if self.month == 0 => f!("через {k} {}", "in {k} {}", many(k as usize, t!("день", "day"), t!("дня", "days"), t!("дней", "days"))),
             _ => Moment::from(n).short(),
         };
         (name.into(), when)
@@ -1843,14 +1845,14 @@ impl View {
                 self.q.known = true;
                 self.q.radio = [m["wifi"].as_bool(), m["bt"].as_bool()];
                 self.q.note = [
-                    if m["wifi"] != true { "Выключен".into() } else if m["wlan"] == true { text(&m["net"]) } else { "Нет сети".into() },
-                    if m["bt"] == true { "Включён" } else { "Выключен" }.into(),
+                    if m["wifi"] != true { t!("Выключен", "Off").into() } else if m["wlan"] == true { text(&m["net"]) } else { t!("Нет сети", "No network").into() },
+                    if m["bt"] == true { t!("Включён", "On") } else { t!("Выключен", "Off") }.into(),
                     match m["wire"]["speed"].as_u64().unwrap_or(0) {
-                        _ if m["wire"]["on"] != true => "Кабель не вставлен".into(),
-                        _ if self.q.via.as_deref() == Some("") => "Без интернета".into(),
-                        0 => "Подключена".into(),
-                        s if s >= 1000 => format!("Подключена, {} Гбит/с", (s as f32 / 100.0).round() / 10.0).replace('.', ","),
-                        s => format!("Подключена, {s} Мбит/с"),
+                        _ if m["wire"]["on"] != true => t!("Кабель не вставлен", "Cable not plugged in").into(),
+                        _ if self.q.via.as_deref() == Some("") => t!("Без интернета", "No internet").into(),
+                        0 => t!("Подключена", "Connected").into(),
+                        s if s >= 1000 => crate::lang::point(f!("Подключена, {} Гбит/с", "Connected, {} Gbps", (s as f32 / 100.0).round() / 10.0)),
+                        s => f!("Подключена, {s} Мбит/с", "Connected, {s} Mbps"),
                     },
                 ];
                 self.q.wire = m["wire"]["on"].as_bool();

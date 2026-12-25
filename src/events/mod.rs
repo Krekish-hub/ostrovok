@@ -291,7 +291,7 @@ impl Hub {
                 let mut j = Job::new(format!("app:{h}"), "app", now);
                 (j.window, j.browser) = (h, BROWSERS.contains(&stem.as_str()));
                 if stem == "explorer" {
-                    (j.name, j.what) = ("Проводник".into(), "explorer".into());
+                    (j.name, j.what) = (t!("Проводник", "Files").into(), "explorer".into());
                 } else {
                     j.name = app_name(&exe);
                 }
@@ -545,7 +545,7 @@ impl Work {
         let last = |p: &String| Path::new(p).file_name().map_or(p.clone(), |n| n.to_string_lossy().into_owned());
         let name = match paths {
             [one] => last(one),
-            all => format!("{} {}", all.len(), isle::many(all.len(), "объект", "объекта", "объектов")),
+            all => format!("{} {}", all.len(), crate::lang::many(all.len(), t!("объект", "item"), t!("объекта", "items"), t!("объектов", "items"))),
         };
         Work { id: format!("{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)), what, name, said: Mutex::new((None, 0)) }
     }

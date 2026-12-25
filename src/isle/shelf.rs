@@ -3,6 +3,7 @@ use super::launch::{caption, cut, Slide};
 use super::ui::{fade, PLAIN};
 use super::*;
 use crate::paint::{r, R, S, TEXT};
+use crate::lang::{many, point};
 use crate::shelf::{BOX, PAD};
 use std::collections::HashMap;
 
@@ -71,9 +72,9 @@ fn last(path: &str) -> &str {
 /// Что написать вместо картинки.
 fn label(name: &str, dir: bool) -> String {
     match name.rsplit_once('.') {
-        _ if dir => "Папка".into(),
+        _ if dir => t!("Папка", "Folder").into(),
         Some((_, e)) => e.chars().take(4).flat_map(char::to_uppercase).collect(),
-        None => "Файл".into(),
+        None => t!("Файл", "File").into(),
     }
 }
 
@@ -83,24 +84,15 @@ pub(super) fn weigh(mut b: f64) -> String {
         b /= 1024.0;
         n += 1;
     }
-    let t = if n > 0 && b < 10.0 { format!("{b:.1}").replace('.', ",") } else { format!("{:.0}", b.round()) };
-    format!("{t} {}", ["Б", "КБ", "МБ", "ГБ", "ТБ"][n])
-}
-
-pub fn many<'a>(n: usize, one: &'a str, few: &'a str, lot: &'a str) -> &'a str {
-    match (n % 10, n % 100) {
-        (_, 11..=14) => lot,
-        (1, _) => one,
-        (2..=4, _) => few,
-        _ => lot,
-    }
+    let t = if n > 0 && b < 10.0 { point(format!("{b:.1}")) } else { format!("{:.0}", b.round()) };
+    format!("{t} {}", [t!("Б", "B"), t!("КБ", "KB"), t!("МБ", "MB"), t!("ГБ", "GB"), t!("ТБ", "TB")][n])
 }
 
 /// «3 объекта, 4,2 МБ». Размер папок не считаем.
 fn info(files: &[File]) -> String {
     let (n, size) = (files.len(), files.iter().filter(|f| !f.dir).map(|f| f.size).sum::<f64>());
     let much = if size > 0.0 { format!(", {}", weigh(size)) } else { String::new() };
-    format!("{n} {}{much}", many(n, "объект", "объекта", "объектов"))
+    format!("{n} {}{much}", many(n, t!("объект", "item"), t!("объекта", "items"), t!("объектов", "items")))
 }
 
 impl Isle {
@@ -327,10 +319,10 @@ impl Isle {
             // со входом в буфер обмена всё стоит чуть выше: ему нужно место внизу
             let up = if self.clip_on() { 9.0 } else { 0.0 };
             p.icon(TRAY, r(a.x + a.w / 2.0 - 13.0, a.y + 19.8 - up, 26.0, 26.0), DIM, 1.8);
-            p.text("Перетащите сюда файлы, чтобы они были под рукой", TEXT.mid(), r(a.x, a.y + 55.3 - up, a.w, 17.0), DIM);
+            p.text(t!("Перетащите сюда файлы, чтобы они были под рукой", "Drag files here to keep them at hand"), TEXT.mid(), r(a.x, a.y + 55.3 - up, a.w, 17.0), DIM);
             if up > 0.0 {
-                let w = p.exact("Буфер обмена", TEXT) + 30.0;
-                self.pill(p, Key(Part::Clip, "open", 0), r(a.x + (a.w - w) / 2.0, a.y + 84.0, w, 32.0), "Буфер обмена", PLAIN);
+                let w = p.exact(t!("Буфер обмена", "Clipboard"), TEXT) + 30.0;
+                self.pill(p, Key(Part::Clip, "open", 0), r(a.x + (a.w - w) / 2.0, a.y + 84.0, w, 32.0), t!("Буфер обмена", "Clipboard"), PLAIN);
             }
             return;
         }
@@ -352,23 +344,23 @@ impl Isle {
         let y = view.bottom() + 10.0;
         let mut right = a.right();
         if count > 1 {
-            let (key, w) = (Key(Part::Shelf, "all", 0), p.exact("Тянуть все", TEXT) + 30.0);
+            let (key, w) = (Key(Part::Shelf, "all", 0), p.exact(t!("Тянуть все", "Drag all"), TEXT) + 30.0);
             let b = r(right - w, y + 1.0, w, 32.0);
             // вниз на 5 точек и обратно
             let t = bend(OUT, ((self.now - self.shelf.nod) / 0.42) as f32);
             p.push((0.0, 0.0), (1.0, 1.0), (0.0, 10.0 * t.min(1.0 - t)));
-            self.pill(p, key, b, "Тянуть все", PLAIN);
+            self.pill(p, key, b, t!("Тянуть все", "Drag all"), PLAIN);
             p.pop();
             self.ui.hit(b, key, Kind::Carry);
             right -= w + 8.0;
         }
-        let w = p.exact("Очистить", TEXT) + 30.0;
-        self.pill(p, Key(Part::Shelf, "clear", 0), r(right - w, y + 1.0, w, 32.0), "Очистить", PLAIN);
+        let w = p.exact(t!("Очистить", "Clear"), TEXT) + 30.0;
+        self.pill(p, Key(Part::Shelf, "clear", 0), r(right - w, y + 1.0, w, 32.0), t!("Очистить", "Clear"), PLAIN);
         if self.clip_on() {
             right -= 40.0;
             self.clip_door(p, (right - w + 16.0, y + 17.0), 32.0);
         }
-        let words = if self.shelf.report { "Перетащите отчёт в чат".into() } else if self.shelf.style { "Перетащите файл другу в чат".into() } else { info(&self.shelf.files) };
+        let words = if self.shelf.report { t!("Перетащите отчёт в чат", "Drag the report into the chat").into() } else if self.shelf.style { t!("Перетащите файл другу в чат", "Drag the file into a chat with a friend").into() } else { info(&self.shelf.files) };
         p.text(&words, TEXT, r(a.x, y - 0.4, right - w - 8.0 - a.x, 34.0), DIM);
     }
 

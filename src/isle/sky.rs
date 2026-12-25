@@ -3,6 +3,7 @@ use super::pops::lines;
 use super::ui::{fade, say, Key, Kind, Part, Skin, NEW, PLAIN};
 use super::*;
 use crate::field::Field;
+use crate::lang::L;
 use crate::paint::{mix, r, R, S, TEXT};
 use windows::Win32::UI::Input::KeyboardAndMouse::{VIRTUAL_KEY, VK_ESCAPE, VK_RETURN};
 
@@ -31,7 +32,7 @@ const BOLT: &str = "M13.4 13.2l-4.6 5.6h3.1l-1.2 4.4 5.1-6.2h-3.2l1.9-3.8z";
 const PIN: &str = "M12 21c4.2-4.6 6.5-8 6.5-11a6.5 6.5 0 0 0-13 0c0 3 2.3 6.4 6.5 11zM12 12.2a2.3 2.3 0 1 0 0-4.6 2.3 2.3 0 0 0 0 4.6z";
 const LENS: &str = "M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM16 16l4.5 4.5";
 const NEXT: &str = "M9.5 6l6 6-6 6";
-const WEEK: [&str; 7] = ["пн", "вт", "ср", "чт", "пт", "сб", "вс"];
+const WEEK: [L; 7] = [L("пн", "Mon"), L("вт", "Tue"), L("ср", "Wed"), L("чт", "Thu"), L("пт", "Fri"), L("сб", "Sat"), L("вс", "Sun")];
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Kindly {
@@ -48,27 +49,27 @@ enum Kindly {
 fn meaning(code: u32) -> (Kindly, &'static str) {
     use Kindly::*;
     match code {
-        0 => (Clear, "Ясно"),
-        1 => (Few, "Почти ясно"),
-        2 => (Few, "Облачно с прояснениями"),
-        3 => (Cloud, "Пасмурно"),
-        45 | 48 => (Fog, "Туман"),
-        51..=55 => (Rain, "Морось"),
-        56 | 57 => (Rain, "Ледяная морось"),
-        61 => (Rain, "Небольшой дождь"),
-        63 => (Rain, "Дождь"),
-        65 => (Rain, "Сильный дождь"),
-        66 | 67 => (Rain, "Ледяной дождь"),
-        71 => (Snow, "Небольшой снег"),
-        73 => (Snow, "Снег"),
-        75 => (Snow, "Сильный снег"),
-        77 => (Snow, "Снежная крупа"),
-        80 | 81 => (Rain, "Ливень"),
-        82 => (Rain, "Сильный ливень"),
-        85 | 86 => (Snow, "Снегопад"),
-        95 => (Storm, "Гроза"),
-        96 | 99 => (Storm, "Гроза с градом"),
-        _ => (Cloud, "Облачно"),
+        0 => (Clear, t!("Ясно", "Clear")),
+        1 => (Few, t!("Почти ясно", "Mostly clear")),
+        2 => (Few, t!("Облачно с прояснениями", "Partly cloudy")),
+        3 => (Cloud, t!("Пасмурно", "Overcast")),
+        45 | 48 => (Fog, t!("Туман", "Fog")),
+        51..=55 => (Rain, t!("Морось", "Drizzle")),
+        56 | 57 => (Rain, t!("Ледяная морось", "Freezing drizzle")),
+        61 => (Rain, t!("Небольшой дождь", "Light rain")),
+        63 => (Rain, t!("Дождь", "Rain")),
+        65 => (Rain, t!("Сильный дождь", "Heavy rain")),
+        66 | 67 => (Rain, t!("Ледяной дождь", "Freezing rain")),
+        71 => (Snow, t!("Небольшой снег", "Light snow")),
+        73 => (Snow, t!("Снег", "Snow")),
+        75 => (Snow, t!("Сильный снег", "Heavy snow")),
+        77 => (Snow, t!("Снежная крупа", "Snow grains")),
+        80 | 81 => (Rain, t!("Ливень", "Showers")),
+        82 => (Rain, t!("Сильный ливень", "Heavy showers")),
+        85 | 86 => (Snow, t!("Снегопад", "Snow showers")),
+        95 => (Storm, t!("Гроза", "Thunderstorm")),
+        96 | 99 => (Storm, t!("Гроза с градом", "Thunderstorm, hail")),
+        _ => (Cloud, t!("Облачно", "Cloudy")),
     }
 }
 
@@ -405,10 +406,10 @@ impl Isle {
             None => {
                 p.icon(PIN, r(a.x + 12.0, y - 8.0, 16.0, 16.0), DIM, 1.8);
                 let t = match self.sky.mood {
-                    Mood::Wait => "Узнаю погоду…",
+                    Mood::Wait => t!("Узнаю погоду…", "Checking the weather…"),
                     // щелчок по строке открывает страницу с этим полем
-                    Mood::Denied | Mood::Lost => "Впишите город или посёлок",
-                    Mood::Net => "Служба погоды не отвечает",
+                    Mood::Denied | Mood::Lost => t!("Впишите город или посёлок", "Type a city or town"),
+                    Mood::Net => t!("Служба погоды не отвечает", "The weather service is silent"),
                 };
                 say(p, t, TEXT, r(a.x + 36.0, a.y, a.w - 70.0, a.h), DIM);
             }
@@ -421,7 +422,7 @@ impl Isle {
             Look::Setup => self.sky_setup(p, a),
             Look::Full => self.sky_full(p, a),
             Look::Wait => {
-                let t = if self.sky.mood == Mood::Net { "Служба погоды не отвечает, спрошу ещё раз" } else { "Узнаю погоду…" };
+                let t = if self.sky.mood == Mood::Net { t!("Служба погоды не отвечает, спрошу ещё раз", "The weather service is silent, will ask again") } else { t!("Узнаю погоду…", "Checking the weather…") };
                 say(p, t, TEXT, r(a.x, a.y, a.w - 40.0, 34.0), DIM);
                 self.sky_where(p, a);
             }
@@ -429,7 +430,7 @@ impl Isle {
     }
 
     pub(super) fn sky_about(&self) -> &'static str {
-        if self.sky_now().is_some_and(|n| n.rough) { "Место примерное, впишите точное" } else { "Другое место" }
+        if self.sky_now().is_some_and(|n| n.rough) { t!("Место примерное, впишите точное", "Rough location, type the exact one") } else { t!("Другое место", "Other place") }
     }
 
     fn sky_where(&mut self, p: &mut Paint, a: R) {
@@ -446,11 +447,11 @@ impl Isle {
         p.text(&big, BIG, r(x, a.y + 31.0 - 28.0 - draw::lift(BIG), w + 20.0, 56.0), INK);
         let x = x + w + 14.0;
         let place = match (n.place.as_str(), n.rough) {
-            ("", _) => "Ваше место".into(),
+            ("", _) => t!("Ваше место", "Your location").into(),
             (t, true) => format!("≈ {t}"),
             (t, false) => t.to_string(),
         };
-        let more = format!("Ощущается {}, ветер {} м/с", deg(n.feel), n.wind);
+        let more = f!("Ощущается {}, ветер {} м/с", "Feels like {}, wind {} m/s", deg(n.feel), n.wind);
         lines(p, (x, a.y + 31.0), a.right() - x - 36.0, &[(&place, TEXT.size(140).bold(), INK), (meaning(n.code).1, TEXT, DIM), (&more, SMALL, DIM)]);
         self.sky_where(p, a);
         // по часам, через один
@@ -477,7 +478,7 @@ impl Isle {
         for (i, d) in days.iter().enumerate() {
             let by = own(p, self, i, 0.14);
             let x = card.x + one * (i as f32 + 0.5);
-            cell(p, (x, card.y + by), one, WEEK[d.d], d.code, true);
+            cell(p, (x, card.y + by), one, &WEEK[d.d], d.code, true);
             let (max, min, s) = (deg(d.max), deg(d.min), TEXT.size(120).bold());
             let (w, e) = (p.exact(&max, s), p.exact(&min, TEXT.size(120)));
             let left = x - (w + 6.0 + e) / 2.0;
@@ -488,13 +489,13 @@ impl Isle {
         // ссылка на службу рядом с её данными: таково её условие
         let y = card.bottom() + 5.0;
         let key = Isle::sky_key("source", 0);
-        let link = "Прогноз: Open-Meteo.com";
+        let link = t!("Прогноз: Open-Meteo.com", "Forecast: Open-Meteo.com");
         let b = r(a.x + 4.0, y, p.exact(link, SMALL) + 4.0, 17.0);
         self.ui.hit(b, key, Kind::Push);
         let c = mix(DIM, INK, self.ui.warm(key));
         say(p, link, SMALL, b, c);
         let ago = ((unix() - n.at) / 60e3).max(0.0) as u32;
-        let ago = if ago < 2 { "только что".into() } else { format!("{ago} мин назад") };
+        let ago = if ago < 2 { t!("только что", "just now").into() } else { f!("{ago} мин назад", "{ago} min ago") };
         let w = p.exact(&ago, SMALL);
         say(p, &ago, SMALL, r(a.right() - w - 5.0, y, w + 2.0, 17.0), DIM);
     }
@@ -503,8 +504,8 @@ impl Isle {
     fn sky_trouble(&self) -> Option<&'static str> {
         match self.sky.mood {
             _ if !self.sky_on() => None,
-            Mood::Denied => Some("Впишите место или разрешите узнать"),
-            Mood::Lost => Some("Windows сама не знает, где вы. Впишите место"),
+            Mood::Denied => Some(t!("Впишите место или разрешите узнать", "Type a place or let us find it")),
+            Mood::Lost => Some(t!("Windows сама не знает, где вы. Впишите место", "Windows itself doesn’t know where you are. Type a place")),
             _ => None,
         }
     }
@@ -522,7 +523,7 @@ impl Isle {
         let b = r(a.x + FIELD.0, a.y - 0.9, FIELD.1, 34.0);
         self.ui.hit(b, key, Kind::Slide);
         if self.sky.field.text.is_empty() {
-            p.text("Город или посёлок", FIND, b, DIM);
+            p.text(t!("Город или посёлок", "City or town"), FIND, b, DIM);
         }
         let wait = self.sky.field.draw(p, b, FIND, on, INK);
         if on && !self.ui.deaf {
@@ -543,7 +544,7 @@ impl Isle {
                     }
                 }
                 other => {
-                    let t = if self.sky.net { "Нет ответа, проверьте интернет" } else if other.is_some() { "Ничего не нашлось" } else if self.sky.field.string().trim().chars().count() < 2 { "Ещё буква, и начну искать" } else { "Ищу…" };
+                    let t = if self.sky.net { t!("Нет ответа, проверьте интернет", "No answer, check the internet") } else if other.is_some() { t!("Ничего не нашлось", "Nothing found") } else if self.sky.field.string().trim().chars().count() < 2 { t!("Ещё буква, и начну искать", "One more letter and I’ll search") } else { t!("Ищу…", "Searching…") };
                     say(p, t, TEXT, r(a.x + 14.0, y, a.w - 28.0, ROW), DIM);
                 }
             }
@@ -552,22 +553,22 @@ impl Isle {
         }
         let half = (a.w - 8.0) / 2.0;
         let own = r(a.x, y, if self.sky_on() { half } else { a.w }, 32.0);
-        self.pill(p, Isle::sky_key("auto", 0), own, "Определить место", if self.sky_on() { PLAIN } else { Skin { bg: self.look.shelf, ..NEW } });
+        self.pill(p, Isle::sky_key("auto", 0), own, t!("Определить место", "Find my location"), if self.sky_on() { PLAIN } else { Skin { bg: self.look.shelf, ..NEW } });
         if self.sky_on() {
-            self.pill(p, Isle::sky_key("off", 0), r(a.x + half + 8.0, y, half, 32.0), "Не показывать погоду", PLAIN);
+            self.pill(p, Isle::sky_key("off", 0), r(a.x + half + 8.0, y, half, 32.0), t!("Не показывать погоду", "Hide the weather"), PLAIN);
         }
         y += 40.0;
         if let Some(t) = self.sky_trouble() {
             let mut wide = a.w;
             if self.sky.mood == Mood::Denied {
-                let w = p.exact("Разрешить", TEXT) + 26.0;
-                self.pill(p, Isle::sky_key("allow", 0), r(a.right() - w, y + 2.0, w, 28.0), "Разрешить", PLAIN);
+                let w = p.exact(t!("Разрешить", "Allow"), TEXT) + 26.0;
+                self.pill(p, Isle::sky_key("allow", 0), r(a.right() - w, y + 2.0, w, 28.0), t!("Разрешить", "Allow"), PLAIN);
                 wide -= w + 8.0;
             }
             say(p, t, TEXT, r(a.x + 2.0, y, wide, 32.0), WARN);
             y += 40.0;
         }
-        for t in ["Наружу уйдёт только примерное место, до километра.", "Прогноз даёт Open-Meteo, название места BigDataCloud."] {
+        for t in [t!("Наружу уйдёт только примерное место, до километра.", "Only a rough location is sent, to about a kilometre."), t!("Прогноз даёт Open-Meteo, название места BigDataCloud.", "Forecast by Open-Meteo, place name by BigDataCloud.")] {
             say(p, t, SMALL, r(a.x + 2.0, y, a.w, 16.0), DIM);
             y += 17.0;
         }

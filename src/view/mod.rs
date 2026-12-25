@@ -2,9 +2,12 @@
 //! занимает ничего, а сбой не задевает островок. Рисует `draw.rs`, за файлы отвечает `crate::files`: просьбы и ответы
 //! те же, что были у страницы. Кадры рисуются, только пока что-то движется.
 mod draw;
+#[cfg(test)]
+mod film;
 pub mod window;
 
 use crate::field::{self, Field};
+use crate::lang::point;
 use crate::files;
 use crate::paint::{r, Glide, Paint, R};
 use serde_json::{json, Value};
@@ -553,23 +556,22 @@ fn under(p: &str, dir: &str) -> bool {
 }
 
 fn size(b: u64) -> String {
-    let f = |k: u32, name: &str, n: usize| format!("{:.n$} {name}", b as f64 / (1u64 << k) as f64).replace('.', ",");
+    let f = |k: u32, name: &str, n: usize| point(format!("{:.n$} {name}", b as f64 / (1u64 << k) as f64));
     match b {
-        b if b >= 1 << 40 => f(40, "ТБ", 1),
-        b if b >= 1 << 30 => f(30, "ГБ", 1),
-        b if b >= 1 << 20 => f(20, "МБ", if b < 10 << 20 { 1 } else { 0 }),
-        b if b >= 1 << 10 => f(10, "КБ", 0),
-        b => format!("{b} Б"),
+        b if b >= 1 << 40 => f(40, t!("ТБ", "TB"), 1),
+        b if b >= 1 << 30 => f(30, t!("ГБ", "GB"), 1),
+        b if b >= 1 << 20 => f(20, t!("МБ", "MB"), if b < 10 << 20 { 1 } else { 0 }),
+        b if b >= 1 << 10 => f(10, t!("КБ", "KB"), 0),
+        b => f!("{b} Б", "{b} B"),
     }
 }
 
 fn many(n: usize, a: &str, b: &str, c: &str) -> String {
-    let w = if n % 10 == 1 && n % 100 != 11 { a } else if (2..5).contains(&(n % 10)) && !(12..15).contains(&(n % 100)) { b } else { c };
-    format!("{n} {w}")
+    format!("{n} {}", crate::lang::many(n, a, b, c))
 }
 
 fn things(n: usize) -> String {
-    many(n, "объект", "объекта", "объектов")
+    many(n, t!("объект", "item"), t!("объекта", "items"), t!("объектов", "items"))
 }
 
 const EN: &str = "`qwertyuiop[]asdfghjkl;'zxcvbnm,.";
@@ -585,19 +587,19 @@ fn swap(t: &str) -> String {
 
 fn place_name(k: &str) -> &'static str {
     match k {
-        "desktop" => "Рабочий стол",
-        "downloads" => "Загрузки",
-        "documents" => "Документы",
-        "pictures" => "Изображения",
-        "videos" => "Видео",
-        "music" => "Музыка",
-        _ => "Моя папка",
+        "desktop" => t!("Рабочий стол", "Desktop"),
+        "downloads" => t!("Загрузки", "Downloads"),
+        "documents" => t!("Документы", "Documents"),
+        "pictures" => t!("Изображения", "Pictures"),
+        "videos" => t!("Видео", "Videos"),
+        "music" => t!("Музыка", "Music"),
+        _ => t!("Моя папка", "My folder"),
     }
 }
 
 impl Drive {
     fn title(&self) -> String {
-        let name = if !self.name.is_empty() { &self.name } else if self.kind == 2 { "Съёмный диск" } else if self.kind == 4 { "Сетевой диск" } else { "Локальный диск" };
+        let name = if !self.name.is_empty() { &self.name } else if self.kind == 2 { t!("Съёмный диск", "Removable drive") } else if self.kind == 4 { t!("Сетевой диск", "Network drive") } else { t!("Локальный диск", "Local disk") };
         format!("{name} ({})", &self.path[..2])
     }
 }
@@ -642,7 +644,7 @@ impl View {
 
     fn called(&self, p: &str) -> String {
         if p.is_empty() {
-            return "Главная".into();
+            return t!("Главная", "Home").into();
         }
         if let Some(d) = self.drives.iter().find(|d| d.path == p) {
             return d.title();
@@ -715,7 +717,7 @@ impl View {
         self.press = None;
         let path = self.page.path.clone();
         self.tabs[self.on].path = path.clone();
-        self.later.push(Later::Title(if path.is_empty() { "Проводник".into() } else { self.called(&path) }));
+        self.later.push(Later::Title(if path.is_empty() { t!("Проводник", "Files").into() } else { self.called(&path) }));
         self.status();
         self.live = true;
     }
@@ -831,7 +833,7 @@ impl View {
         self.page.items = l;
         self.page.seek = !words.is_empty();
         self.page.void = (self.page.items.is_empty() && !(self.page.seek && self.busy)).then(|| {
-            (if self.page.seek { "Ничего не нашлось" } else if !self.page.all.is_empty() { "Здесь только скрытые файлы" } else { "Папка пуста" }.to_string(), None)
+            (if self.page.seek { t!("Ничего не нашлось", "Nothing found") } else if !self.page.all.is_empty() { t!("Здесь только скрытые файлы", "Only hidden files here") } else { t!("Папка пуста", "The folder is empty") }.to_string(), None)
         });
         self.status();
         self.live = true;
@@ -880,9 +882,9 @@ impl View {
         let s = self.chosen();
         let sum: u64 = s.iter().filter(|i| !i.dir).map(|i| i.s).sum();
         let count = if self.page.home { String::new() } else if self.page.seek {
-            format!("{}нашлось: {}{}", if self.busy { "Ищу… " } else { "" }, self.page.items.len(), if self.full { ", показаны первые" } else { "" })
+            f!("{}нашлось: {}{}", "{}found: {}{}", if self.busy { t!("Ищу… ", "Searching… ") } else { "" }, self.page.items.len(), if self.full { t!(", показаны первые", ", showing the first ones") } else { "" })
         } else { things(self.page.items.len()) };
-        self.sum = (count, if s.is_empty() { String::new() } else { format!("выбрано: {}{}", s.len(), if sum > 0 { format!(", {}", size(sum)) } else { String::new() }) });
+        self.sum = (count, if s.is_empty() { String::new() } else { f!("выбрано: {}{}", "selected: {}{}", s.len(), if sum > 0 { format!(", {}", size(sum)) } else { String::new() }) });
         // вес папки считаем, когда на ней остановились
         let one = if s.len() == 1 && s[0].dir && self.page.zip.is_none() { s[0].p.clone() } else { String::new() };
         if one != self.weigh {
@@ -993,7 +995,7 @@ impl View {
     /// Внутри архива ничего не меняем.
     fn sealed(&mut self) -> bool {
         if self.page.zip.is_some() {
-            self.say("Внутри архива менять нельзя", Some(("Извлечь всё", Act::Unzip(None))));
+            self.say(t!("Внутри архива менять нельзя", "An archive can’t be changed from inside"), Some((t!("Извлечь всё", "Extract all"), Act::Unzip(None))));
         }
         self.page.zip.is_some()
     }
@@ -1079,7 +1081,7 @@ impl View {
                 let l = self.chosen();
                 let dirs: HashSet<String> = l.iter().map(|i| above(&i.p)).collect();
                 if dirs.len() > 1 {
-                    return self.say("Меню Windows показывается для файлов из одной папки", None);
+                    return self.say(t!("Меню Windows показывается для файлов из одной папки", "The Windows menu works for files in one folder"), None);
                 }
                 let dir = dirs.into_iter().next().unwrap_or(here);
                 self.native(json!({"do": "menu", "paths": self.need(), "path": dir}));
@@ -1088,12 +1090,12 @@ impl View {
             Act::CopyPath => {
                 let l: Vec<u16> = self.need().join("\r\n").encode_utf16().collect();
                 let ok = field::copy(&l);
-                self.say(if ok { "Путь скопирован" } else { "Не получилось скопировать" }, None);
+                self.say(if ok { t!("Путь скопирован", "Path copied") } else { t!("Не получилось скопировать", "Couldn’t copy") }, None);
             }
             Act::Sort(b) => self.sort_by(b),
             Act::Unzip(p) => {
                 if let Some(p) = p.or(self.page.zip.clone()) {
-                    self.say("Извлекаю…", None);
+                    self.say(t!("Извлекаю…", "Extracting…"), None);
                     self.native(json!({"do": "extract", "path": p}));
                 }
             }
@@ -1125,7 +1127,7 @@ impl View {
             return;
         }
         if new.contains(['\\', '/', ':', '*', '?', '"', '<', '>', '|']) {
-            return self.say("В названии нельзя \\ / : * ? \" < > |", None);
+            return self.say(t!("В названии нельзя \\ / : * ? \" < > |", "A name can’t contain \\ / : * ? \" < > |"), None);
         }
         self.native(json!({"do": "rename", "path": i.p, "name": new}));
     }
@@ -1139,10 +1141,10 @@ impl View {
             return;
         }
         let paths: Vec<String> = m["paths"].as_array().into_iter().flatten().filter_map(|p| p.as_str().map(String::from)).collect();
-        let undo = (m["undo"] == true).then_some(("Отменить", Act::Undo));
+        let undo = (m["undo"] == true).then_some((t!("Отменить", "Undo"), Act::Undo));
         if what == "extract" {
             if let Some(p) = paths.first() {
-                self.say(&format!("Извлечено в «{}»", base(p)), undo);
+                self.say(&f!("Извлечено в «{}»", "Extracted to “{}”", base(p)), undo);
                 self.go(p, 1.0, true, None);
             }
             return;
@@ -1155,12 +1157,12 @@ impl View {
         }
         let some = |one: &str| if n == 1 { one.to_string() } else { format!("{one}: {}", things(n)) };
         let text = match what {
-            "delete" => format!("В корзине: {}", things(n)),
-            "move" => some("Перенесено"),
-            "copy" => some("Скопировано"),
-            "rename" => "Переименовано".into(),
-            "undo" if none => format!("Отменено, в корзине: {}", things(n)),
-            "undo" => "Возвращено".into(),
+            "delete" => f!("В корзине: {}", "In the bin: {}", things(n)),
+            "move" => some(t!("Перенесено", "Moved")),
+            "copy" => some(t!("Скопировано", "Copied")),
+            "rename" => t!("Переименовано", "Renamed").into(),
+            "undo" if none => f!("Отменено, в корзине: {}", "Undone, in the bin: {}", things(n)),
+            "undo" => t!("Возвращено", "Restored").into(),
             _ => return,
         };
         self.say(&text, undo);
@@ -1216,7 +1218,7 @@ impl View {
     }
 
     fn looks(&self) -> [Option<Row>; 2] {
-        [row(if self.keep.grid { "Показать списком" } else { "Показать плитками" }, "", Act::View), row(if self.keep.hidden { "Не показывать скрытые" } else { "Показывать скрытые" }, "", Act::Hidden)]
+        [row(if self.keep.grid { t!("Показать списком", "Show as a list") } else { t!("Показать плитками", "Show as tiles") }, "", Act::View), row(if self.keep.hidden { t!("Не показывать скрытые", "Hide hidden files") } else { t!("Показывать скрытые", "Show hidden files") }, "", Act::Hidden)]
     }
 
     fn place_menu(&mut self, x: f32, y: f32, to: String) {
@@ -1224,9 +1226,9 @@ impl View {
         let pinned = self.keep.pins.contains(&to);
         let real = !to.is_empty();
         self.show_menu(x, y, vec![
-            row("Открыть", "", Act::Go(to.clone())), row("Открыть в новой вкладке", "", Act::Fresh(to.clone())),
-            (!known).then(|| row(if pinned { "Убрать сбоку" } else { "Закрепить сбоку" }, "", Act::Pin(to.clone()))).flatten(), line(),
-            real.then(|| row("Открыть в терминале", "", Act::Terminal(to.clone()))).flatten(), row("Открыть в Проводнике Windows", "", Act::Outside(to.clone())), real.then(|| row("Свойства", "", Act::Info(to))).flatten(),
+            row(t!("Открыть", "Open"), "", Act::Go(to.clone())), row(t!("Открыть в новой вкладке", "Open in a new tab"), "", Act::Fresh(to.clone())),
+            (!known).then(|| row(if pinned { t!("Убрать сбоку", "Unpin from the side") } else { t!("Закрепить сбоку", "Pin to the side") }, "", Act::Pin(to.clone()))).flatten(), line(),
+            real.then(|| row(t!("Открыть в терминале", "Open in Terminal"), "", Act::Terminal(to.clone()))).flatten(), row(t!("Открыть в Проводнике Windows", "Open in File Explorer"), "", Act::Outside(to.clone())), real.then(|| row(t!("Свойства", "Properties"), "", Act::Info(to))).flatten(),
         ]);
     }
 
@@ -1236,12 +1238,12 @@ impl View {
         let list = !self.page.home && !self.page.seek;
         let s = |b: u8, n: &str| list.then(|| row(&format!("{}{n}", if self.keep.by == b { "✓ " } else { "" }), "", Act::Sort(b))).flatten();
         let [a, b] = self.looks();
-        let ours = row(&format!("{}Открывать папки здесь", if self.ours == Some(true) { "✓ " } else { "" }), "", Act::Ours);
+        let ours = row(&f!("{}Открывать папки здесь", "{}Open folders here", if self.ours == Some(true) { "✓ " } else { "" }), "", Act::Ours);
         let rows = vec![
-            row("Новая вкладка", "Ctrl + T", Act::Fresh(String::new())), (!self.closed.is_empty()).then(|| row("Вернуть закрытую", "Ctrl + Shift + T", Act::Reopen)).flatten(), line(),
-            s(0, "По названию"), s(1, "По дате"), s(2, "По размеру"), line(), a, b, line(),
-            real.then(|| row("Новая папка", "Ctrl + Shift + N", Act::Folder)).flatten(), real.then(|| row("Открыть в терминале", "", Act::Terminal(here.clone()))).flatten(), line(),
-            ours, row(if real { "Открыть в Проводнике Windows" } else { "Проводник Windows" }, "", Act::Outside(here)),
+            row(t!("Новая вкладка", "New tab"), "Ctrl + T", Act::Fresh(String::new())), (!self.closed.is_empty()).then(|| row(t!("Вернуть закрытую", "Reopen closed tab"), "Ctrl + Shift + T", Act::Reopen)).flatten(), line(),
+            s(0, t!("По названию", "By name")), s(1, t!("По дате", "By date")), s(2, t!("По размеру", "By size")), line(), a, b, line(),
+            real.then(|| row(t!("Новая папка", "New folder"), "Ctrl + Shift + N", Act::Folder)).flatten(), real.then(|| row(t!("Открыть в терминале", "Open in Terminal"), "", Act::Terminal(here.clone()))).flatten(), line(),
+            ours, row(if real { t!("Открыть в Проводнике Windows", "Open in File Explorer") } else { t!("Проводник Windows", "File Explorer") }, "", Act::Outside(here)),
         ];
         self.show_menu(x, y, rows);
     }
@@ -1252,7 +1254,7 @@ impl View {
         let [a, b] = self.looks();
         let Some(i) = i else {
             if let Some(z) = self.page.zip.clone() {
-                return self.show_menu(x, y, vec![row("Извлечь всё", "", Act::Unzip(None)), line(), a, b, line(), row("Показать архив в папке", "", Act::GoPick(above(&z), z)), row("Открыть в Проводнике Windows", "", Act::Outside(here))]);
+                return self.show_menu(x, y, vec![row(t!("Извлечь всё", "Extract all"), "", Act::Unzip(None)), line(), a, b, line(), row(t!("Показать архив в папке", "Show the archive in its folder"), "", Act::GoPick(above(&z), z)), row(t!("Открыть в Проводнике Windows", "Open in File Explorer"), "", Act::Outside(here))]);
             }
             if self.page.seek {
                 return;
@@ -1260,8 +1262,8 @@ impl View {
             self.sel.clear();
             self.status();
             return self.show_menu(x, y, vec![
-                row("Новая папка", "Ctrl + Shift + N", Act::Folder), row("Новый текстовый файл", "", Act::File), row("Вставить", "Ctrl + V", Act::Paste), row("Отменить последнее", "Ctrl + Z", Act::Undo), line(), a, b, line(),
-                row("Открыть в терминале", "", Act::Terminal(here.clone())), row("Открыть в Проводнике Windows", "", Act::Outside(here.clone())), row("Свойства папки", "", Act::Info(here)), row("Меню Windows…", "", Act::Windows),
+                row(t!("Новая папка", "New folder"), "Ctrl + Shift + N", Act::Folder), row(t!("Новый текстовый файл", "New text file"), "", Act::File), row(t!("Вставить", "Paste"), "Ctrl + V", Act::Paste), row(t!("Отменить последнее", "Undo last"), "Ctrl + Z", Act::Undo), line(), a, b, line(),
+                row(t!("Открыть в терминале", "Open in Terminal"), "", Act::Terminal(here.clone())), row(t!("Открыть в Проводнике Windows", "Open in File Explorer"), "", Act::Outside(here.clone())), row(t!("Свойства папки", "Folder properties"), "", Act::Info(here)), row(t!("Меню Windows…", "Windows menu…"), "", Act::Windows),
             ]);
         };
         let it = self.page.items[i].clone();
@@ -1271,19 +1273,19 @@ impl View {
             self.status();
         }
         if self.page.zip.is_some() {
-            return self.show_menu(x, y, vec![row("Открыть", "Enter", Act::Open), line(), row("Копировать", "Ctrl + C", Act::Copy), row("Извлечь весь архив", "", Act::Unzip(None))]);
+            return self.show_menu(x, y, vec![row(t!("Открыть", "Open"), "Enter", Act::Open), line(), row(t!("Копировать", "Copy"), "Ctrl + C", Act::Copy), row(t!("Извлечь весь архив", "Extract the whole archive"), "", Act::Unzip(None))]);
         }
         let one = self.sel.len() == 1;
         let (p, e) = (it.p.clone(), ext(&it.n));
         let (file, arc) = (one && !it.dir, one && !it.dir && ARC.contains(&e.as_str()));
         let when = |ok: bool, r: Option<Row>| if ok { r } else { None };
         self.show_menu(x, y, vec![
-            row("Открыть", "Enter", Act::Open), when(arc, row("Посмотреть, что внутри", "", Act::Go(p.clone()))), when(arc, row("Извлечь в папку рядом", "", Act::Unzip(Some(p.clone())))),
-            when(one && it.dir, row("Открыть в новой вкладке", "", Act::Fresh(p.clone()))), when(file && RUN.contains(&e.as_str()), row("Запуск от имени администратора", "", Act::Admin(p.clone()))), when(file, row("Открыть с помощью…", "", Act::With(p.clone()))),
-            when(one, row("Быстрый просмотр", "Пробел", Act::Look)), when(self.page.seek && one, row("Перейти к файлу", "", Act::GoPick(above(&p), p.clone()))), line(),
-            row("Копировать", "Ctrl + C", Act::Copy), row("Вырезать", "Ctrl + X", Act::Cut), when(one, row("Переименовать", "F2", Act::Rename)), row("Скопировать путь", "", Act::CopyPath), line(),
-            when(one && it.dir, row(if self.keep.pins.contains(&p) { "Убрать сбоку" } else { "Закрепить сбоку" }, "", Act::Pin(p.clone()))), when(one && it.dir && crate::folders::docked(), row("Поставить в док", "", Act::Dock(p.clone()))), row("Показать в Проводнике Windows", "", Act::OutsidePick(p.clone())), when(one, row("Свойства", "", Act::Info(p))),
-            row("Меню Windows…", "", Act::Windows), line(), Some(Row { text: "В корзину".into(), key: "Delete", act: Act::Drop, bad: true }),
+            row(t!("Открыть", "Open"), "Enter", Act::Open), when(arc, row(t!("Посмотреть, что внутри", "Look inside"), "", Act::Go(p.clone()))), when(arc, row(t!("Извлечь в папку рядом", "Extract to a folder here"), "", Act::Unzip(Some(p.clone())))),
+            when(one && it.dir, row(t!("Открыть в новой вкладке", "Open in a new tab"), "", Act::Fresh(p.clone()))), when(file && RUN.contains(&e.as_str()), row(t!("Запуск от имени администратора", "Run as administrator"), "", Act::Admin(p.clone()))), when(file, row(t!("Открыть с помощью…", "Open with…"), "", Act::With(p.clone()))),
+            when(one, row(t!("Быстрый просмотр", "Quick look"), t!("Пробел", "Space"), Act::Look)), when(self.page.seek && one, row(t!("Перейти к файлу", "Go to the file"), "", Act::GoPick(above(&p), p.clone()))), line(),
+            row(t!("Копировать", "Copy"), "Ctrl + C", Act::Copy), row(t!("Вырезать", "Cut"), "Ctrl + X", Act::Cut), when(one, row(t!("Переименовать", "Rename"), "F2", Act::Rename)), row(t!("Скопировать путь", "Copy path"), "", Act::CopyPath), line(),
+            when(one && it.dir, row(if self.keep.pins.contains(&p) { t!("Убрать сбоку", "Unpin from the side") } else { t!("Закрепить сбоку", "Pin to the side") }, "", Act::Pin(p.clone()))), when(one && it.dir && crate::folders::docked(), row(t!("Поставить в док", "Put in the dock"), "", Act::Dock(p.clone()))), row(t!("Показать в Проводнике Windows", "Show in File Explorer"), "", Act::OutsidePick(p.clone())), when(one, row(t!("Свойства", "Properties"), "", Act::Info(p))),
+            row(t!("Меню Windows…", "Windows menu…"), "", Act::Windows), line(), Some(Row { text: t!("В корзину", "Move to bin").into(), key: "Delete", act: Act::Drop, bad: true }),
         ]);
     }
 
@@ -1630,7 +1632,7 @@ impl View {
             }
             Some(Id::Recent(n)) => {
                 if let Some(p) = self.page.recent.get(n as usize).map(|i| i.p.clone()) {
-                    self.show_menu(x, y, vec![row("Открыть", "", Act::File_(p.clone())), row("Перейти к файлу", "", Act::GoPick(above(&p), p.clone())), row("Свойства", "", Act::Info(p))]);
+                    self.show_menu(x, y, vec![row(t!("Открыть", "Open"), "", Act::File_(p.clone())), row(t!("Перейти к файлу", "Go to the file"), "", Act::GoPick(above(&p), p.clone())), row(t!("Свойства", "Properties"), "", Act::Info(p))]);
                 }
             }
             Some(Id::Side(_) | Id::Tile(_)) => {
@@ -1926,8 +1928,8 @@ impl View {
         }
         o.copy = !bin && if o.own { ctrl || zip.is_some() } else { !shift };
         if let Some(t) = &to {
-            let verb = if zip.is_some() { "Извлечь" } else if o.copy { "Скопировать" } else { "Перенести" };
-            self.drop_text = if t == "*" { "Убрать в корзину".into() } else { format!("{verb} в «{}»{}", self.called(t), if o.own || shift { "" } else { "  ·  Shift: перенести" }) };
+            let verb = if zip.is_some() { t!("Извлечь", "Extract") } else if o.copy { t!("Скопировать", "Copy") } else { t!("Перенести", "Move") };
+            self.drop_text = if t == "*" { t!("Убрать в корзину", "Move to bin").into() } else { f!("{verb} в «{}»{}", "{verb} to “{}”{}", self.called(t), if o.own || shift { "" } else { t!("  ·  Shift: перенести", "  ·  Shift: move") }) };
         }
         (o.el, o.to) = (el, to);
         let ok = o.to.is_some();
@@ -1966,11 +1968,11 @@ impl View {
                 }
                 self.ours = Some(on);
                 if let Some(asked) = m["asked"].as_bool() {
-                    self.say(if asked != on { "Windows не дала это изменить" } else if on { "Готово: папки открываются здесь" } else { "Папки снова открывает Проводник Windows" }, None);
+                    self.say(if asked != on { t!("Windows не дала это изменить", "Windows didn’t allow this change") } else if on { t!("Готово: папки открываются здесь", "Done: folders open here") } else { t!("Папки снова открывает Проводник Windows", "Folders open in File Explorer again") }, None);
                 }
             }
             "weight" if id == Some(self.weigh_id) && !self.weigh.is_empty() => {
-                self.sum.1 = format!("выбрано: 1, {}, {}{}", size(m["s"].as_u64().unwrap_or(0)), many(m["n"].as_u64().unwrap_or(0) as usize, "файл", "файла", "файлов"), if m["end"] == true { "" } else { "…" });
+                self.sum.1 = f!("выбрано: 1, {}, {}{}", "selected: 1, {}, {}{}", size(m["s"].as_u64().unwrap_or(0)), many(m["n"].as_u64().unwrap_or(0) as usize, t!("файл", "file"), t!("файла", "files"), t!("файлов", "files")), if m["end"] == true { "" } else { "…" });
             }
             "home" => {
                 self.home_data(&m["places"], &m["drives"]);
@@ -1993,7 +1995,7 @@ impl View {
             "done" => self.done(m),
             "copied" => {
                 let n = m["n"].as_u64().unwrap_or(0) as usize;
-                let text = if m["ok"] == true { format!("{}: {}. Вставить: Ctrl + V", if m["cut"] == true { "Вырезано" } else { "Скопировано" }, things(n)) } else { "Не получилось скопировать".into() };
+                let text = if m["ok"] == true { f!("{}: {}. Вставить: Ctrl + V", "{}: {}. Paste: Ctrl + V", if m["cut"] == true { t!("Вырезано", "Cut") } else { t!("Скопировано", "Copied") }, things(n)) } else { t!("Не получилось скопировать", "Couldn’t copy").into() };
                 self.say(&text, None);
             }
             _ => {}
@@ -2022,10 +2024,10 @@ impl View {
         }
         if let Some(e) = m["err"].as_str() {
             let (text, act) = match e {
-                "denied" => ("Windows не пускает в эту папку", Some(("Открыть в Проводнике Windows".to_string(), Act::Outside(path)))),
-                "gone" => ("Такой папки нет", None),
-                "zip" => ("Архив не читается: повреждён или защищён", Some(("Открыть с помощью…".to_string(), Act::With(path)))),
-                _ => ("Папка не открывается", None),
+                "denied" => (t!("Windows не пускает в эту папку", "Windows doesn’t let you into this folder"), Some((t!("Открыть в Проводнике Windows", "Open in File Explorer").to_string(), Act::Outside(path)))),
+                "gone" => (t!("Такой папки нет", "There is no such folder"), None),
+                "zip" => (t!("Архив не читается: повреждён или защищён", "The archive can’t be read: damaged or protected"), Some((t!("Открыть с помощью…", "Open with…").to_string(), Act::With(path)))),
+                _ => (t!("Папка не открывается", "The folder won’t open"), None),
             };
             self.page.void = Some((text.into(), act));
         }

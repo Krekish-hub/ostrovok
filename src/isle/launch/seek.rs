@@ -175,11 +175,11 @@ pub fn answer(q: &str) -> Option<Answer> {
         if let Some(w) = wait::read(q) {
             // «час» может быть и началом «часов»
             let sure = q.trim().contains([' ', '1', '2', '3', '4', '5', '6', '7', '8', '9']);
-            return Some(Answer { big: span(w.secs as u64), unit: String::new(), also: format!("Таймер на {}", wait::say(w.secs)), act: Act::Wait(w.secs, w.name), sure });
+            return Some(Answer { big: span(w.secs as u64), unit: String::new(), also: f!("Таймер на {}", "Timer for {}", wait::say(w.secs)), act: Act::Wait(w.secs, w.name), sure });
         }
         let low = q.to_lowercase();
         if let Some(t) = units::convert(&low) {
-            return Some(Answer { act: Act::Copy(count::plain(&t.num)), sure: t.sure, big: t.num, unit: t.unit, also: t.also.map_or(String::new(), |a| format!("или {a}")) });
+            return Some(Answer { act: Act::Copy(count::plain(&t.num)), sure: t.sure, big: t.num, unit: t.unit, also: t.also.map_or(String::new(), |a| f!("или {a}", "or {a}")) });
         }
         let big = count::show(count::count(&low)?);
         Some(Answer { act: Act::Copy(count::plain(&big)), big, unit: String::new(), also: String::new(), sure: true })
@@ -260,7 +260,7 @@ impl Isle {
         let (a, sure) = twice(q, focus::read).filter(|_| self.focus_on())?;
         let usual = self.focus_long();
         let (work, rest) = (a.0.unwrap_or(usual.0), a.1.unwrap_or(usual.1));
-        Some(Answer { big: format!("{work} мин"), unit: String::new(), also: format!("Фокус, отдых {rest} мин"), act: Act::Focus(work, rest), sure })
+        Some(Answer { big: f!("{work} мин", "{work} min"), unit: String::new(), also: f!("Фокус, отдых {rest} мин", "Focus, {rest} min of rest"), act: Act::Focus(work, rest), sure })
     }
 
     /// Что получится: крупно время, рядом текст, каким он станет в списке.
@@ -270,9 +270,10 @@ impl Isle {
         let (big, unit) = match (note.again, note.at) {
             (Some(a), _) => again::brief(a),
             (_, Some(at)) => (when::brief(at, &now), String::new()),
-            _ => ("Заметка".into(), String::new()),
+            _ => (t!("Заметка", "Note").into(), String::new()),
         };
-        Some(Answer { big, unit, also: note.text.clone(), act: Act::Note(note), sure: true })
+        // «note pad» может быть и началом имени программы
+        Some(Answer { big, unit, also: note.text.clone(), act: Act::Note(note), sure: !q.to_lowercase().starts_with("note ") })
     }
 
     /// Строки под программами: окна, настройки, файлы. Файлы последние: они приходят позже, и под курсором ничего не прыгает.
@@ -292,7 +293,7 @@ impl Isle {
                 put(What::Win(w.h), &w.title, "", &w.pic);
             }
             for n in pages {
-                put(What::Page(n), PAGES[n].name, if matches!(PAGES[n].go, Go::Win(_)) { "Windows" } else { "Островок" }, "");
+                put(What::Page(n), &PAGES[n].name, if matches!(PAGES[n].go, Go::Win(_)) { "Windows" } else { t!("Островок", "Ostrovok") }, "");
             }
             for f in &l.seek.files {
                 put(What::File(f.path.clone()), &f.name, &f.dir, &f.pic);
@@ -302,10 +303,10 @@ impl Isle {
         let mut was = "";
         for row in &mut rows {
             let name = match row.what {
-                What::Clip(_) => "Скопированное",
-                What::Win(_) => "Открытые окна",
-                What::Page(_) => "Настройки",
-                What::File(_) => "Файлы",
+                What::Clip(_) => t!("Скопированное", "Copied"),
+                What::Win(_) => t!("Открытые окна", "Open windows"),
+                What::Page(_) => t!("Настройки", "Settings"),
+                What::File(_) => t!("Файлы", "Files"),
             };
             if name != was {
                 y += HEAD + if y > 0.0 && !was.is_empty() { 4.0 } else { 0.0 };
@@ -497,15 +498,15 @@ impl Isle {
         let lap = matches!(s.act, Act::Focus(..));
         let name = if let Act::Wait(_, name) = &s.act { name.as_str() } else { "" };
         let hint = match () {
-            _ if copied => "Скопировано",
-            _ if !wait => "Enter скопирует",
-            _ if matches!(s.act, Act::Note(..)) => "Enter запишет",
+            _ if copied => t!("Скопировано", "Copied"),
+            _ if !wait => t!("Enter скопирует", "Enter copies"),
+            _ if matches!(s.act, Act::Note(..)) => t!("Enter запишет", "Enter saves"),
             _ => match (lap, self.timer.is_some(), self.focusing().is_some()) {
-                (false, true, false) => "Enter заменит идущий",
-                (false, _, true) => "Enter заменит фокус",
-                (true, true, false) => "Enter заменит таймер",
-                (true, _, true) => "Enter начнёт заново",
-                _ => "Enter запустит",
+                (false, true, false) => t!("Enter заменит идущий", "Enter replaces the running one"),
+                (false, _, true) => t!("Enter заменит фокус", "Enter replaces focus"),
+                (true, true, false) => t!("Enter заменит таймер", "Enter replaces the timer"),
+                (true, _, true) => t!("Enter начнёт заново", "Enter starts over"),
+                _ => t!("Enter запустит", "Enter starts it"),
             },
         };
         let hint = if name.is_empty() { hint.to_string() } else { format!("{name} · {hint}") };
@@ -557,14 +558,14 @@ impl Isle {
             }
             self.seek_row(p, n, row, r(view.x, view.y + row.y - shift, view.w, ROW), view, self.launch.sel == Some(first + n));
             if let (Some(_), What::File(_), true) = (row.head, &row.what, tip > 0.004) {
-                p.text("Ctrl + Enter: в папке", HINT.right(), r(view.right() - 170.0, view.y + top + 1.0, 160.0, 18.0), fade(DIM, tip));
+                p.text(t!("Ctrl + Enter: в папке", "Ctrl + Enter: in folder"), HINT.right(), r(view.right() - 170.0, view.y + top + 1.0, 160.0, 18.0), fade(DIM, tip));
             }
         }
         self.launch.seek.rows = rows;
         // ничего нет и ждать больше нечего
         let none = self.launch.list.is_empty() && self.launch.seek.rows.is_empty() && self.launch.seek.answer.is_none();
         if none && (self.launch.all.is_empty() || self.now >= self.launch.seek.wait) {
-            let t = if self.launch.all.is_empty() { "Собираю список программ" } else { "Ничего не нашлось" };
+            let t = if self.launch.all.is_empty() { t!("Собираю список программ", "Collecting the list of apps") } else { t!("Ничего не нашлось", "Nothing found") };
             p.text(t, TEXT.mid(), r(view.x, view.y + 43.1, view.w, 17.0), DIM);
         }
     }

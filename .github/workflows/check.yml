@@ -17,8 +17,29 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           persist-credentials: false
+      # тесты заодно рисуют страницы на обоих языках: по снимкам видно, как всё выглядит с настоящими шрифтами Windows
       - name: Тесты
-        run: cargo test --release --locked
+        env:
+          OSTROVOK_FILM: ${{ runner.temp }}\film
+        run: |
+          mkdir $env:OSTROVOK_FILM | Out-Null
+          cargo test --release --locked
+          if ($LASTEXITCODE) { exit 1 }
+      - name: Снимки
+        if: always()
+        run: |
+          Add-Type -AssemblyName System.Drawing
+          foreach ($f in Get-ChildItem "$env:RUNNER_TEMP\film\*.bmp") {
+            $b = [System.Drawing.Image]::FromFile($f.FullName)
+            $b.Save([IO.Path]::ChangeExtension($f.FullName, 'png'), [System.Drawing.Imaging.ImageFormat]::Png)
+            $b.Dispose()
+          }
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5.0.0
+        if: always()
+        with:
+          name: film
+          path: ${{ runner.temp }}\film\*.png
+          retention-days: 7
   setup:
     runs-on: windows-latest
     timeout-minutes: 30

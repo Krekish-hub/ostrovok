@@ -4,9 +4,10 @@ use super::chart::{self, days, even, Bar, Chart, Sheet};
 use super::ui::{Key, Part};
 use super::*;
 use crate::hours::{self as clock, Store};
+use crate::lang::L;
 use crate::paint::R;
 
-const SPANS: [&str; 3] = ["Сегодня", "7 дней", "30 дней"];
+const SPANS: [L; 3] = [L("Сегодня", "Today"), L("7 дней", "7 days"), L("30 дней", "30 days")];
 /// С чего начинаются имена картинок этой страницы.
 const PIC: &str = "hour:";
 
@@ -47,16 +48,16 @@ fn sums(all: &Store, n: usize, today: i32, hour: i32) -> Sums {
     rows.sort_by(|a, b| b.secs.total_cmp(&a.secs));
     let bars: Vec<Bar> = if many == 1 {
         let hours = if all.day == today { all.hours } else { [0.0; 24] };
-        hours.iter().enumerate().map(|(n, s)| Bar { name: format!("С {n} до {}", n + 1), secs: *s }).collect()
+        hours.iter().enumerate().map(|(n, s)| Bar { name: f!("С {n} до {}", "{n}:00 to {}:00", n + 1), secs: *s }).collect()
     } else {
         days(today, many).into_iter().map(|(day, name)| Bar { name, secs: span(all, day, day).0 }).collect()
     };
     // сегодняшний день ещё идёт, поэтому рядом с ним обычный за прошлую неделю
     let past = span(all, today - 7, today - 1);
     let note = match many {
-        1 if past.0 < 60.0 => "Первый день записей".into(),
-        1 => format!("Обычно {} в день", even(past.1)),
-        _ => format!("В среднем {} в день", even(usual)),
+        1 if past.0 < 60.0 => t!("Первый день записей", "The first day of records").into(),
+        1 => f!("Обычно {} в день", "Usually {} a day", even(past.1)),
+        _ => f!("В среднем {} в день", "{} a day on average", even(usual)),
     };
     Sums { total, note, now: if many == 1 { hour.clamp(0, 23) as usize } else { bars.len() - 1 }, bars, rows }
 }
@@ -64,7 +65,7 @@ fn sums(all: &Store, n: usize, today: i32, hour: i32) -> Sums {
 /// Какая это часть всего времени.
 fn share(secs: f64, total: f64) -> String {
     let k = (secs / total.max(1.0) * 100.0).round();
-    if k < 1.0 { "меньше 1 % времени".into() } else { format!("{k} % времени") }
+    if k < 1.0 { t!("меньше 1 % времени", "less than 1% of the time").into() } else { f!("{k} % времени", "{k}% of the time") }
 }
 
 pub struct Hours {
@@ -157,11 +158,11 @@ impl Isle {
     pub(super) fn hours_page(&mut self, p: &mut Paint, a: R) {
         let (on, full) = (self.hours_on(), self.hours_full());
         let text = if on {
-            ["Пока пусто, загляните через пару минут.", "Сайты и названия окон не записываются."]
+            [t!("Пока пусто, загляните через пару минут.", "Empty for now, look again in a couple of minutes."), t!("Сайты и названия окон не записываются.", "Websites and window titles are not recorded.")]
         } else {
-            ["Время по программам за день, неделю и месяц.", "Пока выключено, ничего не считает и места не занимает."]
+            [t!("Время по программам за день, неделю и месяц.", "Time by app for a day, a week and a month."), t!("Пока выключено, ничего не считает и места не занимает.", "While it’s off, it counts nothing and takes no space.")]
         };
-        self.chart_head(p, a, Key(Part::Hours, "on", 0), "Считать время за компьютером", on, (!full).then_some(text));
+        self.chart_head(p, a, Key(Part::Hours, "on", 0), t!("Считать время за компьютером", "Count time at the computer"), on, (!full).then_some(text));
         if !full {
             return;
         }
@@ -170,16 +171,16 @@ impl Isle {
         self.chart_page(p, a, &c, &Sheet {
             part: Part::Hours,
             pic: PIC,
-            spans: SPANS,
+            spans: SPANS.map(L::t),
             total: s.total,
-            none: "Меньше минуты",
+            none: t!("Меньше минуты", "Less than a minute"),
             bars: &s.bars,
             now: s.now,
-            said: |secs| if secs < 1.0 { "без компьютера".into() } else { even(secs) },
+            said: |secs| if secs < 1.0 { t!("без компьютера", "away from the computer").into() } else { even(secs) },
             note: s.note.clone(),
             many: s.rows.len(),
             row: &row,
-            wipe: "Стереть записи",
+            wipe: t!("Стереть записи", "Erase the records"),
         });
         self.hours.sums = s;
     }
@@ -187,7 +188,7 @@ impl Isle {
     #[cfg(debug_assertions)]
     pub(super) fn hours_report(&self) -> Value {
         let s = &self.hours.sums;
-        json!({"on": self.hours_on(), "all": self.hours.all.apps.len(), "span": SPANS[self.hours.chart.span], "total": super::after::long(s.total as f32), "note": s.note, "now": s.now, "scroll": self.hours.chart.roll.x(),
+        json!({"on": self.hours_on(), "all": self.hours.all.apps.len(), "span": SPANS[self.hours.chart.span].t(), "total": super::after::long(s.total as f32), "note": s.note, "now": s.now, "scroll": self.hours.chart.roll.x(),
             "bars": s.bars.iter().map(|b| json!([b.name, b.secs])).collect::<Vec<_>>(), "rows": s.rows.iter().map(|r| json!([r.name, super::after::long(r.secs as f32), share(r.secs, s.total), self.pics.has(&format!("{PIC}{}", r.path))])).collect::<Vec<_>>()})
     }
 }

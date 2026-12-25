@@ -21,6 +21,8 @@ mod clip;
 mod cover;
 mod draw;
 mod events;
+#[cfg(test)]
+mod film;
 mod focus;
 mod jot;
 mod frost;
@@ -46,7 +48,6 @@ mod ui;
 mod window;
 mod yard;
 pub use cover::{square, Cover};
-pub use shelf::many;
 use ui::{Carry, Key, Kind, Part, Ui};
 #[cfg(debug_assertions)]
 pub use window::serve;
@@ -176,26 +177,26 @@ impl Tab {
 
     fn name(self) -> &'static str {
         match self {
-            Tab::Start => "Пуск",
-            Tab::Home => "Обзор",
-            Tab::Music => "Музыка",
-            Tab::Timer => "Таймер",
-            Tab::Shelf => "Полка",
-            Tab::Notes => "Уведомления",
-            Tab::Settings => "Настройки",
-            Tab::Look => "Вид островка",
-            Tab::Pet => "Питомец",
-            Tab::Wall => "Обои",
-            Tab::Dock => "Док",
-            Tab::Rings => "Кружки",
-            Tab::Report => "Отчёт",
-            Tab::Sky => "Погода",
-            Tab::Games => "История игр",
-            Tab::Mods => "Модули",
-            Tab::Hours => "Экранное время",
-            Tab::Focus => "Фокус",
-            Tab::Clip => "Буфер обмена",
-            Tab::Jot => "Заметки",
+            Tab::Start => t!("Пуск", "Start"),
+            Tab::Home => t!("Обзор", "Overview"),
+            Tab::Music => t!("Музыка", "Music"),
+            Tab::Timer => t!("Таймер", "Timer"),
+            Tab::Shelf => t!("Полка", "Shelf"),
+            Tab::Notes => t!("Уведомления", "Notifications"),
+            Tab::Settings => t!("Настройки", "Settings"),
+            Tab::Look => t!("Вид островка", "Island look"),
+            Tab::Pet => t!("Питомец", "Pet"),
+            Tab::Wall => t!("Обои", "Wallpaper"),
+            Tab::Dock => t!("Док", "Dock"),
+            Tab::Rings => t!("Кружки", "Rings"),
+            Tab::Report => t!("Отчёт", "Report"),
+            Tab::Sky => t!("Погода", "Weather"),
+            Tab::Games => t!("История игр", "Game history"),
+            Tab::Mods => t!("Модули", "Modules"),
+            Tab::Hours => t!("Экранное время", "Screen time"),
+            Tab::Focus => t!("Фокус", "Focus"),
+            Tab::Clip => t!("Буфер обмена", "Clipboard"),
+            Tab::Jot => t!("Заметки", "Notes"),
         }
     }
 }
@@ -804,7 +805,7 @@ impl Isle {
             // на странице было 120: строка со звуком внизу не помещалась
             Tab::Timer => 146.0 + 38.0 * (self.focus_on() as u8 + self.jot_on() as u8) as f32,
             Tab::Notes => self.notes_tall(),
-            Tab::Settings => 215.0,
+            Tab::Settings => 241.0,
             Tab::Look => 238.0,
             Tab::Pet => 226.0,
             Tab::Wall => 214.0,

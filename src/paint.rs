@@ -206,9 +206,10 @@ pub struct Paint {
     size: (u32, u32),
     d2: ID2D1Factory1,
     pub dc: ID2D1DeviceContext1,
-    swap: IDXGISwapChain2,
+    /// Нет только в проверках: там рисуем в картинку, см. `off`.
+    swap: Option<IDXGISwapChain2>,
     ready: HANDLE,
-    _hold: (IDCompositionDevice, IDCompositionTarget, IDCompositionVisual),
+    _hold: Option<(IDCompositionDevice, IDCompositionTarget, IDCompositionVisual)>,
     brush: ID2D1SolidColorBrush,
     round: ID2D1StrokeStyle1,
     write: IDWriteFactory,
@@ -241,6 +242,9 @@ pub struct Paint {
     moved: Vec<Matrix3x2>,
     /// Холст для картинок, которые рисуются отдельно от кадра.
     aside: Option<ID2D1DeviceContext>,
+    /// Для проверок: надписи, которые не поместились, и сколько им нужно места.
+    #[cfg(test)]
+    pub cut: std::collections::BTreeMap<String, (u32, u32)>,
 }
 
 /// Видеокарта. Драйвер просыпается дольше, чем открывается всё остальное окно, поэтому будим его заранее в другом потоке.
@@ -305,6 +309,12 @@ impl Paint {
             visual.SetContent(&swap)?;
             target.SetRoot(&visual)?;
             screen.Commit()?;
+            Paint::ready(dxgi, (h, size, scale), Some(swap), Some((screen, target, visual)))
+        }
+    }
+
+    fn ready(dxgi: IDXGIDevice1, (h, size, scale): (HWND, (u32, u32), f32), swap: Option<IDXGISwapChain2>, hold: Option<(IDCompositionDevice, IDCompositionTarget, IDCompositionVisual)>) -> Result<Paint> {
+        unsafe {
             let d2: ID2D1Factory1 = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
             let dc: ID2D1DeviceContext1 = d2.CreateDevice(&dxgi)?.CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)?.cast()?;
             dc.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
@@ -319,11 +329,13 @@ impl Paint {
                 all.FindFamilyName(w!("Segoe UI Variable Text"), &mut n, &mut fluent)?;
             }
             let fluent = fluent.as_bool();
-            let ready = swap.GetFrameLatencyWaitableObject();
+            let ready = swap.as_ref().map_or(HANDLE::default(), |s| s.GetFrameLatencyWaitableObject());
             let mut me = Paint {
-                scale, alpha: 1.0, frame: 0, pace: 1, free: Default::default(), name: log::name(h), due: log::period(), from: Instant::now(), last: None, stood: Default::default(), took: 0.0, hush: false, #[cfg(debug_assertions)] stuck: 0, size, d2, dc, swap, ready, _hold: (screen, target, visual), brush, round, write, fluent,
+                scale, alpha: 1.0, frame: 0, pace: 1, free: Default::default(), name: log::name(h), due: log::period(), from: Instant::now(), last: None, stood: Default::default(), took: 0.0, hush: false, #[cfg(debug_assertions)] stuck: 0, size, d2, dc, swap, ready, _hold: hold, brush, round, write, fluent,
                 family: if fluent { "Segoe UI Variable Text" } else { "Segoe UI" }.into(),
                 formats: HashMap::new(), words: HashMap::new(), shapes: HashMap::new(), folders: HashMap::new(), casts: HashMap::new(), stills: Default::default(), sketches: HashMap::new(), stickers: HashMap::new(), pane: None, mists: Default::default(), haze: None, plain: false, firm: false, lamps: HashMap::new(), moved: Vec::new(), aside: None,
+                #[cfg(test)]
+                cut: Default::default(),
             };
             me.attach()?;
             Ok(me)
@@ -333,9 +345,21 @@ impl Paint {
     fn attach(&mut self) -> Result<()> {
         unsafe {
             let dpi = self.scale * 96.0;
-            let back: IDXGISurface = self.swap.GetBuffer(0)?;
+            let Some(swap) = &self.swap else { return self.canvas(dpi) };
+            let back: IDXGISurface = swap.GetBuffer(0)?;
             let how = D2D1_BITMAP_PROPERTIES1 { pixelFormat: BGRA, dpiX: dpi, dpiY: dpi, bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW, ..Default::default() };
             let b = self.dc.CreateBitmapFromDxgiSurface(&back, Some(&how))?;
+            self.dc.SetTarget(&b);
+            self.dc.SetDpi(dpi, dpi);
+            Ok(())
+        }
+    }
+
+    /// Вместо экрана картинка: проверкам не нужны ни окно, ни композитор.
+    fn canvas(&self, dpi: f32) -> Result<()> {
+        unsafe {
+            let how = D2D1_BITMAP_PROPERTIES1 { pixelFormat: BGRA, dpiX: dpi, dpiY: dpi, bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET, ..Default::default() };
+            let b = self.dc.CreateBitmap(D2D_SIZE_U { width: self.size.0, height: self.size.1 }, None, 0, &how)?;
             self.dc.SetTarget(&b);
             self.dc.SetDpi(dpi, dpi);
             Ok(())
@@ -355,14 +379,16 @@ impl Paint {
         (self.size, self.scale) = (size, scale);
         unsafe {
             self.dc.SetTarget(None);
-            self.swap.ResizeBuffers(0, size.0, size.1, DXGI_FORMAT_UNKNOWN, FLAGS)?;
+            if let Some(s) = &self.swap {
+                s.ResizeBuffers(0, size.0, size.1, DXGI_FORMAT_UNKNOWN, FLAGS)?;
+            }
         }
         self.attach()
     }
 
     /// Сдвигает всю картинку внутри окна, в пикселях и их долях: само окно при этом стоит.
     pub fn carry(&self, x: f32, y: f32) -> Result<()> {
-        let (screen, _, visual) = &self._hold;
+        let Some((screen, _, visual)) = &self._hold else { return Ok(()) };
         unsafe {
             visual.SetOffsetX2(x)?;
             visual.SetOffsetY2(y)?;
@@ -409,7 +435,7 @@ impl Paint {
             #[cfg(debug_assertions)]
             std::thread::sleep(std::time::Duration::from_millis(std::mem::take(&mut self.stuck)));
             card = Instant::now();
-            done.and_then(|_| self.swap.Present(self.pace, DXGI_PRESENT(0)).ok()).inspect_err(|e| log::note(format!("видеокарта пропала: {}, код {:08X}", self.name, e.code().0)))?;
+            done.and_then(|_| self.swap.as_ref().map_or(Ok(()), |s| s.Present(self.pace, DXGI_PRESENT(0)).ok())).inspect_err(|e| log::note(format!("видеокарта пропала: {}, код {:08X}", self.name, e.code().0)))?;
         }
         log::DRAWN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let now = Instant::now();
@@ -1216,6 +1242,8 @@ impl Paint {
             return;
         }
         let Some(l) = self.words(t, s, a.w, a.h, mark) else { return };
+        #[cfg(test)]
+        self.fits(t, s, a);
         // едущая вбок попадает между точками экрана, и это для Windows тоже новый вид знака
         let slides = self.moved.last().is_some_and(|m| (m.M31 * self.scale).fract().abs() > 0.001);
         if (slides || self.alpha < 1.0 || self.zoomed()) && vivid(t) && self.sticker(&l, (t.to_string(), s, (a.w * 4.0) as i32, (a.h * 4.0) as i32, mark), a, c).is_some() {
@@ -1314,6 +1342,67 @@ impl Paint {
 
     pub fn wide(&mut self, t: &str, s: S) -> f32 {
         self.measure(t, S { align: Align::Left, ..s }, 10_000.0).0
+    }
+}
+
+/// Приговор снимкам на двух языках: чему не хватило места. None: рисовать здесь нечем.
+#[cfg(test)]
+pub fn judge(ru: Option<Vec<String>>, en: Option<Vec<String>>) {
+    let (Some(mut cut), Some(en)) = (ru, en) else { return println!("Direct2D не ответил, снимков нет") };
+    cut.extend(en);
+    // мерить есть смысл только настоящим шрифтом Windows
+    if !Paint::off((8.0, 8.0), 1.0).is_some_and(|p| p.native()) {
+        return println!("шрифта Windows нет, не поместилось бы:\n{}", cut.join("\n"));
+    }
+    assert!(cut.is_empty(), "не поместилось:\n{}", cut.join("\n"));
+}
+
+/// Для проверок: рисуем в картинку, смотрим, что куда не поместилось, и при желании складываем кадры в папку.
+#[cfg(test)]
+impl Paint {
+    /// Без окна и экрана. None: Direct2D на этой машине не ответил.
+    pub fn off(size: (f32, f32), scale: f32) -> Option<Paint> {
+        let px = ((size.0 * scale) as u32, (size.1 * scale) as u32);
+        Paint::ready(Card::wake().ok()?.0, (HWND::default(), px, scale), None, None).ok()
+    }
+
+    /// Есть ли шрифт Windows: без него ширина надписей не та.
+    pub fn native(&self) -> bool {
+        let (mut all, mut n, mut has) = (None, 0, windows::core::BOOL(0));
+        unsafe { self.write.GetSystemFontCollection(&mut all, false).and_then(|_| all.as_ref().map_or(Ok(()), |a| a.FindFamilyName(w!("Segoe UI"), &mut n, &mut has))) }.is_ok() && has.as_bool()
+    }
+
+    /// Запоминает надпись, которой не хватило места.
+    fn fits(&mut self, t: &str, s: S, a: R) {
+        let (need, have) = if s.lines == 1 { (self.exact(t, S { align: Align::Left, ..s }), a.w) } else { (self.measure(t, S { lines: 0, ..s }, a.w).1, if s.lines == 0 { a.h } else { self.measure("Ay", S { lines: 0, ..s }, a.w).1 * s.lines as f32 }) };
+        if need > have + 0.05 {
+            self.cut.insert(t.into(), (need.ceil() as u32, have as u32));
+        }
+    }
+
+    /// Кадр в файл bmp на синеватом фоне, если в `OSTROVOK_FILM` названа папка.
+    pub fn dump(&self, name: &str) {
+        let Some(dir) = std::env::var_os("OSTROVOK_FILM") else { return };
+        let (w, h) = self.size;
+        let mut out = b"BM".to_vec();
+        for n in [54 + w * h * 4, 0, 54, 40, w, h.wrapping_neg(), 1 | 32 << 16, 0, w * h * 4, 0, 0, 0, 0] {
+            out.extend(n.to_le_bytes());
+        }
+        unsafe {
+            let how = D2D1_BITMAP_PROPERTIES1 { pixelFormat: BGRA, dpiX: 96.0, dpiY: 96.0, bitmapOptions: D2D1_BITMAP_OPTIONS_CPU_READ | D2D1_BITMAP_OPTIONS_CANNOT_DRAW, ..Default::default() };
+            let b = self.dc.CreateBitmap(D2D_SIZE_U { width: w, height: h }, None, 0, &how).unwrap();
+            b.CopyFromBitmap(None, &self.dc.GetTarget().unwrap().cast::<ID2D1Bitmap1>().unwrap(), None).unwrap();
+            let m = b.Map(D2D1_MAP_OPTIONS_READ).unwrap();
+            for y in 0..h as usize {
+                for c in std::slice::from_raw_parts(m.bits.add(y * m.pitch as usize), w as usize * 4).chunks(4) {
+                    // цвет уже умножен на прозрачность
+                    let on = |n: usize, back: u32| (c[n] as u32 + back * (255 - c[3] as u32) / 255).min(255) as u8;
+                    out.extend([on(0, 104), on(1, 72), on(2, 56), 255]);
+                }
+            }
+            let _ = b.Unmap();
+        }
+        std::fs::write(std::path::Path::new(&dir).join(format!("{name}.bmp")), out).unwrap();
     }
 }
 

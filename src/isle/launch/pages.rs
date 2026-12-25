@@ -1,6 +1,7 @@
 //! Настройки Windows и страницы самого островка: по каким словам их находит строка поиска.
 use super::super::Tab;
 use super::swap;
+use crate::lang::L;
 
 /// Что открывает строка.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -15,17 +16,17 @@ pub enum Go {
 }
 
 pub struct Page {
-    pub name: &'static str,
+    pub name: L,
     /// Другие слова через черту. Маленькими буквами, «ё» как «е».
     also: &'static str,
     pub go: Go,
     pub icon: &'static str,
 }
 
-const fn w(name: &'static str, also: &'static str, to: &'static str, icon: &'static str) -> Page {
+const fn w(name: L, also: &'static str, to: &'static str, icon: &'static str) -> Page {
     Page { name, also, go: Go::Win(to), icon }
 }
-const fn i(name: &'static str, also: &'static str, to: Tab, icon: &'static str) -> Page {
+const fn i(name: L, also: &'static str, to: Tab, icon: &'static str) -> Page {
     Page { name, also, go: Go::Isle(to), icon }
 }
 
@@ -65,104 +66,104 @@ const NOTE: &str = "M9 17.500V6l10-2v11.500O6.500 17.500 2.500O16.500 15.500 2.5
 /// Порядок важен: из одинаково подходящих выше тот, что выше здесь.
 pub const PAGES: [Page; 90] = [
     // сам островок
-    i("Живые обои", "обои|фон|заставка|рабочий стол|картинка|wallpaper", Tab::Wall, PIC),
-    i("Питомец", "питомец|зверь|облачко|кот|наряд|pet|гуляет|танец|автомат", Tab::Pet, PAW),
-    i("Кружки", "кружок|кольца|процессор|память|температура|видеокарта|датчики", Tab::Rings, RING),
-    i("Полка", "файлы|shelf", Tab::Shelf, TRAY),
-    i("Вид островка", "цвет|размер|углы|движение|внешний вид|тема|крупнее|скрыть островок|спрятать островок|капелька|в покое", Tab::Look, BRUSH),
-    i("Нижняя панель", "док|dock|панель задач|панель внизу|снег|гирлянда", Tab::Dock, PILL),
-    i("Модули", "модуль|части|компоненты|добавить|убрать|удалить|отключить лишнее|облегчить|modules", Tab::Mods, APPS),
-    i("История игр", "игры|сколько играл|время в игре|статистика|games", Tab::Games, GAME),
-    i("Отчёт автору", "отчет|журнал|ошибка|сбой|поддержка|report", Tab::Report, PAGE),
-    i("Таймер", "таймер|засечь|будильник|timer", Tab::Timer, CLOCK),
-    i("Фокус", "помодоро|сосредоточиться|круги работы|работа и отдых|focus|pomodoro", Tab::Focus, TARGET),
-    i("Буфер обмена островка", "журнал буфера|скопированное|копирование|clipboard", Tab::Clip, BOARD),
-    i("Скриншоты", "снимок экрана|снимки экрана|ножницы|принтскрин|print screen|screenshot", Tab::Mods, super::super::shot::FRAME),
-    i("Заметки", "дела|список дел|напоминания|что сделать|notes|todo", Tab::Jot, TICKS),
-    i("Музыка", "плеер|трек|песня|music", Tab::Music, NOTE),
-    i("Уведомления островка", "сообщения|notifications", Tab::Notes, BELL),
-    i("Настройки островка", "настройки|параметры|островок|запуск|settings", Tab::Settings, GEAR),
-    Page { name: "Автозагрузка", also: "автозапуск|запуск|при включении|вместе с windows|startup", go: Go::Boot, icon: CHART },
-    Page { name: "Диспетчер задач", also: "процессы|завершить|снять задачу|нагрузка|зависло|task manager", go: Go::Tasks, icon: CHART },
-    w("Параметры Windows", "настройки windows|settings", "ms-settings:", GEAR),
+    i(L("Живые обои", "Live wallpaper"), "обои|фон|заставка|рабочий стол|картинка|wallpaper|background", Tab::Wall, PIC),
+    i(L("Питомец", "Pet"), "питомец|зверь|облачко|кот|наряд|pet|гуляет|танец|автомат|cat|dance", Tab::Pet, PAW),
+    i(L("Кружки", "Rings"), "кружок|кольца|процессор|память|температура|видеокарта|датчики|ring|cpu|memory|temperature|gpu|sensors|gauges", Tab::Rings, RING),
+    i(L("Полка", "Shelf"), "файлы|shelf|files", Tab::Shelf, TRAY),
+    i(L("Вид островка", "Island look"), "цвет|размер|углы|движение|внешний вид|тема|крупнее|скрыть островок|спрятать островок|капелька|в покое|colour|color|size|corners|motion|appearance|theme|hide island|drop|at rest", Tab::Look, BRUSH),
+    i(L("Нижняя панель", "Bottom bar"), "док|dock|панель задач|панель внизу|снег|гирлянда|snow|lights", Tab::Dock, PILL),
+    i(L("Модули", "Modules"), "модуль|части|компоненты|добавить|убрать|удалить|отключить лишнее|облегчить|modules|parts|add|remove", Tab::Mods, APPS),
+    i(L("История игр", "Game history"), "игры|сколько играл|время в игре|статистика|games|how long played|statistics", Tab::Games, GAME),
+    i(L("Отчёт автору", "Report to the author"), "отчет|журнал|ошибка|сбой|поддержка|report|log|error|crash|support", Tab::Report, PAGE),
+    i(L("Таймер", "Timer"), "таймер|засечь|будильник|timer|alarm|countdown", Tab::Timer, CLOCK),
+    i(L("Фокус", "Focus"), "помодоро|сосредоточиться|круги работы|работа и отдых|focus|pomodoro|work and rest", Tab::Focus, TARGET),
+    i(L("Буфер обмена островка", "Clipboard on the island"), "журнал буфера|скопированное|копирование|clipboard|clipboard history|copied", Tab::Clip, BOARD),
+    i(L("Скриншоты", "Screenshots"), "снимок экрана|снимки экрана|ножницы|принтскрин|print screen|screenshot|snipping|prtscn", Tab::Mods, super::super::shot::FRAME),
+    i(L("Заметки", "Notes"), "дела|список дел|напоминания|что сделать|notes|todo|to do|reminders|list", Tab::Jot, TICKS),
+    i(L("Музыка", "Music"), "плеер|трек|песня|music|player|track|song", Tab::Music, NOTE),
+    i(L("Уведомления островка", "Notifications on the island"), "сообщения|notifications|messages", Tab::Notes, BELL),
+    i(L("Настройки островка", "Ostrovok settings"), "настройки|параметры|островок|запуск|settings|options|preferences|ostrovok", Tab::Settings, GEAR),
+    Page { name: L("Автозагрузка", "Startup apps"), also: "автозапуск|запуск|при включении|вместе с windows|startup|autostart|start with windows", go: Go::Boot, icon: CHART },
+    Page { name: L("Диспетчер задач", "Task manager"), also: "процессы|завершить|снять задачу|нагрузка|зависло|task manager|processes|end task|load|frozen", go: Go::Tasks, icon: CHART },
+    w(L("Параметры Windows", "Windows settings"), "настройки windows|settings", "ms-settings:", GEAR),
     // связь
-    w("Bluetooth", "блютуз|блютус|блютуф|наушники|устройства|подключить", "ms-settings:bluetooth", BLUE),
-    w("Wi-Fi", "вайфай|вай фай|wifi|wi fi|беспроводная сеть|интернет", "ms-settings:network-wifi", NET),
-    w("Сеть и интернет", "сеть|интернет|подключение|ip|network|айпи", "ms-settings:network-status", NET),
-    w("Проводная сеть", "ethernet|кабель|dns|локальная сеть", "ms-settings:network-ethernet", NET),
-    w("VPN", "впн|vpn", "ms-settings:network-vpn", LOCK),
-    w("Мобильный хот-спот", "раздать интернет|точка доступа|хотспот|hotspot", "ms-settings:network-mobilehotspot", NET),
-    w("Режим «в самолёте»", "самолет|авиарежим|airplane", "ms-settings:network-airplanemode", NET),
-    w("Прокси", "proxy|прокси сервер", "ms-settings:network-proxy", NET),
-    w("Использование данных", "трафик|лимит", "ms-settings:datausage", NET),
-    w("Сетевые подключения", "сетевая карта|адаптер|ncpa", "ncpa.cpl", NET),
+    w(L("Bluetooth", "Bluetooth"), "блютуз|блютус|блютуф|наушники|устройства|подключить|headphones|devices|pair", "ms-settings:bluetooth", BLUE),
+    w(L("Wi-Fi", "Wi-Fi"), "вайфай|вай фай|wifi|wi fi|беспроводная сеть|интернет|wireless|internet", "ms-settings:network-wifi", NET),
+    w(L("Сеть и интернет", "Network and internet"), "сеть|интернет|подключение|ip|network|айпи|connection", "ms-settings:network-status", NET),
+    w(L("Проводная сеть", "Wired network"), "ethernet|кабель|dns|локальная сеть|cable", "ms-settings:network-ethernet", NET),
+    w(L("VPN", "VPN"), "впн|vpn", "ms-settings:network-vpn", LOCK),
+    w(L("Мобильный хот-спот", "Mobile hotspot"), "раздать интернет|точка доступа|хотспот|hotspot|share internet|access point", "ms-settings:network-mobilehotspot", NET),
+    w(L("Режим «в самолёте»", "Airplane mode"), "самолет|авиарежим|airplane|flight mode", "ms-settings:network-airplanemode", NET),
+    w(L("Прокси", "Proxy"), "proxy|прокси сервер", "ms-settings:network-proxy", NET),
+    w(L("Использование данных", "Data usage"), "трафик|лимит|traffic|limit", "ms-settings:datausage", NET),
+    w(L("Сетевые подключения", "Network connections"), "сетевая карта|адаптер|ncpa|adapter", "ncpa.cpl", NET),
     // экран и звук
-    w("Экран", "дисплей|монитор|разрешение|масштаб|яркость|display", "ms-settings:display", SCREEN),
+    w(L("Экран", "Display"), "дисплей|монитор|разрешение|масштаб|яркость|display|monitor|resolution|scale|brightness|screen", "ms-settings:display", SCREEN),
     // после «Экрана»: по первым буквам чаще ищут его
-    i("Экранное время", "сколько времени|сколько часов|время за компьютером|время в программах|статистика|screen time", Tab::Hours, HOURS),
-    w("Частота обновления экрана", "герцы|герц|гц|герцовка|hz|частота", "ms-settings:display-advanced", SCREEN),
-    w("Ночной свет", "теплый|синий свет|желтый|night", "ms-settings:nightlight", SCREEN),
-    w("Графика", "видеокарта|производительность игр|hdr|graphics", "ms-settings:display-advancedgraphics", SCREEN),
-    w("Проецирование", "беспроводной экран|трансляция|miracast", "ms-settings:project", SCREEN),
-    w("Звук", "громкость|динамики|колонки|наушники|микрофон|аудио|sound", "ms-settings:sound", SOUND),
-    w("Громкость приложений", "микшер|громкость программ|mixer", "ms-settings:apps-volume", SOUND),
-    w("Звуковые устройства", "запись|воспроизведение|mmsys", "mmsys.cpl", SOUND),
+    i(L("Экранное время", "Screen time"), "сколько времени|сколько часов|время за компьютером|время в программах|статистика|screen time|how many hours", Tab::Hours, HOURS),
+    w(L("Частота обновления экрана", "Refresh rate"), "герцы|герц|гц|герцовка|hz|частота|hertz|frequency", "ms-settings:display-advanced", SCREEN),
+    w(L("Ночной свет", "Night light"), "теплый|синий свет|желтый|night|warm|blue light", "ms-settings:nightlight", SCREEN),
+    w(L("Графика", "Graphics"), "видеокарта|производительность игр|hdr|graphics|gpu", "ms-settings:display-advancedgraphics", SCREEN),
+    w(L("Проецирование", "Projecting"), "беспроводной экран|трансляция|miracast|wireless display|cast", "ms-settings:project", SCREEN),
+    w(L("Звук", "Sound"), "громкость|динамики|колонки|наушники|микрофон|аудио|sound|volume|speakers|headphones|microphone|audio", "ms-settings:sound", SOUND),
+    w(L("Громкость приложений", "App volume"), "микшер|громкость программ|mixer|volume mixer", "ms-settings:apps-volume", SOUND),
+    w(L("Звуковые устройства", "Sound devices"), "запись|воспроизведение|mmsys|recording|playback", "mmsys.cpl", SOUND),
     // система
-    w("Центр обновления Windows", "обновления|обновление|апдейт|update", "ms-settings:windowsupdate", FRESH),
-    w("Журнал обновлений", "история обновлений|удалить обновление", "ms-settings:windowsupdate-history", FRESH),
-    w("Питание и батарея", "электропитание|сон|спящий режим|заряд|аккумулятор|power", "ms-settings:powersleep", POWER),
-    w("Память устройства", "место на диске|хранилище|очистка диска|диск|очистить|storage", "ms-settings:storagesense", DISK),
-    w("Диски и тома", "разделы|том|форматировать", "ms-settings:disksandvolumes", DISK),
-    w("Управление дисками", "разделы диска|буква диска|diskmgmt", "diskmgmt.msc", DISK),
-    w("О системе", "имя компьютера|характеристики|версия windows|железо|about", "ms-settings:about", GEAR),
-    w("Уведомления Windows", "сообщения|всплывающие|notifications", "ms-settings:notifications", BELL),
-    w("Не беспокоить", "фокусировка|тишина|focus", "ms-settings:quiethours", BELL),
-    w("Многозадачность", "прикрепление окон|alt tab|рабочие столы|snap", "ms-settings:multitasking", SCREEN),
-    w("Буфер обмена", "журнал буфера|копирование|clipboard", "ms-settings:clipboard", PAGE),
-    w("Удалённый рабочий стол", "rdp|remote desktop", "ms-settings:remotedesktop", SCREEN),
-    w("Восстановление", "сброс|вернуть компьютер|особые варианты загрузки|recovery", "ms-settings:recovery", FRESH),
-    w("Устранение неполадок", "проблемы|починить|troubleshoot", "ms-settings:troubleshoot", GEAR),
-    w("Активация Windows", "ключ|лицензия|activation", "ms-settings:activation", LOCK),
-    w("Для разработчиков", "режим разработчика|developer", "ms-settings:developers", GEAR),
-    w("Диспетчер устройств", "драйвер|драйверы|оборудование|device manager|devmgmt", "devmgmt.msc", GEAR),
-    w("Службы", "сервисы|services", "services.msc", GEAR),
-    w("Панель управления", "классическая|control panel", "control.exe", GEAR),
-    w("Дополнительные параметры системы", "переменные среды|быстродействие|файл подкачки|sysdm", "sysdm.cpl", GEAR),
-    w("Просмотр событий", "журнал windows|event viewer", "eventvwr.msc", PAGE),
-    w("Планировщик заданий", "расписание|task scheduler", "taskschd.msc", CLOCK),
+    w(L("Центр обновления Windows", "Windows Update"), "обновления|обновление|апдейт|update|updates", "ms-settings:windowsupdate", FRESH),
+    w(L("Журнал обновлений", "Update history"), "история обновлений|удалить обновление|remove update", "ms-settings:windowsupdate-history", FRESH),
+    w(L("Питание и батарея", "Power and battery"), "электропитание|сон|спящий режим|заряд|аккумулятор|power|sleep|charge", "ms-settings:powersleep", POWER),
+    w(L("Память устройства", "Storage"), "место на диске|хранилище|очистка диска|диск|очистить|storage|disk space|cleanup", "ms-settings:storagesense", DISK),
+    w(L("Диски и тома", "Disks and volumes"), "разделы|том|форматировать|partitions|format", "ms-settings:disksandvolumes", DISK),
+    w(L("Управление дисками", "Disk Management"), "разделы диска|буква диска|diskmgmt|drive letter", "diskmgmt.msc", DISK),
+    w(L("О системе", "About this computer"), "имя компьютера|характеристики|версия windows|железо|about|computer name|specs|windows version|hardware|system", "ms-settings:about", GEAR),
+    w(L("Уведомления Windows", "Windows notifications"), "сообщения|всплывающие|notifications|messages|banners", "ms-settings:notifications", BELL),
+    w(L("Не беспокоить", "Do Not Disturb"), "фокусировка|тишина|focus|quiet|silence", "ms-settings:quiethours", BELL),
+    w(L("Многозадачность", "Multitasking"), "прикрепление окон|alt tab|рабочие столы|snap|snap windows|desktops", "ms-settings:multitasking", SCREEN),
+    w(L("Буфер обмена", "Clipboard"), "журнал буфера|копирование|clipboard|clipboard history|copy", "ms-settings:clipboard", PAGE),
+    w(L("Удалённый рабочий стол", "Remote Desktop"), "rdp|remote desktop", "ms-settings:remotedesktop", SCREEN),
+    w(L("Восстановление", "Recovery"), "сброс|вернуть компьютер|особые варианты загрузки|recovery|reset|advanced startup", "ms-settings:recovery", FRESH),
+    w(L("Устранение неполадок", "Troubleshooting"), "проблемы|починить|troubleshoot|problems|fix", "ms-settings:troubleshoot", GEAR),
+    w(L("Активация Windows", "Windows activation"), "ключ|лицензия|activation|key|licence|license", "ms-settings:activation", LOCK),
+    w(L("Для разработчиков", "For developers"), "режим разработчика|developer|developer mode", "ms-settings:developers", GEAR),
+    w(L("Диспетчер устройств", "Device Manager"), "драйвер|драйверы|оборудование|device manager|devmgmt|driver|drivers", "devmgmt.msc", GEAR),
+    w(L("Службы", "Services"), "сервисы|services", "services.msc", GEAR),
+    w(L("Панель управления", "Control Panel"), "классическая|control panel|classic", "control.exe", GEAR),
+    w(L("Дополнительные параметры системы", "Advanced system settings"), "переменные среды|быстродействие|файл подкачки|sysdm|environment variables|performance|page file", "sysdm.cpl", GEAR),
+    w(L("Просмотр событий", "Event Viewer"), "журнал windows|event viewer|windows log", "eventvwr.msc", PAGE),
+    w(L("Планировщик заданий", "Task Scheduler"), "расписание|task scheduler|schedule", "taskschd.msc", CLOCK),
     // устройства
-    w("Принтеры и сканеры", "принтер|печать|сканер|printer", "ms-settings:printers", PRINT),
-    w("Мышь", "курсор|скорость мыши|колесико|mouse", "ms-settings:mousetouchpad", MOUSE),
-    w("Тачпад", "сенсорная панель|жесты|touchpad", "ms-settings:devices-touchpad", MOUSE),
-    w("Ввод", "клавиатура|автозамена|печать текста|typing", "ms-settings:typing", KEYS),
-    w("Камеры", "вебкамера|веб камера|camera", "ms-settings:camera", EYE),
-    w("Телефон", "мобильные устройства|андроид|айфон|phone link", "ms-settings:mobile-devices", SCREEN),
-    w("Автозапуск дисков", "флешка|автовоспроизведение|autoplay", "ms-settings:autoplay", DISK),
-    w("Игровые устройства", "геймпад|джойстик|контроллер|joy", "joy.cpl", GAME),
+    w(L("Принтеры и сканеры", "Printers and scanners"), "принтер|печать|сканер|printer|print|scanner", "ms-settings:printers", PRINT),
+    w(L("Мышь", "Mouse"), "курсор|скорость мыши|колесико|mouse|cursor|pointer speed|wheel", "ms-settings:mousetouchpad", MOUSE),
+    w(L("Тачпад", "Touchpad"), "сенсорная панель|жесты|touchpad|gestures", "ms-settings:devices-touchpad", MOUSE),
+    w(L("Ввод", "Typing"), "клавиатура|автозамена|печать текста|typing|keyboard|autocorrect", "ms-settings:typing", KEYS),
+    w(L("Камеры", "Cameras"), "вебкамера|веб камера|camera|webcam", "ms-settings:camera", EYE),
+    w(L("Телефон", "Phone"), "мобильные устройства|андроид|айфон|phone link|mobile devices|android|iphone", "ms-settings:mobile-devices", SCREEN),
+    w(L("Автозапуск дисков", "AutoPlay"), "флешка|автовоспроизведение|autoplay|usb drive", "ms-settings:autoplay", DISK),
+    w(L("Игровые устройства", "Game controllers"), "геймпад|джойстик|контроллер|joy|gamepad|joystick", "joy.cpl", GAME),
     // вид Windows
-    w("Фон рабочего стола", "обои windows|картинка|рабочий стол", "ms-settings:personalization-background", BRUSH),
-    w("Цвета Windows", "темная тема|светлая тема|темный режим|акцент|прозрачность|colors", "ms-settings:personalization-colors", BRUSH),
-    w("Темы", "персонализация|значки рабочего стола|theme", "ms-settings:themes", BRUSH),
-    w("Экран блокировки", "заставка|lock screen", "ms-settings:lockscreen", LOCK),
-    w("Панель задач Windows", "значки панели|taskbar", "ms-settings:taskbar", SCREEN),
-    w("Меню «Пуск» Windows", "пуск|start", "ms-settings:personalization-start", SCREEN),
-    w("Шрифты", "шрифт|fonts", "ms-settings:fonts", PAGE),
+    w(L("Фон рабочего стола", "Desktop background"), "обои windows|картинка|рабочий стол|windows wallpaper|picture", "ms-settings:personalization-background", BRUSH),
+    w(L("Цвета Windows", "Windows colors"), "темная тема|светлая тема|темный режим|акцент|прозрачность|colors|windows colors|dark theme|light theme|dark mode|accent|transparency", "ms-settings:personalization-colors", BRUSH),
+    w(L("Темы", "Themes"), "персонализация|значки рабочего стола|theme|personalisation|personalization|desktop icons", "ms-settings:themes", BRUSH),
+    w(L("Экран блокировки", "Lock screen"), "заставка|lock screen", "ms-settings:lockscreen", LOCK),
+    w(L("Панель задач Windows", "Windows taskbar"), "значки панели|taskbar|tray icons", "ms-settings:taskbar", SCREEN),
+    w(L("Меню «Пуск» Windows", "Windows Start menu"), "пуск|start", "ms-settings:personalization-start", SCREEN),
+    w(L("Шрифты", "Fonts"), "шрифт|fonts", "ms-settings:fonts", PAGE),
     // программы, люди, время
-    w("Установленные приложения", "удалить программу|удаление программ|деинсталляция|программы|приложения|uninstall|apps", "ms-settings:appsfeatures", APPS),
-    w("Приложения по умолчанию", "браузер по умолчанию|чем открывать|сопоставление файлов|default", "ms-settings:defaultapps", APPS),
-    w("Компоненты Windows", "дополнительные компоненты|features", "ms-settings:optionalfeatures", APPS),
-    w("Варианты входа", "пароль|пин|пин код|отпечаток|windows hello|password|pin", "ms-settings:signinoptions", LOCK),
-    w("Ваши данные", "учетная запись|аккаунт|профиль|аватар|account", "ms-settings:yourinfo", USER),
-    w("Другие пользователи", "добавить пользователя|семья|users", "ms-settings:otherusers", USER),
-    w("Дата и время", "часовой пояс|часы|time", "ms-settings:dateandtime", CLOCK),
-    w("Язык и регион", "раскладка|язык|формат даты|language", "ms-settings:regionlanguage", KEYS),
+    w(L("Установленные приложения", "Installed apps"), "удалить программу|удаление программ|деинсталляция|программы|приложения|uninstall|apps|programs|remove program", "ms-settings:appsfeatures", APPS),
+    w(L("Приложения по умолчанию", "Default apps"), "браузер по умолчанию|чем открывать|сопоставление файлов|default|default browser|file associations", "ms-settings:defaultapps", APPS),
+    w(L("Компоненты Windows", "Windows features"), "дополнительные компоненты|features|optional features", "ms-settings:optionalfeatures", APPS),
+    w(L("Варианты входа", "Sign-in options"), "пароль|пин|пин код|отпечаток|windows hello|password|pin|fingerprint|login", "ms-settings:signinoptions", LOCK),
+    w(L("Ваши данные", "Your info"), "учетная запись|аккаунт|профиль|аватар|account|profile|avatar", "ms-settings:yourinfo", USER),
+    w(L("Другие пользователи", "Other users"), "добавить пользователя|семья|users|add user|family", "ms-settings:otherusers", USER),
+    w(L("Дата и время", "Date and time"), "часовой пояс|часы|time|time zone|clock", "ms-settings:dateandtime", CLOCK),
+    w(L("Язык и регион", "Language and region"), "раскладка|язык|формат даты|language|keyboard layout|date format", "ms-settings:regionlanguage", KEYS),
     // игры, удобство, защита
-    w("Игровой режим", "игры|game mode", "ms-settings:gaming-gamemode", GAME),
-    w("Запись экрана в играх", "захваты|клипы|game bar|xbox", "ms-settings:gaming-gamedvr", GAME),
-    w("Размер текста", "крупный шрифт|увеличить текст|буквы", "ms-settings:easeofaccess-display", EYE),
-    w("Анимации Windows", "визуальные эффекты|полосы прокрутки|прозрачность", "ms-settings:easeofaccess-visualeffects", EYE),
-    w("Безопасность Windows", "антивирус|защитник|вирусы|брандмауэр|defender|firewall", "windowsdefender:", LOCK),
-    w("Доступ к камере и микрофону", "конфиденциальность|приватность|разрешения|микрофон|privacy", "ms-settings:privacy-webcam", LOCK),
+    w(L("Игровой режим", "Game Mode"), "игры|game mode", "ms-settings:gaming-gamemode", GAME),
+    w(L("Запись экрана в играх", "Game captures"), "захваты|клипы|game bar|xbox|clips|record", "ms-settings:gaming-gamedvr", GAME),
+    w(L("Размер текста", "Text size"), "крупный шрифт|увеличить текст|буквы|large font|bigger text", "ms-settings:easeofaccess-display", EYE),
+    w(L("Анимации Windows", "Windows animations"), "визуальные эффекты|полосы прокрутки|прозрачность|visual effects|scrollbars", "ms-settings:easeofaccess-visualeffects", EYE),
+    w(L("Безопасность Windows", "Windows Security"), "антивирус|защитник|вирусы|брандмауэр|defender|firewall|antivirus|virus", "windowsdefender:", LOCK),
+    w(L("Доступ к камере и микрофону", "Camera and microphone access"), "конфиденциальность|приватность|разрешения|микрофон|privacy|permissions", "ms-settings:privacy-webcam", LOCK),
 ];
 
 /// Насколько слово запроса похоже на слово страницы: 3 она с него начинается, 2 отличается только окончанием.
@@ -180,20 +181,25 @@ fn words(t: &str) -> impl Iterator<Item = &str> {
 }
 
 fn rate(p: &Page, q: &str) -> u32 {
-    let name = p.name.to_lowercase().replace('ё', "е");
+    // набирают на любом из двух языков, каким бы ни был островок
+    [p.name.0, p.name.1].iter().map(|name| called(name, p.also, q)).max().unwrap_or(0)
+}
+
+fn called(name: &str, also: &str, q: &str) -> u32 {
+    let name = name.to_lowercase().replace('ё', "е");
     // лучшее: имя или одно из слов целиком начинается так, как набрано
     if name.starts_with(q) {
         return 9;
     }
-    if p.also.split('|').any(|a| a.starts_with(q)) {
+    if also.split('|').any(|a| a.starts_with(q)) {
         return 8;
     }
     let one = |w: &str| {
         let own = words(&name).map(|h| near(h, w) * 2 + 1).filter(|k| *k > 1).max();
-        own.max(words(p.also).map(|h| near(h, w) * 2).max()).unwrap_or(0)
+        own.max(words(also).map(|h| near(h, w) * 2).max()).unwrap_or(0)
     };
     // «открыть настройки звука»: важен только звук
-    let extra = |w: &&str| !["открыть", "включить", "выключить", "настройки", "настройка", "параметры", "настроить", "изменить", "windows", "мой", "на", "в", "и", "не"].contains(w);
+    let extra = |w: &&str| !["открыть", "включить", "выключить", "настройки", "настройка", "параметры", "настроить", "изменить", "windows", "мой", "на", "в", "и", "не", "open", "settings", "setting", "change", "turn", "on", "off", "my", "the", "and"].contains(w);
     let mut list: Vec<&str> = words(q).filter(extra).collect();
     if list.is_empty() {
         list = words(q).last().into_iter().collect();
@@ -225,7 +231,7 @@ mod tests {
     use super::*;
 
     fn first(q: &str) -> &'static str {
-        find(q, |t| t != Tab::Music).first().map_or("-", |n| PAGES[*n].name)
+        find(q, |t| t != Tab::Music).first().map_or("-", |n| PAGES[*n].name.t())
     }
 
     #[test]
@@ -239,22 +245,36 @@ mod tests {
             ("экранное время", "Экранное время"), ("экранное", "Экранное время"), ("сколько времени", "Экранное время"), ("сколько времени за компьютером", "Экранное время"), ("'rhfyyjt", "Экранное время"), ("сколько играл", "История игр"), ("время в игре", "История игр"), ("дата и время", "Дата и время"),
             ("скриншот", "Скриншоты"), ("снимок экрана", "Скриншоты"), ("crhbyijn", "Скриншоты"), ("ножницы", "Скриншоты"), ("модули", "Модули"),
         ] {
-            assert_eq!(first(q), want, "{q}: {:?}", find(q, |t| t != Tab::Music).iter().map(|n| PAGES[*n].name).collect::<Vec<_>>());
+            assert_eq!(first(q), want, "{q}: {:?}", find(q, |t| t != Tab::Music).iter().map(|n| PAGES[*n].name.t()).collect::<Vec<_>>());
         }
         // модуль убран: про него ни слова, и находится то, что было
-        let focus = |q, on| find(q, |t| t != Tab::Focus || on).first().map_or("-", |n| PAGES[*n].name);
+        let focus = |q, on| find(q, |t| t != Tab::Focus || on).first().map_or("-", |n| PAGES[*n].name.t());
         assert_eq!(["фокус", "ajrec", "помодоро", "сосредоточиться"].map(|q| focus(q, true)), ["Фокус"; 4]);
         assert_eq!(["фокус", "помодоро"].map(|q| focus(q, false)), ["Не беспокоить", "-"]);
-        let clip = |q, on| find(q, |t| t != Tab::Clip || on).first().map_or("-", |n| PAGES[*n].name);
+        let clip = |q, on| find(q, |t| t != Tab::Clip || on).first().map_or("-", |n| PAGES[*n].name.t());
         assert_eq!(["буфер", "буфер обмена", "скопированное", ",eath", "clipboard"].map(|q| clip(q, true)), ["Буфер обмена островка"; 5]);
         assert_eq!(["буфер", "буфер обмена", "clipboard"].map(|q| clip(q, false)), ["Буфер обмена"; 3]);
-        let jot = |q, on| find(q, |t| t != Tab::Jot || on).first().map_or("-", |n| PAGES[*n].name);
+        let jot = |q, on| find(q, |t| t != Tab::Jot || on).first().map_or("-", |n| PAGES[*n].name.t());
         assert_eq!(["заметки", "дела", "список дел", "напоминания", "pfvtnrb"].map(|q| jot(q, true)), ["Заметки"; 5]);
         assert_eq!(["заметки", "список дел"].map(|q| jot(q, false)), ["-"; 2]);
         for q in ["", "з", "йцу", "программа 29", "google chrome", "steam", "муз", "яблоко", "zoom"] {
             assert_eq!(first(q), "-", "{q}");
         }
-        assert_eq!(PAGES[find("музыка", |_| true)[0]].name, "Музыка");
+        assert_eq!(PAGES[find("музыка", |_| true)[0]].name.t(), "Музыка");
+    }
+
+    #[test]
+    fn english() {
+        crate::lang::english(|| {
+            for (q, want) in [
+                ("bluetooth", "Bluetooth"), ("sound", "Sound"), ("sound settings", "Sound"), ("volume", "Sound"), ("display", "Display"), ("brightness", "Display"), ("windows update", "Windows Update"), ("startup", "Startup apps"), ("uninstall", "Installed apps"),
+                ("wallpaper", "Live wallpaper"), ("pet", "Pet"), ("rings", "Rings"), ("shelf", "Shelf"), ("report", "Report to the author"), ("dark mode", "Windows colors"), ("printer", "Printers and scanners"), ("task manager", "Task manager"),
+                ("device manager", "Device Manager"), ("mouse", "Mouse"), ("screen time", "Screen time"), ("screenshot", "Screenshots"), ("settings", "Ostrovok settings"), ("windows settings", "Windows settings"), ("open settings", "Ostrovok settings"), ("питомец", "Pet"),
+            ] {
+                assert_eq!(first(q), want, "{q}: {:?}", find(q, |t| t != Tab::Music).iter().map(|n| PAGES[*n].name.t()).collect::<Vec<_>>());
+            }
+            assert_eq!([first("chrome"), first("steam"), first("visual studio")], ["-"; 3]);
+        });
     }
 
     #[test]
@@ -262,7 +282,7 @@ mod tests {
         for (n, p) in PAGES.iter().enumerate() {
             assert!(!p.name.is_empty() && !p.also.is_empty() && !p.also.contains('ё') && p.also == p.also.to_lowercase(), "{}", p.name);
             // своей страницы у «Скриншотов» нет, их включают в «Модулях»
-            assert!(!p.icon.is_empty() && PAGES[..n].iter().all(|o| o.name != p.name && (o.go != p.go || p.name == "Скриншоты")), "дважды: {}", p.name);
+            assert!(!p.icon.is_empty() && PAGES[..n].iter().all(|o| o.name != p.name && (o.go != p.go || p.name.0 == "Скриншоты")), "дважды: {}", p.name);
         }
         assert!(PAGES.iter().filter(|p| matches!(p.go, Go::Win(_))).count() >= 60);
     }

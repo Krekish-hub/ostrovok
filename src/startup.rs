@@ -1,6 +1,7 @@
 //! Автозагрузка: те же места и те же отметки «выключено», что у диспетчера Windows, поэтому они всегда совпадают.
 //! Здесь же замена системного диспетчера нашим и всё, для чего нужны права администратора.
 use crate::{manage, parts, start, tasks};
+use crate::lang::L;
 use serde_json::{json, Value};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -129,9 +130,9 @@ fn enabled(mark: Option<Vec<u8>>) -> bool {
 }
 
 /// Код места, чей реестр, где лежит, где отметка, как назвать человеку.
-const PLACES: [(&str, bool, &str, &str, &str); 3] =
-    [("cu-run", false, RUN, "Run", "Только у вас"), ("lm-run", true, RUN, "Run", "У всех пользователей"), ("lm-run32", true, RUN32, "Run32", "У всех пользователей")];
-const FOLDERS: [(&str, bool, &str); 2] = [("cu-dir", false, "Папка автозагрузки"), ("lm-dir", true, "Общая папка автозагрузки")];
+const PLACES: [(&str, bool, &str, &str, L); 3] =
+    [("cu-run", false, RUN, "Run", L("Только у вас", "Only for you")), ("lm-run", true, RUN, "Run", L("У всех пользователей", "For all users")), ("lm-run32", true, RUN32, "Run32", L("У всех пользователей", "For all users"))];
+const FOLDERS: [(&str, bool, L); 2] = [("cu-dir", false, L("Папка автозагрузки", "Startup folder")), ("lm-dir", true, L("Общая папка автозагрузки", "Shared startup folder"))];
 
 fn root(admin: bool) -> HKEY {
     if admin { HKEY_LOCAL_MACHINE } else { HKEY_CURRENT_USER }
@@ -145,7 +146,7 @@ pub fn list() -> Vec<Item> {
         let marks = Key::open(root(admin), &format!("{APPROVED}{mark}"));
         for name in key.names().into_iter().filter(|n| !n.is_empty()) {
             let exe = split(&expand(&key.text(&name).unwrap_or_default())).0;
-            out.push(Item { id: format!("{code}|{name}"), name: nice(&exe, &name), on: enabled(marks.as_ref().and_then(|m| m.get(&name))), exe, admin, place });
+            out.push(Item { id: format!("{code}|{name}"), name: nice(&exe, &name), on: enabled(marks.as_ref().and_then(|m| m.get(&name))), exe, admin, place: place.t() });
         }
     }
     for (code, admin, place) in FOLDERS {
@@ -158,7 +159,7 @@ pub fn list() -> Vec<Item> {
                 continue;
             }
             let exe = start::by_path(&path.to_string_lossy()).and_then(|i| start::target(&i)).unwrap_or(path.to_string_lossy().to_string());
-            out.push(Item { id: format!("{code}|{name}"), name: nice(&exe, &start::stem(&name)), on: enabled(marks.as_ref().and_then(|m| m.get(&name))), exe, admin, place });
+            out.push(Item { id: format!("{code}|{name}"), name: nice(&exe, &start::stem(&name)), on: enabled(marks.as_ref().and_then(|m| m.get(&name))), exe, admin, place: place.t() });
         }
     }
     // приложения магазина: отметка в их собственных данных, имя и значок как в «Пуске»
@@ -170,7 +171,7 @@ pub fn list() -> Vec<Item> {
                 let state = Key::open(store.0, &format!("{package}\\{task}")).and_then(|k| k.get("State")).and_then(|s| Some(u32::from_le_bytes(s.get(..4)?.try_into().ok()?)));
                 // 3 и 4 задаёт администратор организации, менять их нельзя
                 if let Some(s @ 0..=2) = state {
-                    out.push(Item { id: format!("app|{package}\\{task}"), name: app.name.clone(), exe: format!("shell:AppsFolder\\{}", app.id), on: s == 2, admin: false, place: "Приложение из магазина" });
+                    out.push(Item { id: format!("app|{package}\\{task}"), name: app.name.clone(), exe: format!("shell:AppsFolder\\{}", app.id), on: s == 2, admin: false, place: t!("Приложение из магазина", "Store app") });
                 }
             }
         }

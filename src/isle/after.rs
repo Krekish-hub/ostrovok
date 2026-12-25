@@ -27,9 +27,9 @@ fn count(n: usize) -> String {
 pub(super) fn long(secs: f32) -> String {
     let all = (secs / 60.0).round() as u32;
     match (all / 60, all % 60) {
-        (0, m) => format!("{m} мин"),
-        (h, 0) => format!("{h} ч"),
-        (h, m) => format!("{h} ч {m} мин"),
+        (0, m) => f!("{m} мин", "{m} min"),
+        (h, 0) => f!("{h} ч", "{h} h"),
+        (h, m) => f!("{h} ч {m} мин", "{h} h {m} min"),
     }
 }
 
@@ -39,7 +39,7 @@ impl Isle {
             return;
         }
         self.pops.after = After {
-            who: News::new(v["name"].as_str().unwrap_or("Игра"), v["icon"].as_str()),
+            who: News::new(v["name"].as_str().unwrap_or(t!("Игра", "Game")), v["icon"].as_str()),
             secs: v["secs"].as_f64().unwrap_or(0.0) as f32,
             hot: v["hot"].as_f64().map(|h| h as f32),
             missed: v["missed"].as_u64().unwrap_or(0) as usize,
@@ -61,7 +61,7 @@ impl Isle {
         if let Some(p) = &mut self.p {
             let a = &self.pops.after;
             let num = TEXT.size(140).bold().num();
-            let words = p.exact(a.who.name(), TEXT.size(150).bold()).max(p.exact(&format!("Играли {}", long(a.secs)), TEXT));
+            let words = p.exact(a.who.name(), TEXT.size(150).bold()).max(p.exact(&f!("Играли {}", "Played {}", long(a.secs)), TEXT));
             let warm = a.hot.map_or(0.0, |h| p.exact(&format!("{h:.0}°"), num) + 50.0);
             let missed = if a.missed > 0 { p.exact(&count(a.missed), num) + 52.0 } else { 0.0 };
             self.pops.after.wide = (84.0 + words + 14.0 + warm + missed + 18.0).ceil().clamp(250.0, 440.0);
@@ -131,7 +131,7 @@ impl Isle {
         let secs = self.pops.after.secs * if self.still { 1.0 } else { bend(OUT, ((t - 0.2) / 1.1).clamp(0.0, 1.0)) };
         p.alpha = was * k;
         p.push((x, y), (1.0, 1.0), (-14.0 * (1.0 - k), 0.0));
-        lines(p, (x, y), right - x - 4.0, &[(self.pops.after.who.name(), TEXT.size(150).bold(), INK), (&format!("Играли {}", long(secs)), TEXT, DIM)]);
+        lines(p, (x, y), right - x - 4.0, &[(self.pops.after.who.name(), TEXT.size(150).bold(), INK), (&f!("Играли {}", "Played {}", long(secs)), TEXT, DIM)]);
         p.pop();
         p.alpha = was;
     }

@@ -285,8 +285,8 @@ fn owner(h: HWND, apps: &Apps) -> (String, String) {
     let mut class = [0u16; 32];
     let n = unsafe { GetClassNameW(h, &mut class) } as usize;
     match String::from_utf16_lossy(&class[..n]).as_str() {
-        "OstrovokFiles" => return ("#files".into(), "Проводник".into()),
-        "OstrovokManager" => return ("#tasks".into(), "Диспетчер задач".into()),
+        "OstrovokFiles" => return ("#files".into(), t!("Проводник", "Files").into()),
+        "OstrovokManager" => return ("#tasks".into(), t!("Диспетчер задач", "Task manager").into()),
         _ => {}
     }
     let own = start::window_app(h).or_else(|| start::package_app(h)).map(|a| a.to_lowercase());

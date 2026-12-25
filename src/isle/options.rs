@@ -2,43 +2,46 @@
 use super::ui::{fade, gauge_name, say, Key, Kind, Part, Skin, NEW, PLAIN};
 use super::*;
 use crate::paint::{mix, r, Align, R, S, TEXT};
+use crate::lang::L;
 use crate::wall::sun::DAY;
 
 const SMALL: S = TEXT.size(120);
 /// Фон выбранного: такой же, как у движка в `seg`.
 const PICKED: C = 0x5a5a61ff;
 const LOADS: &str = "*downloads";
+/// Настройка `lang`; пусто: как в Windows.
+const LANGS: [Option<&str>; 3] = [None, Some("ru"), Some("en")];
 const BARS: [&str; 3] = ["win", "none", "dock"];
 
 /// Живые обои: имя для программы, подпись и рисунок в клетке 120 на 64. Толщина 0: заливка.
 pub(super) type Art = &'static [(&'static str, C, f32)];
-pub(super) const WALLS: [(&str, &str, Art); 6] = [
-    ("none", "Обои Windows", &[
+pub(super) const WALLS: [(&str, L, Art); 6] = [
+    ("none", L("Обои Windows", "Windows wallpaper"), &[
         ("M0 0H120V64H0Z", 0x2a5bd7ff, 0.0),
         ("M20 64C30 20 60 10 74 30C88 50 66 60 74 64Z", 0x4d86ffff, 0.0),
         ("M60 64C54 40 80 24 100 42C120 60 100 62 106 64Z", 0x7fb0ffff, 0.0),
     ]),
-    ("peaks", "Горы", &[
+    ("peaks", L("Горы", "Mountains"), &[
         ("O88 17 7", 0xdfe8ffff, 0.0),
         ("M0 40L22 22 40 36 62 16 84 38 100 26 120 42V64H0Z", 0x26396fff, 0.0),
         ("M0 52L26 36 50 52 78 34 120 56V64H0Z", 0x17244cff, 0.0),
         ("M0 60L40 50 80 60 120 50V64H0Z", 0x0b1229ff, 0.0),
     ]),
-    ("forest", "Лес", &[
+    ("forest", L("Лес", "Forest"), &[
         ("M0 64V36l6-12 6 12 6-16 7 16 6-10 7 12 7-18 7 18 6-10 7 10 7-16 7 16 6-12 7 12 7-14 7 14 5-8 6 10V64z", 0x1b2d5aff, 0.0),
         ("M0 64V50l8-14 8 14 9-18 9 18 10-12 9 14 10-20 10 20 10-12 9 12 10-16 10 16 8-8v20z", 0x0a1127ff, 0.0),
         ("O24 40 1.5O52 30 1.2O70 44 1.6O96 34 1.3", 0xffe08aff, 0.0),
     ]),
-    ("city", "Город", &[
+    ("city", L("Город", "City"), &[
         ("M0 64V34h12V24h14v14h10V18h16v20h10V28h14v12h12V20h14v16h18v28z", 0x1a2752ff, 0.0),
         ("M0 64V46h18V36h16v12h14V32h18v18h16V40h14v10h24v14z", 0x0a1127ff, 0.0),
         ("M22 40h3v3h-3zM28 46h3v3h-3zM52 37h3v3h-3zM58 44h3v3h-3zM86 45h3v3h-3zM41 24h2v2h-2zM93 27h2v2h-2zM17 29h2v2h-2z", 0xffd27aff, 0.0),
     ]),
-    ("stars", "Созвездия", &[
+    ("stars", L("Созвездия", "Constellations"), &[
         ("M18 18L38 30 62 14 84 26 104 12M38 30L48 50 84 26M48 50L76 52 104 40 84 26", 0x7f9cf0b3, 0.7),
         ("O18 18 1.7O38 30 2.2O62 14 1.7O84 26 2.4O104 12 1.5O48 50 1.9O76 52 1.4O104 40 1.7", 0xdfe8ffff, 0.0),
     ]),
-    ("waves", "Волны", &[
+    ("waves", L("Волны", "Waves"), &[
         ("M0 14C20 4 40 26 60 15C80 4 100 4 120 16", 0x1a3e93ff, 1.3),
         ("M0 21C20 11 40 32 60 22C80 12 100 11 120 23", 0x1f3badff, 1.3),
         ("M0 28C20 18 40 38 60 29C80 20 100 18 120 30", 0x2334c7ff, 1.3),
@@ -114,7 +117,7 @@ impl Isle {
     /// Сообщения `autostart` и `stacks` (папку поставили в док или убрали прямо там).
     pub(super) fn options_heard(&mut self, v: &Value) {
         if v["t"] == "report" {
-            return self.report_says(Some("Не вышло"), 3.0);
+            return self.report_says(Some(t!("Не вышло", "It didn’t work")), 3.0);
         }
         if v["t"] == "share" {
             (self.opts.can, self.opts.code) = (v["can"] == true, v["code"].as_str().unwrap_or("").into());
@@ -166,6 +169,14 @@ impl Isle {
                     self.offer();
                 }
             }
+            "lang" => {
+                let want = LANGS[n.min(2)];
+                self.store("lang", json!(want));
+                crate::lang::set(want);
+                self.tick();
+                self.share();
+                self.go();
+            }
             "bar" => {
                 if let Some(v) = BARS.get(n).filter(|v| **v != self.bar_mode()) {
                     self.set_bar(v);
@@ -183,7 +194,7 @@ impl Isle {
             "more" => drop(self.flip("share-more", false)),
             // мышь отвечает не сразу; готовый отчёт прилетит на полку
             "report" if self.opts.report.is_none() => {
-                self.report_says(Some("Собираю…"), 20.0);
+                self.report_says(Some(t!("Собираю…", "Collecting…")), 20.0);
                 self.ask(json!({"t": "report"}));
             }
             "quit" => self.ask(json!({"t": "quit"})),
@@ -329,17 +340,17 @@ impl Isle {
     pub(super) fn settings_page(&mut self, p: &mut Paint, a: R) {
         let row = |n: f32| r(a.x, a.y + 26.0 * n, a.w, 26.0);
         let list = [
-            ("auto", "Запускать вместе с Windows", self.opts.auto, 0.0),
-            ("win", "Клавиша Win открывает наш «Пуск»", self.flag("win", false), 3.0),
-            ("upd", "Обновляться без вопросов", self.flag("upd", true), 4.0),
+            ("auto", t!("Запускать вместе с Windows", "Start with Windows"), self.opts.auto, 0.0),
+            ("win", t!("Клавиша Win открывает наш «Пуск»", "Win key opens our Start"), self.flag("win", false), 3.0),
+            ("upd", t!("Обновляться без вопросов", "Update without asking"), self.flag("upd", true), 4.0),
         ];
         for (key, name, on, n) in list {
             self.toggle_row(p, row(n), Isle::own(key), name, on);
         }
         let show = row(1.0);
-        self.label(p, show, "Показывать");
+        self.label(p, show, t!("Показывать", "Show"));
         let mut x = a.right();
-        for (key, name) in [("events", "События"), ("track", "Треки"), ("notes", "Уведомления")] {
+        for (key, name) in [("events", t!("События", "Events")), ("track", t!("Треки", "Tracks")), ("notes", t!("Уведомления", "Notifications"))] {
             // модуль убрали: выключать нечего
             if key == "notes" && !self.has("notes") {
                 continue;
@@ -349,25 +360,27 @@ impl Isle {
             x -= w + 6.0;
         }
         let (bar, mode) = (row(2.0), self.bar_mode());
-        self.label(p, bar, "Панель внизу");
-        self.seg(p, Isle::own("bar"), (a.right(), bar.mid().1), &["Windows", "Нет", "Док"], BARS.iter().position(|b| *b == mode).unwrap_or(0));
+        self.label(p, bar, t!("Панель внизу", "Bottom bar"));
+        self.seg(p, Isle::own("bar"), (a.right(), bar.mid().1), &["Windows", t!("Нет", "None"), t!("Док", "Dock")], BARS.iter().position(|b| *b == mode).unwrap_or(0));
         if mode == "dock" {
             let s = TEXT.size(110);
-            let b = r(a.x + p.exact("Панель внизу", TEXT) + 7.0, bar.y + 3.0, p.exact("Настроить", s) + 18.0, 20.0);
-            self.pill(p, Key(Part::Options, "to", Tab::Dock as usize), b, "Настроить", Skin { s, ..PLAIN });
+            let b = r(a.x + p.exact(t!("Панель внизу", "Bottom bar"), TEXT) + 7.0, bar.y + 3.0, p.exact(t!("Настроить", "Set up"), s) + 18.0, 20.0);
+            self.pill(p, Key(Part::Options, "to", Tab::Dock as usize), b, t!("Настроить", "Set up"), Skin { s, ..PLAIN });
         }
+        let at = LANGS.iter().position(|l| *l == self.pref("lang").as_str()).unwrap_or(0);
+        self.choice(p, row(5.0), "lang", t!("Язык", "Language"), &["Windows", "Русский", "English"], at);
         let five = (a.w - 24.0) / 5.0;
-        for (n, (to, name)) in [(Tab::Look, "Вид"), (Tab::Pet, "Питомец"), (Tab::Wall, "Обои"), (Tab::Rings, "Кружки"), (Tab::Sky, "Погода")].into_iter().enumerate() {
-            self.pill(p, Key(Part::Options, "to", to as usize), r(a.x + (five + 6.0) * n as f32, a.y + 139.0, five, 32.0), name, PLAIN);
+        for (n, (to, name)) in [(Tab::Look, t!("Вид", "Look")), (Tab::Pet, t!("Питомец", "Pet")), (Tab::Wall, t!("Обои", "Wallpaper")), (Tab::Rings, t!("Кружки", "Rings")), (Tab::Sky, t!("Погода", "Weather"))].into_iter().enumerate() {
+            self.pill(p, Key(Part::Options, "to", to as usize), r(a.x + (five + 6.0) * n as f32, a.y + 165.0, five, 32.0), name, PLAIN);
         }
         // под столбцами верхнего ряда: «Обновления» шириной в два
-        let (y, wide) = (a.y + 177.0, five * 2.0 + 6.0);
+        let (y, wide) = (a.y + 203.0, five * 2.0 + 6.0);
         let (name, new) = self.update_label();
         self.pill(p, Isle::own("update"), r(a.x, y, wide, 32.0), &name, if new { Skin { bg: self.look.shelf, ..NEW } } else { PLAIN });
-        for (n, (to, name)) in [(Tab::Mods, "Модули"), (Tab::Report, "Отчёт")].into_iter().enumerate() {
+        for (n, (to, name)) in [(Tab::Mods, t!("Модули", "Modules")), (Tab::Report, t!("Отчёт", "Report"))].into_iter().enumerate() {
             self.pill(p, Key(Part::Options, "to", to as usize), r(a.x + (five + 6.0) * (n + 2) as f32, y, five, 32.0), name, PLAIN);
         }
-        self.pill(p, Isle::own("quit"), r(a.right() - five, y, five, 32.0), "Выход", PLAIN);
+        self.pill(p, Isle::own("quit"), r(a.right() - five, y, five, 32.0), t!("Выход", "Quit"), PLAIN);
     }
 
     pub(super) fn report_tall(&self) -> f32 {
@@ -377,24 +390,24 @@ impl Isle {
     pub(super) fn report_page(&mut self, p: &mut Paint, a: R) {
         let mut y = a.y;
         if self.opts.can {
-            self.toggle_row(p, r(a.x, y, a.w, 26.0), Isle::own("share"), "Отправлять автору раз в день, не во время игры", self.flag("share", false));
+            self.toggle_row(p, r(a.x, y, a.w, 26.0), Isle::own("share"), t!("Отправлять автору раз в день, не во время игры", "Send to the author once a day, never while you play"), self.flag("share", false));
             y += 34.0;
             if self.flag("share", false) {
-                self.toggle_row(p, r(a.x, y, a.w, 26.0), Isle::own("more"), "Подробно: USB, экраны, нажатия на островок", self.flag("share-more", false));
+                self.toggle_row(p, r(a.x, y, a.w, 26.0), Isle::own("more"), t!("Подробно: USB, экраны, нажатия на островок", "Detailed: USB, displays, clicks on the island"), self.flag("share-more", false));
                 y += 34.0;
             }
         }
-        for line in ["В отчёте железо, плавность, нагрузка и сбои.", "Имён, названий окон, файлов и программ в нём нет."] {
+        for line in [t!("В отчёте железо, плавность, нагрузка и сбои.", "The report holds hardware, smoothness, load and crashes."), t!("Имён, названий окон, файлов и программ в нём нет.", "No names, window titles, files or programs.")] {
             say(p, line, TEXT, r(a.x, y, a.w, 17.0), DIM);
             y += 19.0;
         }
         y += 14.0;
-        let t = self.opts.report.unwrap_or(if self.has("shelf") { "Положить на полку" } else { "Показать файл" });
+        let t = self.opts.report.unwrap_or(if self.has("shelf") { t!("Положить на полку", "Put on the shelf") } else { t!("Показать файл", "Show the file") });
         // ширина по самым длинным словам: кнопка не прыгает, пока отчёт собирается
-        let w = p.exact("Положить на полку", TEXT) + 30.0;
+        let w = p.exact(t!("Положить на полку", "Put on the shelf"), TEXT) + 30.0;
         self.pill(p, Isle::own("report"), r(a.right() - w, y, w, 32.0), t, PLAIN);
         if !self.opts.code.is_empty() {
-            p.text(&format!("Этот компьютер: {}", self.opts.code), TEXT, r(a.x, y, a.w - w - 8.0, 32.0), DIM);
+            p.text(&f!("Этот компьютер: {}", "This computer: {}", self.opts.code), TEXT, r(a.x, y, a.w - w - 8.0, 32.0), DIM);
         }
     }
 
@@ -423,22 +436,22 @@ impl Isle {
         let (mut bg, mut acc) = (BG.to_vec(), ACC.to_vec());
         bg.push(own.deep);
         acc.push(own.acc);
-        self.colors(p, row(0.0), "bg", "Цвет островка", &bg, Isle::chosen(&look, "bg", AUTO + 1, 0));
-        self.colors(p, row(1.0), "acc", "Цвет кнопок", &acc, Isle::chosen(&look, "acc", AUTO + 1, 0));
-        self.choice(p, row(2.0), "size", "Размер", &["Обычный", "Больше", "Большой"], Isle::chosen(&look, "size", 3, 0));
+        self.colors(p, row(0.0), "bg", t!("Цвет островка", "Island color"), &bg, Isle::chosen(&look, "bg", AUTO + 1, 0));
+        self.colors(p, row(1.0), "acc", t!("Цвет кнопок", "Button color"), &acc, Isle::chosen(&look, "acc", AUTO + 1, 0));
+        self.choice(p, row(2.0), "size", t!("Размер", "Size"), &[t!("Обычный", "Normal"), t!("Больше", "Bigger"), t!("Большой", "Large")], Isle::chosen(&look, "size", 3, 0));
         // форма и углы про одно и то же, им хватает одной строки
         let (own, ends) = (row(3.0), Isle::own("form"));
-        self.label(p, own, "Форма");
-        self.seg(p, ends, (own.x + 180.0, own.mid().1), &["Капсула", "Вырез"], Isle::chosen(&look, "form", 2, 0));
-        self.label(p, r(own.right() - 172.0, own.y, 44.0, own.h), "Углы");
-        self.seg(p, Isle::own("round"), (own.right(), own.mid().1), &["Круглые", "Мягкие"], Isle::chosen(&look, "round", 2, 0));
-        self.choice(p, row(4.0), "light", "Свет под мышкой", &["Нет", "Слабый", "Яркий"], Isle::chosen(&look, "light", 3, 1));
-        self.choice(p, row(5.0), "move", "Движение", &["Ровное", "Живое", "Упругое"], Isle::chosen(&look, "move", 3, 1));
+        self.label(p, own, t!("Форма", "Shape"));
+        self.seg(p, ends, (own.x + 180.0, own.mid().1), &[t!("Капсула", "Capsule"), t!("Вырез", "Notch")], Isle::chosen(&look, "form", 2, 0));
+        self.label(p, r(own.right() - 180.0, own.y, 52.0, own.h), t!("Углы", "Corners"));
+        self.seg(p, Isle::own("round"), (own.right(), own.mid().1), &[t!("Круглые", "Round"), t!("Мягкие", "Soft")], Isle::chosen(&look, "round", 2, 0));
+        self.choice(p, row(4.0), "light", t!("Свет под мышкой", "Glow under cursor"), &[t!("Нет", "None"), t!("Слабый", "Faint"), t!("Яркий", "Bright")], Isle::chosen(&look, "light", 3, 1));
+        self.choice(p, row(5.0), "move", t!("Движение", "Motion"), &[t!("Ровное", "Smooth"), t!("Живое", "Lively"), t!("Упругое", "Springy")], Isle::chosen(&look, "move", 3, 1));
         self.rest_row(p, row(6.0));
         let own = row(7.0);
-        self.label(p, own, "Весь вид одним файлом");
-        let w = p.exact("Отдать другу", TEXT) + 24.0;
-        self.pill(p, Isle::own("style"), r(own.right() - w, own.y + 2.0, w, 26.0), "Отдать другу", PLAIN);
+        self.label(p, own, t!("Весь вид одним файлом", "The whole look in one file"));
+        let w = p.exact(t!("Отдать другу", "Share"), TEXT) + 24.0;
+        self.pill(p, Isle::own("style"), r(own.right() - w, own.y + 2.0, w, 26.0), t!("Отдать другу", "Share"), PLAIN);
     }
 
     pub(super) fn wall_page(&mut self, p: &mut Paint, a: R) {
@@ -453,8 +466,8 @@ impl Isle {
         // последняя точка: небо по часам
         let mut tones = TONES.to_vec();
         tones.push(self.sky());
-        self.colors(p, r(a.x, a.y + 144.0, a.w, 30.0), "tone", "Оттенок", &tones, tone);
-        self.choice(p, r(a.x, a.y + 174.0, a.w, 30.0), "calm", "Движение", &["Тихо", "Живо"], (wall["calm"] != true) as usize);
+        self.colors(p, r(a.x, a.y + 144.0, a.w, 30.0), "tone", t!("Оттенок", "Tint"), &tones, tone);
+        self.choice(p, r(a.x, a.y + 174.0, a.w, 30.0), "calm", t!("Движение", "Motion"), &[t!("Тихо", "Calm"), t!("Живо", "Lively")], (wall["calm"] != true) as usize);
     }
 
     fn wall_card(&mut self, p: &mut Paint, a: R, n: usize, tone: usize, on: bool) {
@@ -488,7 +501,7 @@ impl Isle {
         if ring > 0.0 {
             p.border(a.grow(2.0 * ring), 14.0 + 2.0 * ring, 2.0 * ring, fade(self.look.main, ring));
         }
-        say(p, name, TEXT.size(110).mid(), r(a.x, a.y + 45.7, a.w, 14.3), INK);
+        say(p, &name, TEXT.size(110).mid(), r(a.x, a.y + 45.7, a.w, 14.3), INK);
         p.pop();
     }
 
@@ -496,18 +509,18 @@ impl Isle {
         let dock = self.whole("dock");
         let row = |n: f32| r(a.x, a.y + 26.0 * n, a.w, 26.0);
         let (hide, beside) = (dock["hide"] == true, dock["tray"] == "dock");
-        self.toggle_row(p, row(0.0), Isle::own("hide"), "Прятать панель", hide);
-        self.choice(p, row(1.0), "tall", "Размер", &["Малый", "Средний", "Большой"], Isle::chosen(&dock, "size", 3, 1));
-        self.choice(p, row(2.0), "grow", "Увеличение", &["Нет", "Немного", "Сильное"], Isle::chosen(&dock, "grow", 3, 2));
-        self.choice(p, row(3.0), "shape", "Форма значков", &["Своя", "Плитка"], (dock["shape"] == "even") as usize);
-        self.choice(p, row(4.0), "tray", "Программы в фоне", &["Стрелка", "В доке"], beside as usize);
+        self.toggle_row(p, row(0.0), Isle::own("hide"), t!("Прятать панель", "Hide the dock"), hide);
+        self.choice(p, row(1.0), "tall", t!("Размер", "Size"), &[t!("Малый", "Small"), t!("Средний", "Medium"), t!("Большой", "Large")], Isle::chosen(&dock, "size", 3, 1));
+        self.choice(p, row(2.0), "grow", t!("Увеличение", "Magnify"), &[t!("Нет", "None"), t!("Немного", "A little"), t!("Сильное", "Strong")], Isle::chosen(&dock, "grow", 3, 2));
+        self.choice(p, row(3.0), "shape", t!("Форма значков", "Icon shape"), &[t!("Своя", "Own"), t!("Плитка", "Tile")], (dock["shape"] == "even") as usize);
+        self.choice(p, row(4.0), "tray", t!("Программы в фоне", "Background apps"), &[t!("Стрелка", "Arrow"), t!("В доке", "In the dock")], beside as usize);
         let last = row(5.0);
-        self.label(p, last, "Показывать");
+        self.label(p, last, t!("Показывать", "Show"));
         let (t, loads) = (self.time(), self.stacks().iter().any(|k| k == LOADS));
         // снег только с середины декабря до середины января
         let snow = t.month == 12 && t.day >= 15 || t.month == 1 && t.day <= 14;
         let mut x = a.right();
-        for (key, name, on) in [("snow", "Снег", dock["snow"] != false), ("load", "Загрузки", loads), ("live", "Метки", dock["live"] != false)] {
+        for (key, name, on) in [("snow", t!("Снег", "Snow"), dock["snow"] != false), ("load", t!("Загрузки", "Downloads"), loads), ("live", t!("Метки", "Badges"), dock["live"] != false)] {
             if key == "snow" && !snow {
                 continue;
             }
@@ -516,11 +529,11 @@ impl Isle {
             x -= w + 6.0;
         }
         let hint = if beside {
-            "Колечко под значком: открыта в фоне. Правая кнопка: её меню"
+            t!("Колечко под значком: открыта в фоне. Правая кнопка: её меню", "A ring under an icon: running in the background. Right-click: its menu")
         } else if hide {
-            "Подведите курсор к нижнему краю, и она выедет"
+            t!("Подведите курсор к нижнему краю, и она выедет", "Move the cursor to the bottom edge and it slides out")
         } else {
-            "Под панель внизу экрана выделено место"
+            t!("Под панель внизу экрана выделено место", "Space at the bottom of the screen is reserved for the dock")
         };
         say(p, hint, SMALL, r(a.x, a.y + 162.0, a.w, 15.6), DIM);
     }
@@ -535,7 +548,7 @@ impl Isle {
     pub(super) fn rings_page(&mut self, p: &mut Paint, a: R) {
         let list = self.shown_rings();
         let mut x = a.right();
-        for (key, name) in [("tasks", "Диспетчер"), ("files", "Проводник")] {
+        for (key, name) in [("tasks", t!("Диспетчер", "Task manager")), ("files", t!("Проводник", "Files"))] {
             if !self.has(key) {
                 continue;
             }
@@ -543,7 +556,7 @@ impl Isle {
             self.pill(p, Isle::own(key), r(x - w, a.y, w, 22.0), name, Skin { s: SMALL, ..PLAIN });
             x -= w + 6.0;
         }
-        let hint = if list.len() >= 4 { "Выбрано четыре, больше не влезет" } else { "Выберите до четырёх" };
+        let hint = if list.len() >= 4 { t!("Выбрано четыре, больше не влезет", "Four picked, no room for more") } else { t!("Выберите до четырёх", "Pick up to four") };
         say(p, hint, TEXT, r(a.x, a.y, x + 6.0 - a.x, 22.0), DIM);
         let one = (a.w - 14.0) / 3.0;
         let all: Vec<usize> = (0..GAUGES.len()).filter(|n| self.vals.iter().any(|g| g.0 == GAUGES[*n])).collect();

@@ -108,12 +108,12 @@ pub fn height(rows: Option<usize>) -> f32 {
 
 /// Среднее за день. Меньше минуты бывает, когда было один раз и давно.
 pub fn even(secs: f64) -> String {
-    if secs < 60.0 { "меньше минуты".into() } else { long(secs as f32) }
+    if secs < 60.0 { t!("меньше минуты", "less than a minute").into() } else { long(secs as f32) }
 }
 
 /// Последние `many` дней с названиями.
 pub fn days(today: i32, many: i32) -> Vec<(i32, String)> {
-    (0..many).rev().map(|n| (today - n, if n == 0 { "Сегодня".into() } else { Moment::from(today - n).plain() })).collect()
+    (0..many).rev().map(|n| (today - n, if n == 0 { t!("Сегодня", "Today").into() } else { Moment::from(today - n).plain() })).collect()
 }
 
 /// Значки программ Windows достаёт небыстро, поэтому в своём потоке `who`. Программу могли удалить: тогда первая буква.
@@ -237,8 +237,8 @@ impl Isle {
         let y = view.y + ROW * s.many as f32 - shift;
         if y < view.bottom() {
             let sure = now < c.sure;
-            let t = if sure { "Точно стереть всё?" } else { s.wipe };
-            let w = p.exact("Точно стереть всё?", SMALL) + 26.0;
+            let t = if sure { t!("Точно стереть всё?", "Erase everything?") } else { s.wipe };
+            let w = p.exact(t!("Точно стереть всё?", "Erase everything?"), SMALL) + 26.0;
             self.pill(p, Key(s.part, "wipe", 0), r(a.x + (a.w - w) / 2.0, y + 4.0, w, 24.0), t, Skin { s: SMALL, ink: if sure { WARN } else { DIM }, ..PLAIN });
         }
         p.unclip();

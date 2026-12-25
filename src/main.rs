@@ -1,6 +1,8 @@
 //! Островок: запуск, связь между его окном, доком и Windows, место на экране.
 #![windows_subsystem = "windows"]
 
+#[macro_use]
+mod lang;
 mod audio;
 mod band;
 mod bar;
@@ -258,6 +260,7 @@ fn spawn(proxy: &EventLoopProxy<Msg>, name: &str, f: impl FnOnce(EventLoopProxy<
 }
 
 fn main() {
+    lang::read();
     if std::env::args().any(|a| a == "--selftest") {
         sys::selftest();
         return;
@@ -348,7 +351,7 @@ fn main() {
     let asks = proxy.clone();
     let Some(isle) = isle::Host::open(at, own, move |v| drop(asks.send_event(Msg::Ipc(v)))) else {
         taskbar::restore();
-        sys::alert("Не удалось открыть островок: Windows не дала ему рисовать на экране. Обновите драйвер видеокарты и запустите островок снова.");
+        sys::alert(t!("Не удалось открыть островок: Windows не дала ему рисовать на экране. Обновите драйвер видеокарты и запустите островок снова.", "Ostrovok could not open: Windows did not let it draw on the screen. Update the graphics driver and start Ostrovok again."));
         return;
     };
     let mut isle = Some(isle);

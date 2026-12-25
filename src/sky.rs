@@ -215,7 +215,7 @@ fn place(set: &Value, was: Option<&Spot>) -> Result<Spot, Fail> {
     if let Some(s) = was.filter(|s| (s.lat, s.lon) == (lat, lon)) {
         return Ok(s.clone());
     }
-    let url = format!("https://api.bigdatacloud.net/data/reverse-geocode-client?latitude={lat}&longitude={lon}&localityLanguage=ru");
+    let url = format!("https://api.bigdatacloud.net/data/reverse-geocode-client?latitude={lat}&longitude={lon}&localityLanguage={}", t!("ru", "en"));
     // без названия погода всё равно верная
     let name = fetch("place", &url).map(|v| called(&v)).unwrap_or_default();
     Ok(Spot { lat, lon, name, rough: far > 5000.0 })
@@ -292,7 +292,7 @@ fn find(t: &str) -> Value {
     if t.chars().count() < 2 {
         return out;
     }
-    let url = format!("https://geocoding-api.open-meteo.com/v1/search?name={}&count=10&language=ru", plain(t));
+    let url = format!("https://geocoding-api.open-meteo.com/v1/search?name={}&count=10&language={}", plain(t), t!("ru", "en"));
     match fetch("find", &url) {
         Ok(v) => out["list"] = json!(spots(&v)),
         Err(_) => out["net"] = json!(true),

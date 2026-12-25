@@ -23,7 +23,7 @@ pub fn is(path: &str) -> bool {
 pub fn save(v: &Value) -> Option<PathBuf> {
     let dir = crate::sys::data_dir().join("looks");
     std::fs::create_dir_all(&dir).ok()?;
-    let path = dir.join(format!("Мой островок{EXT}"));
+    let path = dir.join(f!("Мой островок{EXT}", "My island{EXT}"));
     std::fs::write(&path, serde_json::to_string_pretty(v).ok()?).ok()?;
     Some(path)
 }
@@ -99,19 +99,19 @@ impl Isle {
         }
         self.open = false;
         if v["bad"] == true {
-            return self.updated("Вид не прочитался", "Нужен файл, который собрал островок", Mode::Torn, 6.0);
+            return self.updated(t!("Вид не прочитался", "Couldn’t read the look"), t!("Нужен файл, который собрал островок", "It takes a file made by Ostrovok"), Mode::Torn, 6.0);
         }
         let (was, new) = (self.style_now(), &v["v"]);
         self.style_wear(new);
         if self.style_now() == was {
-            return self.updated("Такой вид уже стоит", "Менять нечего", Mode::Torn, 5.0);
+            return self.updated(t!("Такой вид уже стоит", "This look is already on"), t!("Менять нечего", "Nothing to change"), Mode::Torn, 5.0);
         }
         // надели два подряд: вернуть надо то, что было до первого
         if self.pops.was.is_null() || self.pop != Some(Update) {
             self.pops.was = was;
         }
-        let name = v["name"].as_str().filter(|n| !n.is_empty()).unwrap_or("Из файла").to_string();
-        self.updated("Новый вид", &name, Mode::Look, 20.0);
+        let name = v["name"].as_str().filter(|n| !n.is_empty()).unwrap_or(t!("Из файла", "From a file")).to_string();
+        self.updated(t!("Новый вид", "New look"), &name, Mode::Look, 20.0);
     }
 
     /// Вернуть, как было до файла.

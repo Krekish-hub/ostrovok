@@ -1,7 +1,7 @@
 //! «Фокус»: круги работы и отдыха. Идут они в том же `Timer`, что и обычный таймер: место на островке одно,
 //! и два отсчёта сразу невозможны уже по устройству. Пока идёт работа, уведомления островка не всплывают, а копятся.
 use super::after::long;
-use super::launch::units::plural;
+use crate::lang::plural;
 use super::pops::lines;
 use super::ui::{fade, say, Key, Kind, Part, Skin, PLAIN};
 use super::*;
@@ -128,7 +128,7 @@ pub fn shown(lap: Lap, left: f64, fine: bool) -> (String, f64) {
         return (span(secs), left % 1000.0);
     }
     let next = if fine || left <= MIN { left % 1000.0 } else { left % MIN };
-    (if secs < 60 { span(secs) } else { format!("{} мин", secs.div_ceil(60)) }, next)
+    (if secs < 60 { span(secs) } else { f!("{} мин", "{} min", secs.div_ceil(60)) }, next)
 }
 
 /// 45:00, 120:00: час в кольце не помещается, да и круги считают минутами.
@@ -158,10 +158,10 @@ pub fn read(q: &str) -> Option<((Option<u32>, Option<u32>), bool)> {
         // «45мин» пишут и слитно
         let (num, tail) = w.split_at(w.find(|c: char| !c.is_ascii_digit()).unwrap_or(w.len()));
         match (num, tail) {
-            ("", "на" | "и" | "по" | "отдых") => {}
-            ("", "час") => n.push(60),
+            ("", "на" | "и" | "по" | "отдых" | "for" | "an" | "and" | "with" | "rest" | "break") => {}
+            ("", "час" | "hour") => n.push(60),
             ("", "полчаса") => n.push(30),
-            (num, "" | "м" | "мин" | "минут" | "минуты" | "минуту" | "min") => if !num.is_empty() { n.push(num.parse().ok()?) },
+            (num, "" | "м" | "мин" | "минут" | "минуты" | "минуту" | "m" | "min" | "mins" | "minute" | "minutes") => if !num.is_empty() { n.push(num.parse().ok()?) },
             _ => return None,
         }
     }
@@ -194,24 +194,24 @@ impl Sum {
     /// «Сегодня 3 круга, 2 ч 15 мин».
     fn say(self, today: i32) -> String {
         if self.day != today || self.secs < 30.0 {
-            return "Сегодня ещё не начинали".into();
+            return t!("Сегодня ещё не начинали", "Not started today yet").into();
         }
         let time = long(self.secs as f32);
         match self.laps {
-            0 => format!("Сегодня {time}"),
-            n => format!("Сегодня {n} {}, {time}", ["круг", "круга", "кругов"][plural(n as u64)]),
+            0 => f!("Сегодня {time}", "Today {time}"),
+            n => f!("Сегодня {n} {}, {time}", "Today {n} {}, {time}", [t!("круг", "round"), t!("круга", "rounds"), t!("кругов", "rounds")][plural(n as u64)]),
         }
     }
 }
 
 /// «5 уведомлений».
 fn news(n: usize) -> String {
-    format!("{n} {}", ["уведомление", "уведомления", "уведомлений"][plural(n as u64)])
+    format!("{n} {}", [t!("уведомление", "notification"), t!("уведомления", "notifications"), t!("уведомлений", "notifications")][plural(n as u64)])
 }
 
 /// «10 минут», «1 минута».
 fn mins(n: u32) -> String {
-    format!("{n} {}", ["минута", "минуты", "минут"][plural(n as u64)])
+    format!("{n} {}", [t!("минута", "minute"), t!("минуты", "minutes"), t!("минут", "minutes")][plural(n as u64)])
 }
 
 /// Цвет отдыха. Работа всегда цвета, который выбрал человек, поэтому берём первый, который на него не похож.
@@ -595,12 +595,12 @@ impl Isle {
             let y = a.y + 176.0;
             p.fill(r(a.x, y, a.w, 38.0), 12.0, fade(FILL, 0.5));
             let own = match (self.hushed(), self.focus.missed) {
-                (true, n @ 1..) => format!("Подождут до отдыха: {}", news(n)),
-                _ => "Уведомления островка подождут до отдыха".into(),
+                (true, n @ 1..) => f!("Подождут до отдыха: {}", "Waiting until the break: {}", news(n)),
+                _ => t!("Уведомления островка подождут до отдыха", "Our notifications wait until the break").into(),
             };
-            lines(p, (a.x + 12.0, y + 19.0), 250.0, &[(&own, SMALL, INK), ("Плашки Windows выключаются отдельно", SMALL, DIM)]);
-            let w = p.exact("Настроить", TEXT.size(120)) + 24.0;
-            self.pill(p, Key(Part::Focus, "quiet", 0), r(a.right() - w - 7.0, y + 6.0, w, 26.0), "Настроить", Skin { s: TEXT.size(120), ..PLAIN });
+            lines(p, (a.x + 12.0, y + 19.0), 250.0, &[(&own, SMALL, INK), (t!("Плашки Windows выключаются отдельно", "Windows banners are turned off separately"), SMALL, DIM)]);
+            let w = p.exact(t!("Настроить", "Set up"), TEXT.size(120)) + 24.0;
+            self.pill(p, Key(Part::Focus, "quiet", 0), r(a.right() - w - 7.0, y + 6.0, w, 26.0), t!("Настроить", "Set up"), Skin { s: TEXT.size(120), ..PLAIN });
         }
         p.pop();
         p.alpha = was;
@@ -621,14 +621,14 @@ impl Isle {
     /// Круг ещё не начат: сколько работать и сколько отдыхать.
     fn focus_pick(&mut self, p: &mut Paint, a: R, work: u32, rest: u32) {
         let c = self.look.main;
-        say(p, "Работа", TEXT, r(a.x, a.y + 2.0, 100.0, 26.0), INK);
+        say(p, t!("Работа", "Work"), TEXT, r(a.x, a.y + 2.0, 100.0, 26.0), INK);
         for (n, (name, sign)) in [("less", "−"), ("more", "+")].into_iter().enumerate() {
             self.pill(p, Key(Part::Focus, name, 0), r(a.right() - 70.0 + 38.0 * n as f32, a.y + 2.0, 32.0, 26.0), sign, Skin { s: TEXT.size(160), ..PLAIN });
         }
         self.focus_row(p, "work", r(a.x, a.y + 34.0, a.w, 28.0), &WORK, work, c);
-        say(p, "Отдых", TEXT, r(a.x, a.y + 72.0, 60.0, 28.0), INK);
+        say(p, t!("Отдых", "Rest"), TEXT, r(a.x, a.y + 72.0, 60.0, 28.0), INK);
         self.focus_row(p, "rest", r(a.right() - 162.0, a.y + 72.0, 162.0, 28.0), &REST, rest, calm(c));
-        let text = if self.focus_asks(Part::Focus) { "Заменить таймер?" } else { "Начать" };
+        let text = if self.focus_asks(Part::Focus) { t!("Заменить таймер?", "Replace timer?") } else { t!("Начать", "Start") };
         self.pill(p, Key(Part::Focus, "start", 0), r(a.x, a.y + 110.0, a.w, 34.0), text, main(c));
     }
 
@@ -637,9 +637,9 @@ impl Isle {
         let (c, rest) = (self.focus_tone(), t.lap == Lap::Rest);
         let end = self.focus_clock(t.left(unix()));
         let (name, about) = match (t.paused.is_some(), rest) {
-            (true, _) => ("Пауза", "Время стоит и ждёт вас".to_string()),
-            (_, true) => ("Отдых", format!("Снова к делу в {end}")),
-            _ => ("Работа", format!("Отдых в {end}, {}", mins(self.focus_long().1))),
+            (true, _) => (t!("Пауза", "Pause"), t!("Время стоит и ждёт вас", "Time is standing still for you").to_string()),
+            (_, true) => (t!("Отдых", "Rest"), f!("Снова к делу в {end}", "Back to work at {end}")),
+            _ => (t!("Работа", "Work"), f!("Отдых в {end}, {}", "Rest at {end}, {}", mins(self.focus_long().1))),
         };
         let skip = Key(Part::Focus, "skip", 0);
         // на отдыхе слова уступают место третьей кнопке
@@ -648,12 +648,12 @@ impl Isle {
         if k > 0.01 {
             let was = p.alpha;
             p.alpha = was * k;
-            self.pill(p, skip, r(a.x, a.y + 80.0 - 8.0 * k, a.w, 32.0), "Пропустить отдых", PLAIN);
+            self.pill(p, skip, r(a.x, a.y + 80.0 - 8.0 * k, a.w, 32.0), t!("Пропустить отдых", "Skip the break"), PLAIN);
             p.alpha = was;
         }
         let w = (a.w - 8.0) / 2.0;
-        self.pill(p, Key(Part::Focus, "pause", 0), r(a.x, a.y + 110.0, w, 34.0), if t.paused.is_some() { "Дальше" } else { "Пауза" }, main(c));
-        self.pill(p, Key(Part::Focus, "end", 0), r(a.x + w + 8.0, a.y + 110.0, w, 34.0), "Закончить", PLAIN);
+        self.pill(p, Key(Part::Focus, "pause", 0), r(a.x, a.y + 110.0, w, 34.0), if t.paused.is_some() { t!("Дальше", "Resume") } else { t!("Пауза", "Pause") }, main(c));
+        self.pill(p, Key(Part::Focus, "end", 0), r(a.x + w + 8.0, a.y + 110.0, w, 34.0), t!("Закончить", "Finish"), PLAIN);
     }
 
     /// Который час будет через `left` миллисекунд.
@@ -681,14 +681,14 @@ impl Isle {
         };
         line(self, p, 0.06);
         let left = self.timer.map_or(0.0, |t| (t.left(unix()) / MIN).ceil()) as u32;
-        let name = if rest { format!("Пора отдохнуть, {}", mins(left.max(1))) } else { "Продолжим?".into() };
+        let name = if rest { f!("Пора отдохнуть, {}", "Time for a break, {}", mins(left.max(1))) } else { t!("Продолжим?", "Carry on?").into() };
         say(p, &name, TEXT.size(150).bold(), r(b.x, b.y + 15.0, b.w + 10.0, 20.0), INK);
         p.pop();
         line(self, p, 0.12);
         let c = r(b.x, b.y + 36.0, b.w, 17.0);
         match self.focus_news() {
             n @ 1.. if rest => {
-                let (key, text) = (Key(Part::Focus, "news", 0), format!("Пришло {}", news(n)));
+                let (key, text) = (Key(Part::Focus, "news", 0), f!("Пришло {}", "{} came", news(n)));
                 let w = p.exact(&text, TEXT);
                 self.ui.hit(r(c.x - 6.0, c.y - 2.0, w + 30.0, 21.0), key, Kind::Push);
                 let hot = self.ui.warm(key);
@@ -700,7 +700,7 @@ impl Isle {
         }
         p.pop();
         line(self, p, 0.18);
-        let all = if rest { [("extra", "Ещё 5 минут", PLAIN), ("end", "Закончить", PLAIN)] } else { [("again", "Начать", main(work)), ("later", "Не сейчас", PLAIN)] };
+        let all = if rest { [("extra", t!("Ещё 5 минут", "5 more min"), PLAIN), ("end", t!("Закончить", "Finish"), PLAIN)] } else { [("again", t!("Начать", "Start"), main(work)), ("later", t!("Не сейчас", "Not now"), PLAIN)] };
         let w = (b.w - 8.0) / 2.0;
         for (n, (name, text, how)) in all.into_iter().enumerate() {
             self.pill(p, Key(Part::Focus, name, 0), r(b.x + (w + 8.0) * n as f32, b.y + 60.0, w, 30.0), text, how);
@@ -951,6 +951,7 @@ mod tests {
         for (q, want, sure) in [
             ("фокус", (None, None), true), ("Фокус 45", (Some(45), None), true), ("фокус 50 10", (Some(50), Some(10)), true), ("фокус 25/5", (Some(25), Some(5)), true), ("помодоро 25 мин, отдых 5 мин", (Some(25), Some(5)), true),
             ("фокус на 45 минут", (Some(45), None), true), ("фокус на час", (Some(60), None), true), ("сосредоточиться", (None, None), true), ("фокус 40мин", (Some(40), None), true), ("focus", (None, None), false), ("pomodoro 25", (Some(25), None), true),
+            ("focus 45 minutes", (Some(45), None), true), ("focus for an hour", (Some(60), None), true), ("focus for 50 min with 10 min break", (Some(50), Some(10)), true),
         ] {
             assert_eq!(read(q), Some((want, sure)), "{q}");
         }

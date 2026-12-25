@@ -2,7 +2,7 @@
 //! Хранит `src/jot.rs`. До ближайшего напоминания одно дело на потом, опроса нет. Заметка вне страницы видна только карточкой.
 use super::focus::away;
 use super::launch::again;
-use super::launch::units::plural;
+use crate::lang::{plural, L};
 use super::launch::when::{self, moment, secs, Told};
 use super::pops::{keys, BELLS};
 use super::ui::{fade, say, Key, Kind, Part, Roller, Skin, MAIN, PLAIN};
@@ -69,7 +69,7 @@ const FLIP: f64 = 1.1;
 /// Сколько карточка повтора стоит после «Готово»: успеть прочесть следующий раз.
 const TELL: f64 = 1.9;
 
-const TRY: [&str; 3] = ["Чай через 20 минут", "Таблетки каждый день в 9:00", "Купить молоко"];
+const TRY: [L; 3] = [L("Чай через 20 минут", "Tea in 20 minutes"), L("Таблетки каждый день в 9:00", "Pills every day at 9:00"), L("Купить молоко", "Buy milk")];
 
 struct Row {
     id: usize,
@@ -195,15 +195,15 @@ fn strike(t: f32, [a, b, c, d]: [f32; 4]) -> f32 {
 pub fn asked(q: &str, now: &Moment) -> Option<Note> {
     let q = neat(q);
     let (first, tail) = q.split_once(' ')?;
-    let remind = matches!(first.to_lowercase().trim_end_matches([',', ':']), "напомни" | "напомнить");
-    if !remind && !matches!(first.to_lowercase().trim_end_matches([',', ':']), "заметка" | "заметку" | "запиши") {
+    let remind = matches!(first.to_lowercase().trim_end_matches([',', ':']), "напомни" | "напомнить" | "remind");
+    if !remind && !matches!(first.to_lowercase().trim_end_matches([',', ':']), "заметка" | "заметку" | "запиши" | "note" | "todo") {
         return None;
     }
     if let Some(t) = when::read(if remind { &q } else { tail }, now) {
         return Some(noted(t));
     }
-    let text = tail.strip_prefix("мне ").unwrap_or(tail).to_string();
-    (text.chars().any(char::is_alphanumeric) && text != "мне").then(|| Note { text, ..Default::default() })
+    let text = ["мне ", "me to ", "me "].iter().find_map(|t| tail.strip_prefix(t)).unwrap_or(tail).to_string();
+    (text.chars().any(char::is_alphanumeric) && !matches!(text.as_str(), "мне" | "me" | "to")).then(|| Note { text, ..Default::default() })
 }
 
 fn noted(t: Told) -> Note {
@@ -217,11 +217,11 @@ fn spell(at: i64, again: Option<Again>, now: &Moment) -> String {
 
 /// «через 10 минут» и больше ни слова: тоже напоминание.
 fn named(text: String) -> String {
-    if text.is_empty() { "Напоминание".into() } else { text }
+    if text.is_empty() { t!("Напоминание", "Reminder").into() } else { text }
 }
 
 fn many(n: usize) -> String {
-    format!("{n} {}", ["заметка", "заметки", "заметок"][plural(n as u64)])
+    format!("{n} {}", [t!("заметка", "note"), t!("заметки", "notes"), t!("заметок", "notes")][plural(n as u64)])
 }
 
 /// Не длиннее, чем хранит файл: вставить могли и книгу.
@@ -639,7 +639,7 @@ impl Isle {
                 self.jot_changed();
             }
             "try" => {
-                self.jot.new.set(TRY[k.2.min(TRY.len() - 1)]);
+                self.jot.new.set(&TRY[k.2.min(TRY.len() - 1)]);
                 self.jot_take();
             }
             "yes" | "later" if self.jot.card.as_ref().is_some_and(|c| c.won.is_some()) => {}
@@ -679,7 +679,7 @@ impl Isle {
         self.jot_tick(id);
         let (at, now) = (self.jot.list[n].note.at.unwrap_or(0), self.time());
         if let Some(c) = &mut self.jot.card {
-            c.won = Some((self.now, format!("Следующий раз {}", when::say(at, &now))));
+            c.won = Some((self.now, f!("Следующий раз {}", "Next time {}", when::say(at, &now))));
         }
         // ответили: ни питомцу, ни звонку звать больше незачем
         (self.jot.calls, self.house.bells) = (0, 0);
@@ -778,15 +778,15 @@ impl Isle {
                 let sub = match n.again.filter(|a| a.fits(at)) {
                     _ if late => when::past(at, &t),
                     Some(a) => again::say(a),
-                    None => format!("напоминание на {}", when::hours(&moment(at))),
+                    None => f!("напоминание на {}", "reminder for {}", when::hours(&moment(at))),
                 };
                 let mut c = sub.chars();
                 (n.text.clone(), c.next().map_or(String::new(), |a| a.to_uppercase().chain(c).collect()))
             }
             _ => {
                 let n = mine.len();
-                let word = ["напоминание", "напоминания", "напоминаний"][plural(n as u64)];
-                (if late { format!("Пропущено {n} {word}") } else { format!("Сразу {n} {word}") }, mine.iter().take(9).map(|n| n.text.as_str()).collect::<Vec<_>>().join(", "))
+                let word = [t!("напоминание", "reminder"), t!("напоминания", "reminders"), t!("напоминаний", "reminders")][plural(n as u64)];
+                (if late { f!("Пропущено {n} {word}", "{n} {word} missed") } else { f!("Сразу {n} {word}", "{n} {word} at once") }, mine.iter().take(9).map(|n| n.text.as_str()).collect::<Vec<_>>().join(", "))
             }
         };
         let lines = self.p.as_mut().map_or(1.0, |p| (p.measure(&name, CARD, ROOM).1 / 20.0).round().clamp(1.0, 3.0));
@@ -945,7 +945,7 @@ impl Isle {
         // справа то, что поняли: видно ещё до Enter
         let full = self.now < self.jot.full;
         let time = self.jot_hint(&self.jot.new);
-        let told = if full { Some(format!("Уже {}", many(MANY))) } else { time.as_ref().map(|t| spell(t.at, t.again, &self.time())) };
+        let told = if full { Some(f!("Уже {}", "Already {}", many(MANY))) } else { time.as_ref().map(|t| spell(t.at, t.again, &self.time())) };
         if let Some(t) = &told {
             self.jot.chip.clone_from(t);
         }
@@ -981,7 +981,7 @@ impl Isle {
         let empty = self.jot.new.text.is_empty();
         let bare = self.ui.tw(chip, 2, empty as u8 as f32, if empty { 0.4 } else { 0.08 }, EASE_IN);
         if bare > 0.0 {
-            p.text("Новая заметка", LINE, r(t.x + 2.5 * ring, t.y, t.w, t.h), fade(DIM, bare));
+            p.text(t!("Новая заметка", "New note"), LINE, r(t.x + 2.5 * ring, t.y, t.w, t.h), fade(DIM, bare));
         }
         let wait = self.jot.new.draw(p, t, LINE, on, INK);
         if on && !self.ui.deaf {
@@ -993,12 +993,12 @@ impl Isle {
     fn jot_empty(&mut self, p: &mut Paint, a: R, went: f32) {
         let was = p.alpha;
         if !self.jot.ready {
-            return say(p, "Файл заметок занят другой программой, пробую ещё раз", LINE, r(a.x + 2.0, a.y, a.w, 26.0), DIM);
+            return say(p, t!("Файл заметок занят другой программой, пробую ещё раз", "Another app is using the notes file, trying again"), LINE, r(a.x + 2.0, a.y, a.w, 26.0), DIM);
         }
         let (k, by) = self.rise(went, 0.04, 0.5);
         p.alpha = was * k;
-        say(p, "Напишите дело, а время прямо словами. Например:", LINE, r(a.x + 2.0, a.y + by, a.w, 22.0), DIM);
-        for (n, t) in TRY.into_iter().enumerate() {
+        say(p, t!("Напишите дело, а время прямо словами. Например:", "Write the thing to do and the time in plain words. For example:"), LINE, r(a.x + 2.0, a.y + by, a.w, 22.0), DIM);
+        for (n, t) in TRY.map(L::t).into_iter().enumerate() {
             let (k, by) = self.rise(went, 0.09 + 0.05 * n as f32, 0.5);
             let (key, b) = (Isle::jot_key("try", n), r(a.x, a.y + 26.0 + 30.0 * n as f32, a.w, 28.0));
             self.ui.hit(b, key, Kind::Push);
@@ -1179,8 +1179,8 @@ impl Isle {
         let key = Isle::jot_key("clean", 0);
         let (undo, tidy) = (gone > 0, gone == 0 && dones > 0);
         let all = [
-            (0, undo, "back", "Вернуть", if gone == 1 { "Заметка убрана".to_string() } else { format!("Убрано: {}", many(gone)) }),
-            (1, tidy, "clean", "Убрать сделанные", if dones == live { "Всё сделано".to_string() } else { format!("Сделано {dones} из {live}") }),
+            (0, undo, "back", t!("Вернуть", "Undo"), if gone == 1 { t!("Заметка убрана", "Note removed").to_string() } else { f!("Убрано: {}", "Removed: {}", many(gone)) }),
+            (1, tidy, "clean", t!("Убрать сделанные", "Remove done"), if dones == live { t!("Всё сделано", "All done").to_string() } else { f!("Сделано {dones} из {live}", "{dones} of {live} done") }),
         ];
         for (n, on, name, button, text) in all {
             let k = self.ui.tw(key, 5 + n, on as u8 as f32, 0.28, EASE);
@@ -1278,7 +1278,7 @@ impl Isle {
         self.ui.deaf |= won.is_some();
         line(self, p, 0.18);
         p.alpha *= won.map_or(1.0, |t| 1.0 - t / 0.2);
-        let all = if card.ids.len() == 1 { [("yes", "Готово", MAIN), ("later", "Через 10 минут", PLAIN)] } else { [("see", "Посмотреть", MAIN), ("fine", "Понятно", PLAIN)] };
+        let all = if card.ids.len() == 1 { [("yes", t!("Готово", "Done"), MAIN), ("later", t!("Через 10 минут", "In 10 min"), PLAIN)] } else { [("see", t!("Посмотреть", "Look"), MAIN), ("fine", t!("Понятно", "Got it"), PLAIN)] };
         let first = if card.ids.len() == 1 { 92.0 } else { 116.0 };
         for (name, text, how, x, w) in [(all[0].0, all[0].1, all[0].2, b.x, first), (all[1].0, all[1].1, all[1].2, b.x + first + 8.0, b.w - first - 8.0)] {
             self.pill(p, Isle::jot_key(name, 0), r(x, b.y + 40.0 + tall, w, 30.0), text, how);
@@ -1408,7 +1408,13 @@ mod tests {
         ] {
             assert_eq!(read(q), Some((text.to_string(), at.map(String::from))), "{q}");
         }
-        for q in ["", "заметка", "заметка ", "заметки", "заметка !", "напомни", "напомни мне", "напоминалка в 5", "купить молоко", "запись в 18:30"] {
+        for (q, text, at) in [
+            ("note buy milk", "buy milk", None), ("Note: Buy milk", "Buy milk", None), ("todo buy milk", "buy milk", None), ("remind me to buy milk", "buy milk", None), ("remind me at 18:30 to call", "call", Some("18:30")),
+            ("remind me in 20 minutes", "Reminder", Some("14:40")), ("remind me to call mom tomorrow at 9", "call mom", Some("tomorrow 9:00")), ("remind me every weekday at 9 standup", "standup", Some("every weekday at 9:00")),
+        ] {
+            assert_eq!(crate::lang::english(|| read(q)), Some((text.to_string(), at.map(String::from))), "{q}");
+        }
+        for q in ["", "note", "note ", "notes", "remind", "remind me", "remind me to", "заметка", "заметка ", "заметки", "заметка !", "напомни", "напомни мне", "напоминалка в 5", "купить молоко", "запись в 18:30"] {
             assert_eq!(read(q), None, "{q}");
         }
     }

@@ -266,7 +266,7 @@ impl View {
         let y = self.tools_y();
         let mut x = PAD;
         let mut spots = [r(0.0, 0.0, 0.0, 0.0); 5];
-        for (i, name) in ["Все", "Приложения", "Фоновые", "Windows", "Автозагрузка"].iter().enumerate() {
+        for (i, name) in [t!("Все", "All"), t!("Приложения", "Apps"), t!("Фоновые", "Background"), "Windows", t!("Автозагрузка", "Startup")].iter().enumerate() {
             if i == 4 {
                 p.fill(r(x + 6.0, y + 7.0, 1.0, 16.0), 0.0, 0xffffff1c);
                 x += 19.0;
@@ -284,7 +284,7 @@ impl View {
         self.step(&mut w, on.w, dt, 20.0);
         self.pill = (l, w, true);
         p.fill(r(l.x, on.y, w.x, on.h), 14.0, FILL);
-        for (i, name) in ["Все", "Приложения", "Фоновые", "Windows", "Автозагрузка"].iter().enumerate() {
+        for (i, name) in [t!("Все", "All"), t!("Приложения", "Apps"), t!("Фоновые", "Background"), "Windows", t!("Автозагрузка", "Startup")].iter().enumerate() {
             let id = Id::Kind(i as u8);
             let k = self.pressed(id, 0.95);
             let c = if self.kind == i as u8 { INK } else { mix(self.dim(), INK, self.warmth(id)) };
@@ -299,7 +299,7 @@ impl View {
         p.fill(f, 15.0, if typing { FILL } else { mix(FAINT, 0xffffff12, self.warmth(Id::Find)) });
         let inner = r(f.x + 14.0, f.y, f.w - 28.0, f.h);
         if self.find.text.is_empty() {
-            p.text("Найти", TEXT, inner, self.dim());
+            p.text(t!("Найти", "Search"), TEXT, inner, self.dim());
         }
         let wait = self.find.draw(p, inner, TEXT, typing, INK);
         if typing {
@@ -322,7 +322,7 @@ impl View {
         let y = a.y - 28.0;
         let left = PAD + 10.0;
         // заголовки столбцов: нажатие меняет порядок
-        for (i, name) in ["Название", "ЦП", "Память", "Обмен"].iter().enumerate() {
+        for (i, name) in [t!("Название", "Name"), t!("ЦП", "CPU"), t!("Память", "Memory"), t!("Обмен", "I/O")].iter().enumerate() {
             let id = Id::Head(i as u8);
             let on = self.by == i as u8;
             let c = if on { INK } else { mix(self.dim(), INK, self.warmth(id)) };
@@ -330,7 +330,7 @@ impl View {
             let b = if i == 0 { r(left, y, cols[0] - COLS[3] - left, 24.0) } else { r(cols[i - 1] - [COLS[3], COLS[2], COLS[1]][i - 1], y, [COLS[3], COLS[2], COLS[1]][i - 1], 24.0) };
             p.text(&name, if i == 0 { SMALL } else { SMALL.right() }, r(b.x, b.y, b.w - if i == 0 { 0.0 } else { 10.0 }, b.h), c);
             if live {
-                self.put(b, id, if i == 3 { "Чтение и запись: диск и всё остальное" } else { "Порядок строк замирает, пока курсор на списке" });
+                self.put(b, id, if i == 3 { t!("Чтение и запись: диск и всё остальное", "Reads and writes: disk and everything else") } else { t!("Порядок строк замирает, пока курсор на списке", "The order freezes while the cursor is on the list") });
             }
         }
         p.clip(a);
@@ -367,7 +367,7 @@ impl View {
         });
         self.lines = lines;
         if self.empty {
-            p.text("Ничего не нашлось", TEXT.mid(), r(a.x, a.y + 38.0, a.w, 20.0), self.dim());
+            p.text(t!("Ничего не нашлось", "Nothing found"), TEXT.mid(), r(a.x, a.y + 38.0, a.w, 20.0), self.dim());
         }
         p.unclip();
     }
@@ -445,7 +445,7 @@ impl View {
         if seen <= 0.0 && !live {
             return;
         }
-        let name = if asked { "Точно?" } else { "Завершить" };
+        let name = if asked { t!("Точно?", "Sure?") } else { t!("Завершить", "End") };
         let w = p.wide(name, SMALL) + 22.0;
         let e = r(b.right() - 10.0 - w, mid - 13.0, w, 26.0);
         let press = self.pressed(id, 0.94);
@@ -458,8 +458,8 @@ impl View {
         p.alpha = was;
         if live {
             self.lay(e, id, match (asked, l.own) {
-                (true, true) => "Закроется островок, диспетчер останется",
-                (true, false) => "Несохранённое в программе пропадёт",
+                (true, true) => t!("Закроется островок, диспетчер останется", "Ostrovok will close, the task manager will stay"),
+                (true, false) => t!("Несохранённое в программе пропадёт", "Unsaved work in the app will be lost"),
                 _ => "",
             });
         }
@@ -550,7 +550,7 @@ impl View {
             p.alpha = was * (0.5 + 0.5 * k);
             self.badge(p, &i.key, &i.name, r(b.x + 10.0, b.y + 12.0, 28.0, 28.0), now);
             let left = b.x + 50.0;
-            let using = mem.get(&i.key.to_lowercase()).map(|m| format!("сейчас {}", size(*m))).unwrap_or_default();
+            let using = mem.get(&i.key.to_lowercase()).map(|m| f!("сейчас {}", "now {}", size(*m))).unwrap_or_default();
             let room = s.x - 18.0 - left - 132.0;
             p.text(&i.name, TEXT, r(left, b.y + 7.0, room, 20.0), INK);
             p.text(&i.note, TINY, r(left, b.y + 26.0, room, 17.0), if i.gone { 0xffb35cff } else { dim });
@@ -564,7 +564,7 @@ impl View {
         }
         self.autos = all;
         if self.booted && !self.autos.is_empty() && !self.autos.iter().any(|i| self.shows(i)) {
-            p.text("Ничего не нашлось", TEXT.mid(), r(a.x, a.y + 38.0, a.w, 20.0), dim);
+            p.text(t!("Ничего не нашлось", "Nothing found"), TEXT.mid(), r(a.x, a.y + 38.0, a.w, 20.0), dim);
         }
         p.unclip();
     }
@@ -583,14 +583,14 @@ impl View {
             self.ours_k = g;
             let s = r(edge - 34.0, y + 1.0, 34.0, 20.0);
             self.switch(p, s, Id::Ours, k, self.asking, GREEN);
-            let name = "Открывать вместо него этот";
+            let name = t!("Открывать вместо него этот", "Open this one instead");
             let w = p.wide(name, SMALL);
             left = s.x - 9.0 - w;
             p.text(name, SMALL, r(left, y, w + 1.0, h), mix(dim, INK, self.warmth(Id::Ours)));
-            self.put(r(left - 6.0, y, edge - left + 6.0, h), Id::Ours, "Ctrl + Shift + Esc, Ctrl + Alt + Del и меню Windows будут открывать этот диспетчер");
+            self.put(r(left - 6.0, y, edge - left + 6.0, h), Id::Ours, t!("Ctrl + Shift + Esc, Ctrl + Alt + Del и меню Windows будут открывать этот диспетчер", "Ctrl + Shift + Esc, Ctrl + Alt + Del and the Windows menu will open this task manager"));
             left -= 18.0;
         }
-        let name = "Диспетчер Windows";
+        let name = t!("Диспетчер Windows", "Windows Task Manager");
         let w = p.wide(name, SMALL);
         left -= w;
         p.text(name, SMALL, r(left, y, w + 1.0, h), mix(dim, INK, self.warmth(Id::Real)));
@@ -599,7 +599,7 @@ impl View {
             return;
         }
         let mut x = PAD + 10.0;
-        for t in [format!("Процессов: {}", self.last_say["count"]), self.uptime()] {
+        for t in [f!("Процессов: {}", "Processes: {}", self.last_say["count"]), self.uptime()] {
             let w = p.wide(&t, SMALL.num());
             // узкое окно: что не помещается, не показываем
             if x + w > left - 18.0 {

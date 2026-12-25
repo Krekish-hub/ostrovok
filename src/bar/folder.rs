@@ -59,9 +59,9 @@ impl View {
     pub(super) fn inside(&self, key: &str) -> String {
         let all: Vec<&str> = self.groups.get(key).into_iter().flatten().filter_map(|k| self.names.get(k)).map(String::as_str).collect();
         match all.len() {
-            0 => "Пустая папка".into(),
+            0 => t!("Пустая папка", "Empty folder").into(),
             1..=3 => all.join(", "),
-            n => format!("{} и ещё {}", all[..2].join(", "), n - 2),
+            n => f!("{} и ещё {}", "{} and {} more", all[..2].join(", "), n - 2),
         }
     }
 
@@ -225,7 +225,7 @@ impl View {
             let last = n + 1 == rows;
             let text = if last {
                 let more = total.saturating_sub(rows - 1);
-                if total == 0 { "Пока пусто, открыть папку".into() } else if more > 0 { format!("Вся папка, ещё {more}") } else { "Вся папка".into() }
+                if total == 0 { t!("Пока пусто, открыть папку", "Empty for now, open the folder").into() } else if more > 0 { f!("Вся папка, ещё {more}", "Open folder, {more} more") } else { t!("Вся папка", "Open folder").into() }
             } else {
                 self.files.get(&self.fan.key).and_then(|f| f.0.get(n)).map(|f| f.0.name.clone()).unwrap_or_default()
             };
@@ -311,7 +311,7 @@ impl View {
             }
         }
         if n < 2 {
-            p.text("Перетащите сюда другие значки", TEXT.size((e * 9.2).round() as u16).mid(), r(a.x, a.bottom() - 2.0 * e, a.w, 1.3 * e), 0x98989fff);
+            p.text(t!("Перетащите сюда другие значки", "Drag other icons here"), TEXT.size((e * 9.2).round() as u16).mid(), r(a.x, a.bottom() - 2.0 * e, a.w, 1.3 * e), 0x98989fff);
         }
     }
 

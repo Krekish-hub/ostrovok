@@ -94,10 +94,10 @@ impl Now {
         }
         let s = local(t);
         let clock = format!("{:02}:{:02}", s.wHour, s.wMinute);
-        let month = ["янв.", "февр.", "мар.", "апр.", "мая", "июн.", "июл.", "авг.", "сент.", "окт.", "нояб.", "дек."][(s.wMonth as usize).clamp(1, 12) - 1];
+        let month = [t!("янв.", "Jan"), t!("февр.", "Feb"), t!("мар.", "Mar"), t!("апр.", "Apr"), t!("мая", "May"), t!("июн.", "Jun"), t!("июл.", "Jul"), t!("авг.", "Aug"), t!("сент.", "Sep"), t!("окт.", "Oct"), t!("нояб.", "Nov"), t!("дек.", "Dec")][(s.wMonth as usize).clamp(1, 12) - 1];
         match self.day - day(&s) {
-            0 => format!("сегодня, {clock}"),
-            1 => format!("вчера, {clock}"),
+            0 => f!("сегодня, {clock}", "today, {clock}"),
+            1 => f!("вчера, {clock}", "yesterday, {clock}"),
             _ if s.wYear == self.year => format!("{} {month}, {clock}", s.wDay),
             _ => format!("{} {month} {}", s.wDay, s.wYear),
         }
@@ -209,12 +209,12 @@ impl View {
         let y = self.strip.x + 8.0;
         let t = &self.tabs[self.on];
         let (back, fwd, up) = (!t.back.is_empty(), !t.fwd.is_empty(), !self.page.path.is_empty());
-        self.button(p, r(16.0, y, 32.0, 32.0), Id::Back, LEFT, "Назад (Alt + ←)", back, 1.8);
-        self.button(p, r(54.0, y, 32.0, 32.0), Id::Fwd, RIGHT, "Вперёд (Alt + →)", fwd, 1.8);
-        self.button(p, r(92.0, y, 32.0, 32.0), Id::Up, UP, "На уровень выше (Alt + ↑)", up, 1.8);
+        self.button(p, r(16.0, y, 32.0, 32.0), Id::Back, LEFT, t!("Назад (Alt + ←)", "Back (Alt + ←)"), back, 1.8);
+        self.button(p, r(54.0, y, 32.0, 32.0), Id::Fwd, RIGHT, t!("Вперёд (Alt + →)", "Forward (Alt + →)"), fwd, 1.8);
+        self.button(p, r(92.0, y, 32.0, 32.0), Id::Up, UP, t!("На уровень выше (Alt + ↑)", "Up one level (Alt + ↑)"), up, 1.8);
         let right = self.w - 16.0;
-        self.button(p, r(right - 32.0, y, 32.0, 32.0), Id::More, DOTS, "Ещё", true, 2.8);
-        self.button(p, r(right - 70.0, y, 32.0, 32.0), Id::Mode, if self.keep.grid { LINES } else { TILES }, if self.keep.grid { "Показать списком" } else { "Показать плитками" }, true, 1.8);
+        self.button(p, r(right - 32.0, y, 32.0, 32.0), Id::More, DOTS, t!("Ещё", "More"), true, 2.8);
+        self.button(p, r(right - 70.0, y, 32.0, 32.0), Id::Mode, if self.keep.grid { LINES } else { TILES }, if self.keep.grid { t!("Показать списком", "Show as a list") } else { t!("Показать плитками", "Show as tiles") }, true, 1.8);
         // поиск
         let busy = self.focus == Focus::Find || !self.find.text.is_empty();
         self.live |= self.find_w.go(if busy { 260.0 } else { 200.0 }, dt, 16.0);
@@ -223,7 +223,7 @@ impl View {
         self.put(f, Id::Find);
         let inner = r(f.x + 15.0, f.y, f.w - 30.0, f.h);
         if self.find.text.is_empty() {
-            p.text(if self.page.path.is_empty() { "Найти везде" } else { "Найти в папке" }, TEXT, inner, self.dim());
+            p.text(if self.page.path.is_empty() { t!("Найти везде", "Search everywhere") } else { t!("Найти в папке", "Search this folder") }, TEXT, inner, self.dim());
         }
         let on = self.focus == Focus::Find;
         let wait = self.find.draw(p, inner, TEXT, on, INK);
@@ -262,7 +262,7 @@ impl View {
 
     /// Части пути: название и куда ведёт.
     fn parts(&self) -> Vec<(String, String)> {
-        let mut out = vec![("Главная".to_string(), String::new())];
+        let mut out = vec![(t!("Главная", "Home").to_string(), String::new())];
         let home = self.places.iter().find(|p| p.0 == "home").map(|p| p.1.clone());
         let mut p = String::new();
         for part in self.page.path.trim_end_matches('\\').split('\\').filter(|s| !s.is_empty()) {
@@ -316,7 +316,7 @@ impl View {
             p.text(if more { "…" } else { name }, if last { TEXT.bold() } else { TEXT }, r(b.x + 10.0, b.y, b.w - 19.0, b.h), INK);
             // нажатие на открытую папку правит путь
             if !(last && i > 0) {
-                self.put_to(b, id, if more { "Папки между" } else { to }, (!more).then(|| to.clone()));
+                self.put_to(b, id, if more { t!("Папки между", "Folders in between") } else { to }, (!more).then(|| to.clone()));
             }
             x += wide;
         }
@@ -354,7 +354,7 @@ impl View {
             let kind = self.kind(&path);
             p.icon(shape(kind), r(a.x + 12.0, a.y + 8.0, 16.0, 16.0), paint_of(kind), 1.8);
             p.text(&self.called(&path), TEXT, r(a.x + 36.0, a.y, a.w - 36.0 - 30.0, a.h), if on { INK } else { self.dim() });
-            self.put_to(a, Id::Tab(id), if path.is_empty() { "Главная" } else { &path }, Some(path.clone()));
+            self.put_to(a, Id::Tab(id), if path.is_empty() { t!("Главная", "Home") } else { &path }, Some(path.clone()));
             let x = r(a.right() - 28.0, a.y + 5.0, 22.0, 22.0);
             let show = if on { 1.0 } else { warm };
             if show > 0.02 {
@@ -362,7 +362,7 @@ impl View {
                 let k = self.warmth(Id::TabX(id));
                 p.fill(x, 11.0, mix(0xffffff00, 0xffffff24, k));
                 p.icon(CROSS, x.grow(-4.5), mix(self.dim(), INK, k), 1.8);
-                self.put_to(x, Id::TabX(id), "Закрыть (Ctrl + W)", None);
+                self.put_to(x, Id::TabX(id), t!("Закрыть (Ctrl + W)", "Close (Ctrl + W)"), None);
             }
             p.alpha = 1.0;
             plus = a.right() + 4.0;
@@ -371,7 +371,7 @@ impl View {
         let k = self.warmth(Id::Plus);
         p.fill(a, 12.0, mix(0xffffff00, 0xffffff24, k));
         p.icon(PLUS, a.grow(-8.0), mix(self.dim(), INK, k), 1.8);
-        self.put_to(a, Id::Plus, "Новая вкладка (Ctrl + T)", None);
+        self.put_to(a, Id::Plus, t!("Новая вкладка (Ctrl + T)", "New tab (Ctrl + T)"), None);
         p.unclip();
     }
 
@@ -404,14 +404,14 @@ impl View {
         p.clip(view);
         let mut y = view.y + 4.0 - self.side_y.x;
         let from = y;
-        let mut rows: Vec<(String, Option<String>, &'static str, bool)> = vec![("Главная".into(), Some(String::new()), "home", false)];
-        rows.push(("Папки".into(), None, "", true));
+        let mut rows: Vec<(String, Option<String>, &'static str, bool)> = vec![(t!("Главная", "Home").into(), Some(String::new()), "home", false)];
+        rows.push((t!("Папки", "Folders").into(), None, "", true));
         rows.extend(self.places.iter().filter(|p| p.0 != "home").map(|(k, path)| (place_name(k).to_string(), Some(path.clone()), self.kind(path), false)));
         rows.extend(self.keep.pins.iter().map(|x| (base(x).to_string(), Some(x.clone()), "folder", false)));
-        rows.push(("Диски".into(), None, "", true));
+        rows.push((t!("Диски", "Drives").into(), None, "", true));
         rows.extend(self.drives.iter().map(|d| (d.title(), Some(d.path.clone()), self.kind(&d.path), false)));
         rows.push((String::new(), None, "", true));
-        rows.push(("Корзина".into(), None, "bin", false));
+        rows.push((t!("Корзина", "Recycle Bin").into(), None, "bin", false));
         for (i, (name, to, kind, head)) in rows.into_iter().enumerate() {
             if head {
                 let tall = if name.is_empty() { 17.0 } else { 32.0 };
@@ -621,7 +621,7 @@ impl View {
     /// Заголовки столбцов: нажатием сортируют.
     fn heads(&mut self, p: &mut Paint, a: R, seek: bool, live: bool) {
         let right = a.right() - 24.0;
-        for (b, name, z) in [(0u8, "Название", r(a.x + 56.0, a.y + 3.0, right - 234.0 - a.x - 60.0, 26.0)), (1, "Изменён", r(right - 234.0, a.y + 3.0, 150.0, 26.0)), (2, "Размер", r(right - 84.0, a.y + 3.0, 84.0, 26.0))] {
+        for (b, name, z) in [(0u8, t!("Название", "Name"), r(a.x + 56.0, a.y + 3.0, right - 234.0 - a.x - 60.0, 26.0)), (1, t!("Изменён", "Modified"), r(right - 234.0, a.y + 3.0, 150.0, 26.0)), (2, t!("Размер", "Size"), r(right - 84.0, a.y + 3.0, 84.0, 26.0))] {
             let on = self.keep.by == b && !seek;
             let text = if on { format!("{name} {}", if self.keep.up { "↑" } else { "↓" }) } else { name.into() };
             let s = if b == 2 { SMALL.right() } else { SMALL };
@@ -703,7 +703,7 @@ impl View {
         }
         p.marked(&i.n, style, r(at.x + 46.0, at.y + 4.0, wide, 20.0), INK, mark);
         let d = above(&i.p);
-        let d = if same(&d, &page.path) { "в этой папке" } else if !page.path.is_empty() && under(&d, &page.path) { d[page.path.trim_end_matches('\\').len()..].trim_start_matches('\\') } else { &d };
+        let d = if same(&d, &page.path) { t!("в этой папке", "in this folder") } else if !page.path.is_empty() && under(&d, &page.path) { d[page.path.trim_end_matches('\\').len()..].trim_start_matches('\\') } else { &d };
         p.text(d, TEXT.size(115), r(at.x + 46.0, at.y + 22.0, wide, 16.0), self.dim());
     }
 
@@ -817,7 +817,7 @@ impl View {
             r(left + (i % n as usize) as f32 * (w + 10.0), y + (i / n as usize) as f32 * (tall + 10.0), w, tall)
         };
         let end = |count: usize, min: f32, tall: f32| count.div_ceil(cols(min) as usize) as f32 * (tall + 10.0) - 10.0;
-        head(p, "Папки", &mut y, true);
+        head(p, t!("Папки", "Folders"), &mut y, true);
         for (i, (k, path)) in self.places.clone().iter().enumerate() {
             let b = cell(i, y, 150.0, 48.0);
             let id = Id::Tile(i as u16);
@@ -831,7 +831,7 @@ impl View {
         }
         y += end(self.places.len(), 150.0, 48.0);
         if !self.drives.is_empty() {
-            head(p, "Диски", &mut y, false);
+            head(p, t!("Диски", "Drives"), &mut y, false);
         }
         let grow = page.born.map_or(1.0, |t| if self.calm { 1.0 } else { ease((now - t).as_secs_f32() / 0.9) });
         self.live |= grow < 1.0;
@@ -841,7 +841,7 @@ impl View {
             self.tile(p, b, id, live);
             let d = &self.drives[i];
             let used = 1.0 - d.free as f32 / d.all as f32;
-            let (name, path, more) = (d.title(), d.path.clone(), format!("свободно {} из {}", size(d.free), size(d.all)));
+            let (name, path, more) = (d.title(), d.path.clone(), f!("свободно {} из {}", "{} free of {}", size(d.free), size(d.all)));
             p.icon(shape(self.kind(&path)), r(b.x + 14.0, b.y + 23.5, 24.0, 24.0), tint::acc(), 1.8);
             p.text(&name, TEXT, r(b.x + 50.0, b.y + 11.0, b.w - 64.0, 18.0), INK);
             let bar = r(b.x + 50.0, b.y + 37.0, b.w - 64.0, 4.0);
@@ -857,7 +857,7 @@ impl View {
             y += end(self.drives.len(), 248.0, 71.0);
         }
         if !page.recent.is_empty() {
-            head(p, "Недавние файлы", &mut y, false);
+            head(p, t!("Недавние файлы", "Recent files"), &mut y, false);
             let clock = Now::get();
             let age = page.turned.map_or(9.0, |t| (now - t).as_secs_f32());
             for (i, it) in page.recent.clone().iter().enumerate() {
@@ -910,20 +910,20 @@ impl View {
             }
         }
         if self.page.zip.is_some() {
-            let w = p.wide("Извлечь всё", SMALL) + 29.0;
+            let w = p.wide(t!("Извлечь всё", "Extract all"), SMALL) + 29.0;
             let b = r(a.right() - w, a.y + 2.0, w, 26.0);
             let k = self.pressed(Id::Unzip, 0.95);
             p.push(b.mid(), (k, k), (0.0, 0.0));
             p.fill(b, 13.0, mix(tint::acc(), mix(tint::acc(), 0xffffffff, 0.22), self.warmth(Id::Unzip)));
-            p.text("Извлечь всё", SMALL.bold().mid(), b, DARK);
+            p.text(t!("Извлечь всё", "Extract all"), SMALL.bold().mid(), b, DARK);
             p.pop();
             self.put(b, Id::Unzip);
         } else if !self.page.home {
             if !self.sel.is_empty() {
-                p.text("Пробел: быстрый просмотр", SMALL.right(), r(x, a.y, a.right() - x, a.h), dim);
+                p.text(t!("Пробел: быстрый просмотр", "Space: quick look"), SMALL.right(), r(x, a.y, a.right() - x, a.h), dim);
             }
         } else if let Some(on) = self.ours {
-            let text = "Открывать папки здесь, а не в Проводнике Windows";
+            let text = t!("Открывать папки здесь, а не в Проводнике Windows", "Open folders here, not in File Explorer");
             self.live |= self.switch.go(on as u8 as f32, dt, 18.0);
             let k = self.switch.x;
             let s = r(a.right() - 30.0, a.y + 6.0, 30.0, 18.0);
@@ -1100,13 +1100,13 @@ impl View {
         p.border(b, 22.0, 1.0, 0xffffff17);
         let i = l.item.clone();
         let clock = Now::get();
-        let go_w = p.wide("Открыть", TEXT.bold()) + 31.0;
+        let go_w = p.wide(t!("Открыть", "Open"), TEXT.bold()) + 31.0;
         let x = r(b.right() - 46.0, b.y + 12.0, 32.0, 32.0);
         let go = r(x.x - 12.0 - go_w, b.y + 13.0, go_w, 30.0);
         p.text(&i.n, TEXT.size(150).bold(), r(b.x + 20.0, b.y + 10.0, go.x - b.x - 36.0, 20.0), INK);
-        p.text(&[if i.dir { "Папка".into() } else { size(i.s) }, clock.say(i.t)].join(", "), SMALL, r(b.x + 20.0, b.y + 30.0, go.x - b.x - 36.0, 16.0), self.dim());
+        p.text(&[if i.dir { t!("Папка", "Folder").into() } else { size(i.s) }, clock.say(i.t)].join(", "), SMALL, r(b.x + 20.0, b.y + 30.0, go.x - b.x - 36.0, 16.0), self.dim());
         p.fill(go, 15.0, mix(tint::acc(), mix(tint::acc(), 0xffffffff, 0.22), self.warmth(Id::LookOpen)));
-        p.text("Открыть", TEXT.bold().mid(), go, DARK);
+        p.text(t!("Открыть", "Open"), TEXT.bold().mid(), go, DARK);
         p.fill(x, 16.0, mix(0xffffff00, FILL, self.warmth(Id::LookShut)));
         p.icon(CROSS, x.grow(-7.0), INK, 1.8);
         if open {
@@ -1159,9 +1159,9 @@ impl View {
                 self.wants.push(Ask { pic: key, path: i.p.clone(), px: 1, t: i.t });
             }
             if let Some(t) = &s.text {
-                let mut t = if t.is_empty() { "Файл пуст".to_string() } else { t.clone() };
+                let mut t = if t.is_empty() { t!("Файл пуст", "The file is empty").to_string() } else { t.clone() };
                 if i.s > 65536 {
-                    t.push_str("\n\n… показано начало файла");
+                    t.push_str(t!("\n\n… показано начало файла", "\n\n… this is the beginning of the file"));
                 }
                 p.fill(v, 14.0, 0x0f0f12ff);
                 let s = S { size: 130, weight: 400, align: Align::Left, mono: true, num: false, show: false, lines: 0 };

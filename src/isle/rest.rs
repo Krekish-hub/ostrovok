@@ -3,6 +3,7 @@
 use super::ui::{Key, Part};
 use super::*;
 use crate::paint::{r, R};
+use crate::lang::L;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Rest {
@@ -13,11 +14,11 @@ pub enum Rest {
 }
 
 /// Значение в настройке `rest`, имя кнопки и что при этом видно.
-const ALL: [(Rest, &str, &str, &str); 4] = [
-    (Rest::Full, "full", "Часы", "Часы, музыка и таймер всегда на виду"),
-    (Rest::Drop, "drop", "Капелька", "Маленькая капля, часы по наведению"),
-    (Rest::Pet, "pet", "Питомец", "Только питомец, часы по наведению"),
-    (Rest::None, "none", "Скрыт", "Не виден, пока не подведёте курсор к верхнему краю"),
+const ALL: [(Rest, &str, L, L); 4] = [
+    (Rest::Full, "full", L("Часы", "Clock"), L("Часы, музыка и таймер всегда на виду", "Clock, music and timer always in view")),
+    (Rest::Drop, "drop", L("Капелька", "Drop"), L("Маленькая капля, часы по наведению", "A small drop, the clock on hover")),
+    (Rest::Pet, "pet", L("Питомец", "Pet"), L("Только питомец, часы по наведению", "Only the pet, the clock on hover")),
+    (Rest::None, "none", L("Скрыт", "Hidden"), L("Не виден, пока не подведёте курсор к верхнему краю", "Out of sight until the cursor reaches the top edge")),
 ];
 
 /// Спрятанный островок ловит курсор полоской в две точки у самого края экрана: заголовкам окон она не мешает.
@@ -91,14 +92,14 @@ impl Isle {
     /// Подсказка к кнопке.
     pub(super) fn rest_about(&self, n: usize) -> Option<&'static str> {
         let own = ALL.get(n)?;
-        Some(if own.0 == Rest::Pet && self.rest_away() { "Питомец гуляет по столу, пока за него капелька" } else { own.3 })
+        Some(if own.0 == Rest::Pet && self.rest_away() { t!("Питомец гуляет по столу, пока за него капелька", "The pet is out on the desktop, a drop stands in") } else { own.3.t() })
     }
 
     /// Строка в «Виде островка».
     pub(super) fn rest_row(&mut self, p: &mut Paint, a: R) {
         let at = if self.rest_away() { 2 } else { ALL.iter().position(|m| m.0 == self.resting()).unwrap_or(0) };
-        self.label(p, a, "В покое");
-        self.seg(p, Key(Part::Options, "rest", 0), (a.right(), a.mid().1), &ALL.map(|m| m.2), at);
+        self.label(p, a, t!("В покое", "At rest"));
+        self.seg(p, Key(Part::Options, "rest", 0), (a.right(), a.mid().1), &ALL.map(|m| m.2.t()), at);
     }
 
     pub(super) fn rest_pick(&mut self, n: usize) {

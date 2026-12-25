@@ -5,6 +5,7 @@ use super::pops::lines;
 use super::ui::{fade, say, Key, Kind, Part, Roller, PLAIN};
 use super::*;
 use crate::paint::{mix, r, Align, R, S, TEXT};
+use crate::lang::L;
 use crate::parts;
 
 const SMALL: S = TEXT.size(110);
@@ -16,30 +17,30 @@ const WIDE: f32 = 78.0;
 
 struct Mod {
     id: &'static str,
-    name: &'static str,
-    hint: &'static str,
+    name: L,
+    hint: L,
     /// Что скажет кнопка «Убрать», если на ней задержаться.
-    away: &'static str,
+    away: L,
     icon: &'static str,
 }
 
 const MODS: [Mod; 16] = [
-    Mod { id: "dock", name: "Док", hint: "Своя панель внизу вместо панели Windows", away: "Вернётся панель Windows", icon: "Q3 8.5 18 8 4M7.500 12.500h.01M12 12.500h.01M16.500 12.500h.01" },
-    Mod { id: "files", name: "Проводник", hint: "Папки и файлы в окне островка", away: "Папки будет открывать Windows", icon: "M3.5 7.5A2 2 0 0 1 5.5 5.5h4l2 2.5h7a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z" },
-    Mod { id: "tasks", name: "Диспетчер задач", hint: "Кто грузит компьютер, и автозагрузка", away: "Останется диспетчер Windows", icon: "M3.5 12.5h4l2.5-7 4 13 2.5-6h4" },
-    Mod { id: "wall", name: "Живые обои", hint: "Движутся на рабочем столе", away: "Останутся обои Windows", icon: "Q4 5 16 14 2.500M4 16l5-5 5 5 2.500-2.500L20 17O15.500 9 1.300" },
-    Mod { id: "pet", name: "Питомец", hint: "Живёт на островке, в доке или на столе", away: "Наряд и дружба сохранятся", icon: "O7 11 1.600O10.500 7.500 1.600O14.500 7.500 1.600O17.500 11 1.600M12 12c2.500 0 4.500 2.500 4 4.500-.500 2-2.500 1.500-4 1.500-1.500 0-3.500.500-4-1.500-.500-2 1.500-4.500 4-4.500z" },
-    Mod { id: "sky", name: "Погода", hint: "Прогноз в «Обзоре» и на своей странице", away: "Город запомним", icon: "O12 12 4M12 3.500v2M12 18.500v2M3.500 12h2M18.500 12h2M6 6l1.400 1.400M16.600 16.600 18 18M18 6l-1.400 1.400M7.400 16.600 6 18" },
-    Mod { id: "games", name: "История игр", hint: "Во что и сколько играли, по дням", away: "Записанное сохранится", icon: "M8 7h8a5 5 0 0 1 5 5.500c0 5-2.500 6-4.500 3.500L15 14H9l-1.500 2C5.500 18.500 3 17.500 3 12.500A5 5 0 0 1 8 7zM8 9.500v2.500M6.750 10.750h2.500M15.500 11h.01" },
-    Mod { id: "hours", name: "Экранное время", hint: "Сколько часов ушло на каждую программу", away: "Записанное сохранится", icon: "Q3.500 4.500 17 12 2.500M9 20h6M12 16.500v3.500M12 7.500v3.200l2.200 1.300" },
-    Mod { id: "focus", name: "Фокус", hint: "Круги работы и отдыха, а сообщения ждут", away: "Длина кругов запомнится", icon: "O12 12 8.500O12 12 4.500M12 12h.01" },
-    Mod { id: "jot", name: "Заметки", hint: "Дела с галочками и напоминания вовремя", away: "Записанное сохранится", icon: "M3.500 7l2 2 3.500-4M3.500 16l2 2 3.500-4M12.500 7.500h8M12.500 16.500h8" },
-    Mod { id: "events", name: "Живые события", hint: "Загрузки, копирование, звонки, микрофон", away: "Загрузки и звонки не покажем", icon: "M13 3.500 5.500 13.500H11L10 20.500 18.500 10H13z" },
-    Mod { id: "notes", name: "Уведомления", hint: "Плашки и список пропущенных", away: "Останутся уведомления Windows", icon: "M6 10a6 6 0 0 1 12 0c0 5 2 6 2 7H4c0-1 2-2 2-7M10 20.500h4" },
-    Mod { id: "shelf", name: "Полка", hint: "Подержать файлы по дороге", away: "Сами файлы останутся на месте", icon: "M4 13.500h4.500l1 2.500h5l1-2.500H20M4 13.500 6.500 6h11L20 13.500V19H4z" },
-    Mod { id: "clip", name: "Буфер обмена", hint: "Всё, что вы копировали, под рукой", away: "Журнал сотрётся, закреплённое останется", icon: super::clip::BOARD },
-    Mod { id: "shot", name: "Скриншоты", hint: "Снимок экрана прилетает на островок", away: "Останутся «Ножницы» Windows", icon: super::shot::FRAME },
-    Mod { id: "cells", name: "Заряд устройств", hint: "Мышь, клавиатура и наушники", away: "Устройства опрашивать перестанем", icon: "Q3 8 15 8 2M21 11v2M6 11v2M9 11v2" },
+    Mod { id: "dock", name: L("Док", "Dock"), hint: L("Своя панель внизу вместо панели Windows", "Our own bar instead of the Windows taskbar"), away: L("Вернётся панель Windows", "The Windows taskbar will be back"), icon: "Q3 8.5 18 8 4M7.500 12.500h.01M12 12.500h.01M16.500 12.500h.01" },
+    Mod { id: "files", name: L("Проводник", "Files"), hint: L("Папки и файлы в окне островка", "Folders and files in our own window"), away: L("Папки будет открывать Windows", "Windows will open folders"), icon: "M3.5 7.5A2 2 0 0 1 5.5 5.5h4l2 2.5h7a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z" },
+    Mod { id: "tasks", name: L("Диспетчер задач", "Task manager"), hint: L("Кто грузит компьютер, и автозагрузка", "What loads the computer, and startup apps"), away: L("Останется диспетчер Windows", "The Windows one will stay"), icon: "M3.5 12.5h4l2.5-7 4 13 2.5-6h4" },
+    Mod { id: "wall", name: L("Живые обои", "Live wallpaper"), hint: L("Движутся на рабочем столе", "They move on your desktop"), away: L("Останутся обои Windows", "Windows wallpaper will stay"), icon: "Q4 5 16 14 2.500M4 16l5-5 5 5 2.500-2.500L20 17O15.500 9 1.300" },
+    Mod { id: "pet", name: L("Питомец", "Pet"), hint: L("Живёт на островке, в доке или на столе", "Lives on the island, dock or desktop"), away: L("Наряд и дружба сохранятся", "Outfit and friendship are kept"), icon: "O7 11 1.600O10.500 7.500 1.600O14.500 7.500 1.600O17.500 11 1.600M12 12c2.500 0 4.500 2.500 4 4.500-.500 2-2.500 1.500-4 1.500-1.500 0-3.500.500-4-1.500-.500-2 1.500-4.500 4-4.500z" },
+    Mod { id: "sky", name: L("Погода", "Weather"), hint: L("Прогноз в «Обзоре» и на своей странице", "A forecast in Overview and on its own page"), away: L("Город запомним", "We’ll remember the city"), icon: "O12 12 4M12 3.500v2M12 18.500v2M3.500 12h2M18.500 12h2M6 6l1.400 1.400M16.600 16.600 18 18M18 6l-1.400 1.400M7.400 16.600 6 18" },
+    Mod { id: "games", name: L("История игр", "Game history"), hint: L("Во что и сколько играли, по дням", "What you played and how long, by day"), away: L("Записанное сохранится", "Records are kept"), icon: "M8 7h8a5 5 0 0 1 5 5.500c0 5-2.500 6-4.500 3.500L15 14H9l-1.500 2C5.500 18.500 3 17.500 3 12.500A5 5 0 0 1 8 7zM8 9.500v2.500M6.750 10.750h2.500M15.500 11h.01" },
+    Mod { id: "hours", name: L("Экранное время", "Screen time"), hint: L("Сколько часов ушло на каждую программу", "How many hours each app took"), away: L("Записанное сохранится", "Records are kept"), icon: "Q3.500 4.500 17 12 2.500M9 20h6M12 16.500v3.500M12 7.500v3.200l2.200 1.300" },
+    Mod { id: "focus", name: L("Фокус", "Focus"), hint: L("Круги работы и отдыха, а сообщения ждут", "Work and rest rounds, messages wait"), away: L("Длина кругов запомнится", "Round lengths are kept"), icon: "O12 12 8.500O12 12 4.500M12 12h.01" },
+    Mod { id: "jot", name: L("Заметки", "Notes"), hint: L("Дела с галочками и напоминания вовремя", "To-dos and reminders on time"), away: L("Записанное сохранится", "Records are kept"), icon: "M3.500 7l2 2 3.500-4M3.500 16l2 2 3.500-4M12.500 7.500h8M12.500 16.500h8" },
+    Mod { id: "events", name: L("Живые события", "Live events"), hint: L("Загрузки, копирование, звонки, микрофон", "Downloads, copying, calls, microphone"), away: L("Загрузки и звонки не покажем", "No downloads or calls on the island"), icon: "M13 3.500 5.500 13.500H11L10 20.500 18.500 10H13z" },
+    Mod { id: "notes", name: L("Уведомления", "Notifications"), hint: L("Плашки и список пропущенных", "Banners and a list of missed ones"), away: L("Останутся уведомления Windows", "Windows notifications will stay"), icon: "M6 10a6 6 0 0 1 12 0c0 5 2 6 2 7H4c0-1 2-2 2-7M10 20.500h4" },
+    Mod { id: "shelf", name: L("Полка", "Shelf"), hint: L("Подержать файлы по дороге", "Holds files on the way"), away: L("Сами файлы останутся на месте", "The files stay where they are"), icon: "M4 13.500h4.500l1 2.500h5l1-2.500H20M4 13.500 6.500 6h11L20 13.500V19H4z" },
+    Mod { id: "clip", name: L("Буфер обмена", "Clipboard"), hint: L("Всё, что вы копировали, под рукой", "Everything you copied, at hand"), away: L("Журнал сотрётся, закреплённое останется", "History is erased, pinned items stay"), icon: super::clip::BOARD },
+    Mod { id: "shot", name: L("Скриншоты", "Screenshots"), hint: L("Снимок экрана прилетает на островок", "A screenshot lands on the island"), away: L("Останутся «Ножницы» Windows", "Windows Snipping Tool will stay"), icon: super::shot::FRAME },
+    Mod { id: "cells", name: L("Заряд устройств", "Device battery"), hint: L("Мышь, клавиатура и наушники", "Mouse, keyboard and headphones"), away: L("Устройства опрашивать перестанем", "We’ll stop asking the devices"), icon: "Q3 8 15 8 2M21 11v2M6 11v2M9 11v2" },
 ];
 
 #[derive(Default)]
@@ -217,7 +218,7 @@ impl Isle {
 
     pub(super) fn mods_about(&self, name: &str, n: usize) -> Option<&'static str> {
         let m = MODS.get(n)?;
-        (name == "turn" && self.has(m.id)).then_some(m.away)
+        (name == "turn" && self.has(m.id)).then_some(m.away.t())
     }
 
     pub(super) fn mods_tall(&self) -> f32 {
@@ -225,7 +226,7 @@ impl Isle {
     }
 
     pub(super) fn mods_page(&mut self, p: &mut Paint, a: R) {
-        say(p, "Убранное не запускается, а настройки остаются", TEXT, r(a.x, a.y - 2.0, a.w, 17.0), DIM);
+        say(p, t!("Убранное не запускается, а настройки остаются", "Removed parts don’t run, their settings stay"), TEXT, r(a.x, a.y - 2.0, a.w, 17.0), DIM);
         let view = r(a.x, a.y + 24.0, a.w, VIEW);
         self.ui.hit(view, Key(Part::Mods, "list", 0), Kind::Scroll);
         let shift = p.snap(self.mods.roll.x());
@@ -266,7 +267,7 @@ impl Isle {
         p.icon(m.icon, r(c.x + 5.0, c.y + 5.0, 16.0, 16.0), mix(DIM, self.look.main, k), 1.9);
         p.pop();
         let pill = r(b.right() - WIDE - 7.0, b.mid().1 - 12.0, WIDE, 24.0);
-        lines(p, (b.x + 41.0, b.mid().1), pill.x - b.x - 47.0, &[(m.name, TEXT.bold(), mix(fade(INK, 0.72), INK, k)), (m.hint, SMALL, DIM)]);
+        lines(p, (b.x + 41.0, b.mid().1), pill.x - b.x - 47.0, &[(&m.name, TEXT.bold(), mix(fade(INK, 0.72), INK, k)), (&m.hint, SMALL, DIM)]);
         // слова на кнопке сменяют друг друга, проезжая вверх
         if let Some(a) = seen(pill) {
             self.ui.hit(a, turn, Kind::Push);
@@ -276,7 +277,7 @@ impl Isle {
         p.push(pill.mid(), (sink, sink), (0.0, 0.0));
         p.fill(pill, 12.0, mix(mix(off, off_hot, over), mix(PLAIN.bg, PLAIN.hot, over), k));
         let was = p.alpha;
-        for (t, ink, seen, dy) in [("Добавить", 0x101014ff, 1.0 - 2.0 * k, -9.0 * k), ("Убрать", INK, 2.0 * k - 1.0, 9.0 * (1.0 - k))] {
+        for (t, ink, seen, dy) in [(t!("Добавить", "Add"), 0x101014ff, 1.0 - 2.0 * k, -9.0 * k), (t!("Убрать", "Remove"), INK, 2.0 * k - 1.0, 9.0 * (1.0 - k))] {
             if seen > 0.01 {
                 p.alpha = was * seen;
                 say(p, t, S { align: Align::Mid, ..SMALL }, r(pill.x, pill.y + dy, pill.w, pill.h), ink);

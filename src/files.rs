@@ -721,7 +721,7 @@ fn clipboard() -> Option<(Vec<String>, bool)> {
 
 /// «Новая папка», «Новая папка (2)» и так далее; `text`: пустой текстовый файл.
 fn new_item(to: &str, text: bool) -> std::io::Result<String> {
-    let (name, end) = if text { ("Новый файл", ".txt") } else { ("Новая папка", "") };
+    let (name, end) = if text { (t!("Новый файл", "New file"), ".txt") } else { (t!("Новая папка", "New folder"), "") };
     for n in 1..1000 {
         let path = Path::new(to).join(if n == 1 { format!("{name}{end}") } else { format!("{name} ({n}){end}") });
         match if text { std::fs::File::create_new(&path).map(drop) } else { std::fs::create_dir(&path) } {
@@ -830,7 +830,7 @@ pub fn handle(p: &Out, owner: isize, v: &Value) {
                 finish(say, if cut { "move" } else { "copy" }, r)
             }
             None => {
-                say(json!({"t": "done", "what": "paste", "n": 0, "err": "В буфере нет файлов"}));
+                say(json!({"t": "done", "what": "paste", "n": 0, "err": t!("В буфере нет файлов", "No files in the clipboard")}));
             }
         }),
         "move" => {
@@ -852,7 +852,7 @@ pub fn handle(p: &Out, owner: isize, v: &Value) {
             }
             say(match r {
                 Ok(p) => json!({"t": "done", "what": "new", "n": 1, "paths": [p]}),
-                Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => json!({"t": "done", "what": "new", "n": 0, "err": "Windows не разрешает ничего создавать здесь"}),
+                Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => json!({"t": "done", "what": "new", "n": 0, "err": t!("Windows не разрешает ничего создавать здесь", "Windows doesn’t allow creating anything here")}),
                 Err(e) => json!({"t": "done", "what": "new", "n": 0, "err": e.to_string()}),
             });
             })

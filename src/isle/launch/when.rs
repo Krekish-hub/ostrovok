@@ -2,18 +2,19 @@
 //! Сомневаемся, время ли это («купить 5 яблок», «размер 9:16»): значит, не время, заметка останется просто заметкой.
 //! Все моменты здесь в секундах от 1.1.1970 по часам на стене: «в 18:30» это 18:30 и после перевода часов.
 //! Повтор («каждый день в 9») узнаёт `again.rs`, а час для него тоже здесь.
-use super::again;
+use super::{again, english};
 use super::wait::{long, parts};
 use crate::bar::when::Moment;
 use crate::jot::Again;
+use crate::lang::L;
 
 pub const DAY: i64 = 86400;
 /// Дальше напоминать не обещаем.
 const FAR: i64 = 370 * DAY;
 
 /// С понедельника: «в среду».
-pub const WEEK: [&str; 7] = ["в понедельник", "во вторник", "в среду", "в четверг", "в пятницу", "в субботу", "в воскресенье"];
-pub const MONTHS: [&str; 12] = ["января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября", "ноября", "декабря"];
+pub const WEEK: [L; 7] = [L("в понедельник", "on Monday"), L("во вторник", "on Tuesday"), L("в среду", "on Wednesday"), L("в четверг", "on Thursday"), L("в пятницу", "on Friday"), L("в субботу", "on Saturday"), L("в воскресенье", "on Sunday")];
+pub const MONTHS: [L; 12] = [L("января", "January"), L("февраля", "February"), L("марта", "March"), L("апреля", "April"), L("мая", "May"), L("июня", "June"), L("июля", "July"), L("августа", "August"), L("сентября", "September"), L("октября", "October"), L("ноября", "November"), L("декабря", "December")];
 /// Длительность говорят и словами: «через два часа».
 const NUMS: [(&str, &str); 13] = [
     ("один", "1"), ("одну", "1"), ("два", "2"), ("две", "2"), ("три", "3"), ("четыре", "4"), ("пять", "5"), ("шесть", "6"), ("десять", "10"), ("пятнадцать", "15"), ("двадцать", "20"), ("тридцать", "30"), ("сорок", "40"),
@@ -44,13 +45,14 @@ pub fn moment(at: i64) -> Moment {
     Moment { hour: s / 3600, min: s / 60 % 60, sec: s % 60, ..Moment::from(at.div_euclid(DAY) as i32) }
 }
 
-struct Word {
-    at: usize,
-    end: usize,
+#[derive(Clone)]
+pub struct Word {
+    pub at: usize,
+    pub end: usize,
     /// Маленькими буквами и без точки или запятой в конце.
-    low: String,
+    pub low: String,
     /// За словом точка или запятая.
-    stop: bool,
+    pub stop: bool,
 }
 
 fn words(q: &str) -> Vec<Word> {
@@ -58,7 +60,8 @@ fn words(q: &str) -> Vec<Word> {
         let bare = t.trim_end_matches([',', '.', ';', ':', '!', '?']);
         Word { at, end: at + t.len(), low: bare.to_lowercase(), stop: bare.len() < t.len() }
     };
-    parts(q).into_iter().map(one).collect()
+    let all = parts(q).into_iter().map(one).collect();
+    if english::is(q) { english::turn(all) } else { all }
 }
 
 pub fn number(t: &str) -> Option<i32> {
@@ -162,7 +165,7 @@ fn date(low: &[String], n: usize) -> Option<(Date, usize)> {
             };
             (Date::Plus(many * one), len + 1)
         }
-        _ if number(w).is_some() => (Date::Day(number(w)?, MONTHS.iter().position(|m| *m == word(n + 1))? as i32 + 1), 2),
+        _ if number(w).is_some() => (Date::Day(number(w)?, MONTHS.iter().position(|m| m.0 == word(n + 1))? as i32 + 1), 2),
         // 25.12, но не 1.5 и не «в 18.30»
         _ if w.len() == 5 && w.as_bytes()[2] == b'.' && (n == 0 || low[n - 1] != "в") => {
             let (d, m) = w.split_once('.')?;
@@ -259,9 +262,9 @@ pub fn read(q: &str, now: &Moment) -> Option<Told> {
         let ratio = low[n + is as usize] == "9:16" || !is && !low[n].contains("0:") && low[n].len() < 5 && !low[n].ends_with(['0', '5']);
         let next = low.get(end).map(String::as_str).unwrap_or("");
         let last = end >= low.len() || w[end - 1].stop;
-        let verb = ["ть", "ти", "чь", "ься", "тись"].iter().any(|t| next.ends_with(t)) || EVENTS.contains(&next);
+        let verb = ["ть", "ти", "чь", "ься", "тись"].iter().any(|t| next.ends_with(t)) || EVENTS.contains(&next) || english::DEEDS.contains(&next);
         let fits = match () {
-            _ if !last && NEVER.contains(&next) => false,
+            _ if !last && (NEVER.contains(&next) || english::NEVER.contains(&next)) => false,
             _ if is && c.sure => !ratio || said || day.is_some(),
             _ if is => said || day.is_some() || last || verb,
             // без «в» время стоит в самом начале или сразу за днём
@@ -353,6 +356,8 @@ fn rest(q: &str, w: &[Word], start: usize, cut: &[(usize, usize)]) -> String {
     }
     let ends = [',', '.', ';', ':', '-', '–', '—', ' '];
     let out = out.trim_start_matches(ends).trim_end_matches([',', ';', ':', '-', '–', '—', ' ']);
+    // «remind me at 9 to call»
+    let out = if start > 0 { out.strip_prefix("to ").unwrap_or(out) } else { out };
     // фраза начиналась с большой буквы: пусть с неё и начинается
     let big = q.chars().next().is_some_and(char::is_uppercase);
     let mut c = out.chars();
@@ -372,10 +377,10 @@ pub fn say(at: i64, now: &Moment) -> String {
     let t = moment(at);
     let days = t.number() - now.number();
     match days {
-        0 => format!("сегодня в {}", hours(&t)),
-        1 => format!("завтра в {}", hours(&t)),
-        2..=6 => format!("{} в {}", WEEK[(t.number() + 3).rem_euclid(7) as usize], hours(&t)),
-        _ => format!("{} в {}", t.plain(), hours(&t)),
+        0 => f!("сегодня в {}", "today at {}", hours(&t)),
+        1 => f!("завтра в {}", "tomorrow at {}", hours(&t)),
+        2..=6 => f!("{} в {}", "{} at {}", WEEK[(t.number() + 3).rem_euclid(7) as usize], hours(&t)),
+        _ => f!("{} в {}", "{} at {}", t.plain(), hours(&t)),
     }
 }
 
@@ -384,7 +389,7 @@ pub fn brief(at: i64, now: &Moment) -> String {
     let t = moment(at);
     match t.number() - now.number() {
         0 => hours(&t),
-        1 => format!("завтра {}", hours(&t)),
+        1 => f!("завтра {}", "tomorrow {}", hours(&t)),
         _ => format!("{} {}", t.short(), hours(&t)),
     }
 }
@@ -393,9 +398,9 @@ pub fn brief(at: i64, now: &Moment) -> String {
 pub fn past(at: i64, now: &Moment) -> String {
     let t = moment(at);
     match now.number() - t.number() {
-        0 => format!("было в {}", hours(&t)),
-        1 => format!("было вчера в {}", hours(&t)),
-        _ => format!("было {} в {}", t.plain(), hours(&t)),
+        0 => f!("было в {}", "was at {}", hours(&t)),
+        1 => f!("было вчера в {}", "was yesterday at {}", hours(&t)),
+        _ => f!("было {} в {}", "was {} at {}", t.plain(), hours(&t)),
     }
 }
 
@@ -408,6 +413,54 @@ mod tests {
 
     fn told(q: &str, now: &Moment) -> Option<(String, String)> {
         read(q, now).filter(|t| t.again.is_none()).map(|t| (format!("{} {}", moment(t.at).short(), hours(&moment(t.at))), t.text))
+    }
+
+    /// Те же просьбы по-английски, каким бы ни был язык островка.
+    #[test]
+    fn english() {
+        for (q, at, text) in [
+            ("call mom tomorrow at 9", "25 дек 9:00", "call mom"),
+            ("Tomorrow at 9am call mom", "25 дек 9:00", "Call mom"),
+            ("call mom at 6pm", "24 дек 18:00", "call mom"),
+            ("call mom 6:30pm", "24 дек 18:30", "call mom"),
+            ("remind me to call mom at 6 p.m.", "24 дек 18:00", "call mom"),
+            ("remind me at 18:30 to call mom", "24 дек 18:30", "call mom"),
+            ("tea in 20 minutes", "24 дек 14:40", "tea"),
+            ("tea in 5min", "24 дек 14:25", "tea"),
+            ("in an hour check the oven", "24 дек 15:20", "check the oven"),
+            ("in half an hour check the oven", "24 дек 14:50", "check the oven"),
+            ("in an hour and a half pick up the parcel", "24 дек 15:50", "pick up the parcel"),
+            ("in two hours water the plants", "24 дек 16:20", "water the plants"),
+            ("in 1 hour and 15 minutes pie", "24 дек 15:35", "pie"),
+            ("in 3 days at 10 dentist", "27 дек 10:00", "dentist"),
+            ("in a week pay rent", "31 дек 14:20", "pay rent"),
+            ("18:30 call mom", "24 дек 18:30", "call mom"),
+            ("lunch at noon tomorrow", "25 дек 12:00", "lunch"),
+            ("make a wish at midnight", "25 дек 0:00", "make a wish"),
+            ("tomorrow morning at 8 run", "25 дек 8:00", "run"),
+            ("dinner tonight at 7", "24 дек 19:00", "dinner"),
+            ("dinner at 7 in the evening", "24 дек 19:00", "dinner"),
+            ("meeting at 12am tomorrow", "25 дек 0:00", "meeting"),
+            ("meeting at 12pm tomorrow", "25 дек 12:00", "meeting"),
+            ("on friday at 10:00 meeting", "25 дек 10:00", "meeting"),
+            ("meeting friday at 10", "25 дек 10:00", "meeting"),
+            ("Fri 10:00 meeting", "25 дек 10:00", "Meeting"),
+            ("next friday at 10:00 doctor", "1 янв 10:00", "doctor"),
+            ("the day after tomorrow at 12:05 train", "26 дек 12:05", "train"),
+            ("march 5 at 9 taxes", "5 мар 9:00", "taxes"),
+            ("on March 5th at 9 taxes", "5 мар 9:00", "taxes"),
+            ("5th of March at 9 taxes", "5 мар 9:00", "taxes"),
+            ("on the 5th of march at 9 taxes", "5 мар 9:00", "taxes"),
+            ("remind me tomorrow to buy milk", "25 дек 9:00", "buy milk"),
+            ("remind me tomorrow evening to buy milk", "25 дек 19:00", "buy milk"),
+            ("remind me on monday to call Ann", "28 дек 9:00", "call Ann"),
+        ] {
+            assert_eq!(told(q, &NOW), Some((at.into(), text.into())), "{q}");
+        }
+        // время тут ни при чём, повторов со сроком не умеем, а прошлое уже прошло
+        for q in ["buy 5 apples", "size 9:16", "meeting in room 5", "read about the war of 1812", "yesterday at 9 call", "report by friday", "from 9am to 5pm office", "in London", "move the call to tomorrow", "at 5 percent"] {
+            assert_eq!(told(q, &NOW), None, "{q}");
+        }
     }
 
     #[test]

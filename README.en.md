@@ -1,6 +1,6 @@
 # Ostrovok
 
-Ostrovok (Russian “Островок”, “little island”) is a free, open source desktop companion for Windows 10 (1809) and 11: a small capsule at the top of the screen in the spirit of Dynamic Island. It is written in Rust and draws natively with Direct2D, without a browser engine. The interface is in Russian. The project is not related to the travel service of the same name.
+Ostrovok (Russian “Островок”, “little island”) is a free, open source desktop companion for Windows 10 (1809) and 11: a small capsule at the top of the screen in the spirit of Dynamic Island. It is written in Rust and draws natively with Direct2D, without a browser engine. The interface speaks English and Russian: it follows the Windows language, and you can choose another one in the settings. The project is not related to the travel service of the same name.
 
 [По-русски](README.md)
 
@@ -8,7 +8,7 @@ Ostrovok (Russian “Островок”, “little island”) is a free, open s
 - Capsule: clock, music controls, volume and brightness, timer, notifications, download progress, a microphone switch during calls, weather
 - Battery level of wireless mice, keyboards and headsets: Bluetooth ones, and many models with their own USB receiver (Logitech, Razer, SteelSeries, HyperX, AJAZZ and others). Ostrovok only asks known models for the battery level and link state and never changes device settings. Only an AJAZZ mouse has been tested on real hardware
 - Shelf: drop files on the capsule and drag them out later
-- Launcher: apps, open windows, files and Windows settings, a calculator and a unit converter
+- Launcher: apps, open windows, files and Windows settings, a calculator, a unit converter (“10 km in miles”) and timers (“timer 5 min”)
 - Optional dock instead of the taskbar, with window previews and a calendar that knows Russian public holidays
 - Optional file manager: tabs, search, thumbnails, quick look, archives
 - Optional task manager and live wallpapers
@@ -18,9 +18,9 @@ Ostrovok (Russian “Островок”, “little island”) is a free, open s
 - Screen time, off until you add it: how many hours each program was in use today, this week and this month. It stops counting when you step away and never reads window titles or websites
 - Focus, off until you add it: work and rest rounds. While you work, Ostrovok holds its own notifications until the break. Windows shows its own banners unless you turn on Do Not Disturb
 - Screenshots, off until you add them: a picture taken with Snipping Tool or PrtScn lands on the island as a card. Drag it into a chat or a folder, save it, put it on the shelf or copy the text from it. Text is read by Windows itself, offline
-- Notes, off until you add them: to-dos and reminders, one-off or repeating. The time is understood from plain Russian text
+- Notes, off until you add them: to-dos and reminders, one-off or repeating. The time is read from plain words, in English or Russian: “call Anna tomorrow at 9”, “water the plants every weekday at 18:30”
 - Clipboard history, off until you add it: the last 30 texts, links, pictures and files, plus up to 20 pinned. It lives in memory only; pinned items are saved encrypted for your Windows account. Anything an app marks as secret is never read, but a password copied from an ordinary window is stored like any other text
-- Modules (Settings → «Модули»): remove the parts you do not need. A removed part does not run at all, and its settings and records stay until you add it back
+- Modules (Settings → Modules): remove the parts you do not need. A removed part does not run at all, and its settings and records stay until you add it back
 
 Under a full-screen game everything hides and stops drawing.
 

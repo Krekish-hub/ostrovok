@@ -5,9 +5,10 @@ use super::chart::{self, days, even, Bar, Chart, Sheet};
 use super::ui::{Key, Part};
 use super::*;
 use crate::paint::R;
+use crate::lang::L;
 use crate::played::{self, Day, Game};
 
-const SPANS: [&str; 3] = ["7 дней", "30 дней", "Год"];
+const SPANS: [L; 3] = [L("7 дней", "7 days"), L("30 дней", "30 days"), L("Год", "Year")];
 /// С чего начинаются имена картинок этой страницы.
 const PIC: &str = "play:";
 
@@ -60,13 +61,13 @@ fn sums(all: &[Game], span: usize, today: i32) -> Sums {
 
 /// «1 раз», «3 раза», «12 раз».
 fn times(n: u32) -> String {
-    format!("{n} {}", if matches!(n % 10, 2..=4) && !matches!(n % 100, 12..=14) { "раза" } else { "раз" })
+    format!("{n} {}", if matches!(n % 10, 2..=4) && !matches!(n % 100, 12..=14) { t!("раза", "times") } else { t!("раз", "times") })
 }
 
 fn when(day: i32, today: i32) -> String {
     match today - day {
-        0 => "сегодня".into(),
-        1 => "вчера".into(),
+        0 => t!("сегодня", "today").into(),
+        1 => t!("вчера", "yesterday").into(),
         _ => Moment::from(day).plain(),
     }
 }
@@ -160,33 +161,33 @@ impl Isle {
     pub(super) fn games_page(&mut self, p: &mut Paint, a: R) {
         let (on, empty) = (self.games_on(), self.games.all.is_empty());
         let text = if on {
-            ["Пока пусто. Считаются игры на весь экран, от пяти минут.", "История остаётся на этом компьютере."]
+            [t!("Пока пусто. Считаются игры на весь экран, от пяти минут.", "Empty for now. Full-screen games count, from five minutes."), t!("История остаётся на этом компьютере.", "The history stays on this computer.")]
         } else {
-            ["Время по дням и по играм, за неделю, месяц и год.", "Пока выключено, ничего не считает и места не занимает."]
+            [t!("Время по дням и по играм, за неделю, месяц и год.", "Time by day and by game, for a week, a month and a year."), t!("Пока выключено, ничего не считает и места не занимает.", "While it’s off, it counts nothing and takes no space.")]
         };
-        self.chart_head(p, a, Isle::games_key("on", 0), "Запоминать, во что и сколько играли", on, empty.then_some(text));
+        self.chart_head(p, a, Isle::games_key("on", 0), t!("Запоминать, во что и сколько играли", "Remember what I played and how long"), on, empty.then_some(text));
         if empty {
             return;
         }
         let (s, c, today) = (std::mem::take(&mut self.games.sums), self.games.chart, self.games.today);
         let row = |n: usize| {
             let r = &s.rows[n];
-            let hot = if r.hot > 0 { format!(", до {}°", r.hot) } else { String::new() };
+            let hot = if r.hot > 0 { f!(", до {}°", ", up to {}°", r.hot) } else { String::new() };
             chart::Row { path: &r.path, name: &r.name, secs: r.secs, about: format!("{}, {}{hot}", times(r.times), when(r.last, today)) }
         };
         self.chart_page(p, a, &c, &Sheet {
             part: Part::Games,
             pic: PIC,
-            spans: SPANS,
+            spans: SPANS.map(L::t),
             total: s.total,
-            none: "Не играли",
+            none: t!("Не играли", "No games"),
             bars: &s.bars,
             now: s.bars.len().saturating_sub(1),
-            said: |secs| if secs < 60.0 { "не играли".into() } else { long(secs as f32) },
-            note: if s.total < 60.0 { "За этот срок записей нет".into() } else { format!("В среднем {} в день", even(s.even)) },
+            said: |secs| if secs < 60.0 { t!("не играли", "no games").into() } else { long(secs as f32) },
+            note: if s.total < 60.0 { t!("За этот срок записей нет", "No records for this period").into() } else { f!("В среднем {} в день", "{} a day on average", even(s.even)) },
             many: s.rows.len(),
             row: &row,
-            wipe: "Стереть историю",
+            wipe: t!("Стереть историю", "Erase the history"),
         });
         self.games.sums = s;
     }
@@ -194,7 +195,7 @@ impl Isle {
     #[cfg(debug_assertions)]
     pub(super) fn games_report(&self) -> Value {
         let s = &self.games.sums;
-        json!({"on": self.games_on(), "all": self.games.all.len(), "span": SPANS[self.games.chart.span], "total": long(s.total as f32), "even": even(s.even), "scroll": self.games.chart.roll.x(),
+        json!({"on": self.games_on(), "all": self.games.all.len(), "span": SPANS[self.games.chart.span].t(), "total": long(s.total as f32), "even": even(s.even), "scroll": self.games.chart.roll.x(),
             "bars": s.bars.iter().map(|b| json!([b.name, b.secs])).collect::<Vec<_>>(), "rows": s.rows.iter().map(|r| json!([r.name, long(r.secs as f32), times(r.times), when(r.last, self.games.today), r.hot, self.pics.has(&format!("{PIC}{}", r.path))])).collect::<Vec<_>>()})
     }
 }

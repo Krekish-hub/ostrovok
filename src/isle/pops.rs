@@ -186,9 +186,9 @@ impl Isle {
                 // кто согласился на прежний, короткий отчёт, про подробный отвечает отдельно
                 self.pops.more = v["more"] == true;
                 let (name, sub) = if self.pops.more {
-                    ("Сделать отчёты подробнее?", "Ещё USB-устройства, экраны и\nсчёт нажатий на островок")
+                    (t!("Сделать отчёты подробнее?", "More detailed reports?"), t!("Ещё USB-устройства, экраны и\nсчёт нажатий на островок", "Also USB devices, displays and\na count of clicks on the island"))
                 } else {
-                    ("Отправлять отчёты автору?", "Железо, USB, плавность, счёт\nнажатий на островок. Без имён")
+                    (t!("Отправлять отчёты автору?", "Send reports to the author?"), t!("Железо, USB, плавность, счёт\nнажатий на островок. Без имён", "Hardware, USB, smoothness, click\ncounts on the island. No names"))
                 };
                 self.updated(name, sub, Mode::Share, 25.0);
             }
@@ -202,9 +202,9 @@ impl Isle {
         let Some(batt) = self.sys["batt"].as_f64() else { return };
         let ac = self.sys["ac"] == true;
         let text = if ac != (was["ac"] == true) {
-            if ac { "Заряжается" } else { "От батареи" }
+            if ac { t!("Заряжается", "Charging") } else { t!("От батареи", "On battery") }
         } else if !ac && batt <= 20.0 && was["batt"].as_f64().is_some_and(|b| b > 20.0) {
-            "Низкий заряд"
+            t!("Низкий заряд", "Low battery")
         } else {
             return;
         };
@@ -224,8 +224,8 @@ impl Isle {
                 self.go();
             }
             FRESH if self.pop != Some(Done) => {
-                let now = format!("Теперь версия {}", self.pref("version").as_str().unwrap_or(""));
-                self.updated("Островок обновлён", &now, Mode::Fresh, 4.5);
+                let now = f!("Теперь версия {}", "Now version {}", self.pref("version").as_str().unwrap_or(""));
+                self.updated(t!("Островок обновлён", "Ostrovok updated"), &now, Mode::Fresh, 4.5);
             }
             _ => {}
         }
@@ -275,7 +275,7 @@ impl Isle {
             "yes" => {
                 self.store("share", json!(true));
                 self.store("share-more", json!(true));
-                self.updated("Спасибо, это помогает", "Выключить можно в настройках, «Отчёт»", Mode::Fresh, 5.0);
+                self.updated(t!("Спасибо, это помогает", "Thank you, this helps"), t!("Выключить можно в настройках, «Отчёт»", "You can turn it off in Settings, Report"), Mode::Fresh, 5.0);
             }
             "no" => {
                 self.store(if self.pops.more { "share-more" } else { "share" }, json!(false));
@@ -410,14 +410,14 @@ impl Isle {
         if !self.pops.list.is_empty() {
             return;
         }
-        const OPEN: &str = "Открыть настройки Windows";
+        let open = t!("Открыть настройки Windows", "Open Windows settings");
         let line = |y: f32| r(a.x, a.y + y - draw::lift(TEXT), a.w, 16.9);
         if !self.pops.denied {
-            return p.text("Новых уведомлений нет", TEXT.mid(), line(37.55), DIM);
+            return p.text(t!("Новых уведомлений нет", "No new notifications"), TEXT.mid(), line(37.55), DIM);
         }
-        p.text("Windows не даёт читать уведомления", TEXT.mid(), line(14.55), DIM);
-        let w = p.exact(OPEN, TEXT) + 30.0;
-        self.pill(p, Key(Part::Pops, "privacy", 0), r(a.x + (a.w - w) / 2.0, a.y + 41.45, w, 36.0), OPEN, PLAIN);
+        p.text(t!("Windows не даёт читать уведомления", "Windows doesn’t let us read notifications"), TEXT.mid(), line(14.55), DIM);
+        let w = p.exact(open, TEXT) + 30.0;
+        self.pill(p, Key(Part::Pops, "privacy", 0), r(a.x + (a.w - w) / 2.0, a.y + 41.45, w, 36.0), open, PLAIN);
     }
 
     // ---------- питание ----------
@@ -446,8 +446,8 @@ impl Isle {
     pub(super) fn update_label(&self) -> (String, bool) {
         match (self.pops.said, &self.pops.newer) {
             (Some(t), _) => (t.into(), false),
-            (None, Some(v)) => (format!("Обновить до {v}"), true),
-            _ => ("Обновления".into(), false),
+            (None, Some(v)) => (f!("Обновить до {v}", "Update to {v}"), true),
+            _ => (t!("Обновления", "Updates").into(), false),
         }
     }
 
@@ -456,7 +456,7 @@ impl Isle {
         if self.pops.newer.is_some() {
             return self.fetch();
         }
-        self.say("Проверяю…", 60.0);
+        self.say(t!("Проверяю…", "Checking…"), 60.0);
         self.ask(json!({"t": "update", "do": "check"}));
     }
 
@@ -469,7 +469,7 @@ impl Isle {
     /// Скачать и поставить.
     fn fetch(&mut self) {
         self.open = false;
-        self.updated("Скачиваю обновление", "Островок сам откроется снова", Mode::Busy, 180.0);
+        self.updated(t!("Скачиваю обновление", "Downloading the update"), t!("Островок сам откроется снова", "Ostrovok will reopen by itself"), Mode::Busy, 180.0);
         self.ask(json!({"t": "update", "do": "install"}));
     }
 
@@ -492,7 +492,7 @@ impl Isle {
             return;
         }
         self.store("later", json!({"v": v, "at": unix().round()}));
-        self.updated(&format!("Островок {v}"), "Новая версия", Mode::Ask, 15.0);
+        self.updated(&f!("Островок {v}", "Ostrovok {v}"), t!("Новая версия", "New version"), Mode::Ask, 15.0);
     }
 
     fn updating(&mut self, v: &Value) {
@@ -507,14 +507,14 @@ impl Isle {
             }
             "none" => {
                 self.pops.newer = None;
-                self.say("Новее нет", 3.0);
+                self.say(t!("Новее нет", "Up to date"), 3.0);
             }
-            "offline" => self.say("Нет связи", 3.0),
+            "offline" => self.say(t!("Нет связи", "No connection"), 3.0),
             // ставится само сразу после включения: сказать, куда островок сейчас денется
-            "self" => self.updated("Обновляюсь", "Островок сам откроется снова", Mode::Busy, 180.0),
-            "busy" => self.updated("Проводник ещё копирует", "Обновите, когда он закончит", Mode::Info, 6.0),
-            "forged" => self.updated("Обновление не поставили", "На нём нет подписи автора", Mode::Info, 6.0),
-            "failed" => self.updated("Не удалось обновить", "Проверьте интернет и попробуйте позже", Mode::Info, 6.0),
+            "self" => self.updated(t!("Обновляюсь", "Updating"), t!("Островок сам откроется снова", "Ostrovok will reopen by itself"), Mode::Busy, 180.0),
+            "busy" => self.updated(t!("Проводник ещё копирует", "Files is still copying"), t!("Обновите, когда он закончит", "Update when it is done"), Mode::Info, 6.0),
+            "forged" => self.updated(t!("Обновление не поставили", "The update was not installed"), t!("На нём нет подписи автора", "It isn’t signed by the author"), Mode::Info, 6.0),
+            "failed" => self.updated(t!("Не удалось обновить", "The update failed"), t!("Проверьте интернет и попробуйте позже", "Check the internet and try later"), Mode::Info, 6.0),
             _ => {}
         }
     }
@@ -549,9 +549,9 @@ impl Isle {
         let mut right = a.right() - 16.0;
         let main = Skin { bg: c, ..NEW };
         let ask = match mode {
-            Mode::Ask => [("go", "Обновить", main), ("later", "Позже", PLAIN)],
-            Mode::Look => [("keep", "Оставить", main), ("undo", "Вернуть", PLAIN)],
-            _ => [("yes", "Да", main), ("no", "Нет", PLAIN)],
+            Mode::Ask => [("go", t!("Обновить", "Update"), main), ("later", t!("Позже", "Later"), PLAIN)],
+            Mode::Look => [("keep", t!("Оставить", "Keep"), main), ("undo", t!("Вернуть", "Undo"), PLAIN)],
+            _ => [("yes", t!("Да", "Yes"), main), ("no", t!("Нет", "No"), PLAIN)],
         };
         if matches!(mode, Mode::Ask | Mode::Share | Mode::Look) {
             for (name, t, how) in ask {
@@ -580,10 +580,10 @@ impl Isle {
         p.spin((b.mid().0, b.y + 2.6), turn);
         p.icon(draw::BELL, b, AMBER, 1.8);
         p.pop();
-        lines(p, (a.x + 60.0, y), 130.0, &[("Время вышло", TEXT.size(150).bold(), INK), (&self.house.name.clone(), TEXT.size(120), DIM)]);
+        lines(p, (a.x + 60.0, y), 130.0, &[(t!("Время вышло", "Time’s up"), TEXT.size(150).bold(), INK), (&self.house.name.clone(), TEXT.size(120), DIM)]);
         let mut right = a.right() - 16.0;
         // кнопки таймера: их нажатия придут прямо в `home_click`
-        for (name, t, how) in [("ok", "Готово", MAIN), ("more", "+1 мин", PLAIN)] {
+        for (name, t, how) in [("ok", t!("Готово", "Done"), MAIN), ("more", t!("+1 мин", "+1 min"), PLAIN)] {
             let w = p.exact(t, how.s) + 30.0;
             self.pill(p, Key(Part::Home, name, 0), r(right - w, y - 18.0, w, 36.0), t, how);
             right -= w + 8.0;
@@ -605,8 +605,8 @@ impl Isle {
         p.icon(INTO, r(b.x, b.y + by, 34.0, 34.0), c, 1.8);
         p.icon(TRAY, b, c, 1.8);
         p.pop();
-        let t = if over { "Отпустите файл" } else { "Положить на полку" };
-        lines(p, (a.x + 72.0, y), a.w - 94.0, &[(t, TEXT.size(150).bold(), INK), ("Сами файлы останутся на месте", TEXT, DIM)]);
+        let t = if over { t!("Отпустите файл", "Drop the file") } else { t!("Положить на полку", "Put on the shelf") };
+        lines(p, (a.x + 72.0, y), a.w - 94.0, &[(t, TEXT.size(150).bold(), INK), (t!("Сами файлы останутся на месте", "The files stay where they are"), TEXT, DIM)]);
     }
 
     /// Для проверок.

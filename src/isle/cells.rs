@@ -1,5 +1,6 @@
 //! Мышь, клавиатура и наушники: рисунок с зарядом внутри, слова для плашек и строка в «Обзоре».
 use super::ui::{fade, say, Key, Kind, Part};
+use crate::lang::L;
 use super::*;
 use crate::paint::{r, Align, R, S, TEXT};
 
@@ -23,10 +24,10 @@ pub(super) struct Look {
     /// Во сколько раз уменьшена молния.
     bolt: f32,
     /// Как она называется в строке «Обзора».
-    name: &'static str,
+    name: L,
     pub(super) told: &'static str,
     /// Садится, почти села, заряжается, заряжена.
-    pub(super) words: [&'static str; 4],
+    pub(super) words: [L; 4],
 }
 
 pub(super) fn look(id: &str) -> &'static Look {
@@ -36,27 +37,27 @@ pub(super) fn look(id: &str) -> &'static Look {
             more: ("M5.7 9.8v.01M9.9 9.8v.01M14.1 9.8v.01M18.3 9.8v.01M8 14.2h8", true),
             span: (6.0, 18.0),
             bolt: 0.8,
-            name: "Клавиатура",
+            name: L("Клавиатура", "Keyboard"),
             told: "keysTold",
-            words: ["Клавиатура садится", "Клавиатура почти села", "Клавиатура заряжается", "Полностью заряжена"],
+            words: [L("Клавиатура садится", "Keyboard battery is low"), L("Клавиатура почти села", "Keyboard is almost flat"), L("Клавиатура заряжается", "Keyboard is charging"), L("Полностью заряжена", "Fully charged")],
         },
         "phones" => &Look {
             body: "M4 14.5h2A1.5 1.5 0 0 1 7.5 16v3A1.5 1.5 0 0 1 6 20.5H5.5A1.5 1.5 0 0 1 4 19zM20 14.5h-2a1.5 1.5 0 0 0-1.5 1.5v3a1.5 1.5 0 0 0 1.5 1.5h.5A1.5 1.5 0 0 0 20 19z",
             more: ("M4 17v-4a8 8 0 0 1 16 0v4", false),
             span: (14.5, 20.5),
             bolt: 0.9,
-            name: "Наушники",
+            name: L("Наушники", "Headphones"),
             told: "phonesTold",
-            words: ["Наушники садятся", "Наушники почти сели", "Наушники заряжаются", "Полностью заряжены"],
+            words: [L("Наушники садятся", "Headphones battery is low"), L("Наушники почти сели", "Headphones are almost flat"), L("Наушники заряжаются", "Headphones are charging"), L("Полностью заряжены", "Fully charged")],
         },
         _ => &Look {
             body: "M12 3a6 6 0 0 1 6 6v6a6 6 0 0 1-12 0V9a6 6 0 0 1 6-6z",
             more: ("M12 7v3", true),
             span: (3.0, 21.0),
             bolt: 1.0,
-            name: "Мышь",
+            name: L("Мышь", "Mouse"),
             told: "mouseTold",
-            words: ["Мышь садится", "Мышь почти села", "Мышь заряжается", "Полностью заряжена"],
+            words: [L("Мышь садится", "Mouse battery is low"), L("Мышь почти села", "Mouse is almost flat"), L("Мышь заряжается", "Mouse is charging"), L("Полностью заряжена", "Fully charged")],
         },
     }
 }
@@ -133,10 +134,10 @@ impl Isle {
             thing(p, id, 99.0, v, self.charging.contains(&id), c, 1.0);
             p.pop();
             const NUM: S = TEXT.size(140).bold().num().show();
-            let (t, x) = (format!("{v} %"), b.x + 37.0);
+            let (t, x) = (crate::lang::cent(v), b.x + 37.0);
             let w = draw::wide(p, &t, NUM);
             p.text(&t, NUM, r(x, y - 10.0 - draw::lift(NUM), w + 20.0, 20.0), INK);
-            let (x, name) = (x + w + 9.0, look(id).name);
+            let (x, name) = (x + w + 9.0, look(id).name.t());
             let w = p.exact(name, TEXT);
             if x + w < b.right() - 8.0 {
                 say(p, name, TEXT, r(x, b.y, w + 2.0, b.h), DIM);

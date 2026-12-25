@@ -562,6 +562,7 @@ pub fn run(path: &str, begin: impl FnOnce(isize)) -> Result<()> {
         // своя кнопка на панели задач и в доке, отдельно от островка
         let _ = SetCurrentProcessExplicitAppUserModelID(w!("Ostrovok.Files"));
         let (h, glass) = make(CLASS, w!("Проводник"), Some(heard))?;
+        let _ = SetWindowTextW(h, &HSTRING::from(t!("Проводник", "Files")));
         let (size, k) = (inner(h), scale_of(h));
         let mut view = View::new(h, size.0 as f32 / k, size.1 as f32 / k, k, glass, still(), path.into(), None);
         let full = seat(h, view.keep.place, view.keep.full, (1076.0, 739.0));

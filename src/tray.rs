@@ -254,7 +254,7 @@ impl State {
             .filter(|i| !i.hidden)
             .map(|i| {
                 if i.tip.is_empty() {
-                    i.tip = start::window_exe(HWND(i.hwnd as _)).and_then(|e| tasks::describe(&e)).unwrap_or("Без названия".into());
+                    i.tip = start::window_exe(HWND(i.hwnd as _)).and_then(|e| tasks::describe(&e)).unwrap_or(t!("Без названия", "Untitled").into());
                 }
                 (i.id, i.tip.clone(), i.pic.clone())
             })
