@@ -464,7 +464,7 @@ impl Isle {
             say(p, t!("По доку", "On dock"), S { align: Align::Right, ..TEXT.size(120) }, r(right - 148.0, y - 10.0, 100.0, 20.0), DIM);
         }
         let tip = if self.pet_on { t!("Гладьте курсором или возьмите мышью", "Pet it with the cursor or pick it up") } else { t!("Питомец спрятан", "The pet is hidden") };
-        p.text(tip, TEXT.size(120), r(x, a.y + 32.05, 232.0, 16.0), DIM);
+        p.text(tip, TEXT.size(120), r(x, a.y + 32.05, 242.0, 16.0), DIM);
         let mut bx = x;
         for (key, text) in [("feed", f!("{food} Угостить", "{food} Treat")), ("ball", t!("🎾 Мяч", "🎾 Ball").into()), ("trick", t!("Трюк", "Trick").into())] {
             let s = TEXT.size(120);
