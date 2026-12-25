@@ -72,7 +72,7 @@ const APPS: &str = "Q4 4 6.500 6.500 2Q13.500 4 6.500 6.500 2Q4 13.500 6.500 6.5
 const FRESH: &str = "M19 12a7 7 0 1 1-2-4.900L19.500 9.500M19.500 5v4.500H15";
 pub(super) const NEXT: &str = "M9.500 6l6 6-6 6";
 
-static KNOBS: [Knob; 43] = [
+static KNOBS: [Knob; 44] = [
     // первая страница: разделы, а под ними то, что ни к какому разделу не относится
     knob("to", Tab::Settings, L("Вид", "Look"), NONE, "внешний вид|тема|оформление|цвет|appearance|theme|style", Go(Tab::Look, BRUSH, 0x6ea8ffff, |i| {
         let form = if i.look.notch { t!("Вырез", "Notch") } else { t!("Капсула", "Capsule") };
@@ -101,6 +101,7 @@ static KNOBS: [Knob; 43] = [
         options::LANGS.iter().position(|l| *l == i.pref("lang").as_str()).unwrap_or(0)
     })),
     knob("auto", Tab::Settings, L("Запускать вместе с Windows", "Start with Windows"), NONE, "автозапуск|автозагрузка|запуск|при включении|startup|autostart|launch", Flip(|i| i.opts.auto)),
+    knob("meet", Tab::Settings, L("Знакомство", "Introduction"), L("Что умеет островок и как с ним быть", "What the island does and how to use it"), "что умеет|подсказки|обучение|с чего начать|помощь|help|tour|guide|tutorial|welcome", Push(|_| (t!("Показать", "Show").into(), false))),
     knob("quit", Tab::Settings, L("Выключить островок", "Turn the island off"), NONE, "выход|выйти|закрыть|остановить|quit|exit|close|stop", Push(|_| (t!("Выход", "Quit").into(), false))),
     // «Вид»
     knob("rest", Tab::Look, L("В покое", "At rest"), NONE, "скрыть островок|спрятать|капелька|часы|только питомец|невидимый|hide|drop|clock|invisible", Own(82.0)),
@@ -172,6 +173,11 @@ fn docked(i: &Isle) -> bool {
 
 fn snowy(t: &Moment) -> bool {
     t.month == 12 && t.day >= 15 || t.month == 1 && t.day <= 14
+}
+
+#[cfg(test)]
+pub(super) fn has(key: &str) -> bool {
+    KNOBS.iter().any(|k| k.key == key)
 }
 
 /// Страница собрана из строк `KNOBS`.
@@ -530,6 +536,13 @@ impl Isle {
     }
 
     /// Строки, которые рисуют себя сами.
+    /// Та же строка, но на другой странице.
+    pub(super) fn knob_named(&mut self, p: &mut Paint, b: R, key: &str) {
+        if let Some(n) = KNOBS.iter().position(|k| k.key == key) {
+            self.knob_row(p, b, n, false);
+        }
+    }
+
     fn knob_own(&mut self, p: &mut Paint, b: R, key: &str) {
         match key {
             "rest" => self.rest_cards(p, b),

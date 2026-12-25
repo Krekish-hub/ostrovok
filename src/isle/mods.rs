@@ -57,6 +57,12 @@ pub(super) fn find(q: &str) -> Vec<(u32, usize)> {
     MODS.iter().enumerate().map(|(n, m)| (super::launch::fits(m.name, m.also, q), n)).filter(|f| f.0 > 0).collect()
 }
 
+/// Имя, подсказка и значок модуля для знакомства.
+pub(super) fn card(id: &str) -> (L, L, &'static str) {
+    let m = MODS.iter().find(|m| m.id == id).unwrap_or(&MODS[0]);
+    (m.name, m.hint, m.icon)
+}
+
 #[cfg(test)]
 pub(super) fn name(n: usize) -> &'static str {
     MODS[n].name.t()

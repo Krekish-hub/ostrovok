@@ -160,6 +160,7 @@ unsafe fn make(spot: Spot, keep: Map<String, Value>, act: Box<dyn Fn(Value) + Se
     }
     i.jot_open();
     i.hello();
+    i.meet_plan();
     WINDOW.store(h.0 as isize, Ordering::Release);
     ISLE.with(|c| *c.borrow_mut() = Some(i));
     Ok(())

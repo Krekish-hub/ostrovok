@@ -194,6 +194,7 @@ impl Isle {
                 }
             }
             "to" => self.show(TABS[n]),
+            "meet" => self.show(Tab::Meet),
             "update" => self.update_press(),
             "share" => {
                 // второй переключатель тут же, под рукой: плашкой об этом сразу не спрашиваем

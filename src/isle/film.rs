@@ -118,6 +118,22 @@ fn moods(name: &'static str) -> Option<Vec<String>> {
     Some(f.cut)
 }
 
+/// Знакомство: четыре шага, и как второй отвечает на курсор.
+fn meets(name: &'static str) -> Option<Vec<String>> {
+    let mut f = rich(name)?;
+    f.i.jot_away();
+    f.i.show(Tab::Meet);
+    for n in 0..4 {
+        f.shot(&format!("meet-{n}"));
+        if n == 1 {
+            f.i.meet_click(Key(Part::Meet, "part", 5));
+            f.shot("meet-1-on");
+        }
+        f.i.meet_click(Key(Part::Meet, "next", 0));
+    }
+    Some(f.cut)
+}
+
 /// Настройки: длинные страницы сверху и снизу, поиск, док и отчёты.
 fn knobs(name: &'static str) -> Option<Vec<String>> {
     let mut f = rich(name)?;
@@ -194,6 +210,11 @@ fn pages_fit() {
 #[test]
 fn moods_fit() {
     fits(moods);
+}
+
+#[test]
+fn meets_fit() {
+    fits(meets);
 }
 
 #[test]

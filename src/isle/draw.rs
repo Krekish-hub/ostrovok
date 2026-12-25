@@ -302,8 +302,11 @@ impl Isle {
         let lit = if self.tab.inner() { Tab::Settings } else { self.tab };
         // на странице из настроек вместо вкладок видно, где мы и куда ведёт «назад»
         let deep = self.ui.tw(Key(Part::Nav, "back", 0), 0, self.tab.inner() as u8 as f32, 0.26, EASE);
-        let usual = p.alpha;
-        for (t, a) in self.header(p).0 {
+        // при знакомстве шапки нет: человек ещё не знает, что это за кнопки
+        let meet = self.ui.tw(Key(Part::Nav, "meet", 0), 0, (self.tab == Tab::Meet) as u8 as f32, 0.26, EASE);
+        let (whole, usual, off) = (p.alpha, p.alpha * (1.0 - meet), self.ui.deaf);
+        self.ui.deaf |= self.tab == Tab::Meet;
+        for (t, a) in if meet < 0.996 { self.header(p).0 } else { Vec::new() } {
             let key = Key(Part::Nav, "tab", t as usize);
             let word = matches!(t, Tab::Home | Tab::Music | Tab::Timer | Tab::Shelf);
             if t == Tab::Home && deep > 0.004 {
@@ -348,7 +351,7 @@ impl Isle {
             }
             p.pop();
         }
-        p.alpha = usual;
+        (p.alpha, self.ui.deaf) = (whole, off);
         let (now, was, deaf) = (self.now, p.alpha, self.ui.deaf);
         for t in TABS {
             let v = &self.pages[t as usize];
@@ -377,6 +380,7 @@ impl Isle {
                 Tab::Focus => self.focus_page(p, a),
                 Tab::Clip => self.clip_page(p, a),
                 Tab::Jot => self.jot_page(p, a),
+                Tab::Meet => self.meet_page(p, a),
             });
             p.pop();
         }

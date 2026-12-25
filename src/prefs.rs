@@ -45,6 +45,11 @@ fn write(path: &Path, all: &mut Map<String, Value>, shut: bool) -> bool {
     true
 }
 
+/// Островок здесь впервые: настроек не было совсем, ни целых, ни испорченных. Не дали посмотреть: считаем, что были.
+fn first(path: &Path) -> bool {
+    [path.to_path_buf(), path.with_extension("bad")].iter().all(|p| p.try_exists().is_ok_and(|there| !there))
+}
+
 /// Прочитать файл и начать записывать изменения. Пишет отдельный поток, когда изменения на миг стихли.
 pub fn open() {
     let (tx, rx) = channel();
@@ -57,6 +62,7 @@ pub fn open() {
         });
     }
     let (data, now) = (crate::sys::data_dir(), SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()));
+    let new = first(&file()) && !data.join("EBWebView").exists();
     let kept = read(&file());
     SHUT.store(kept.is_err(), Ordering::Relaxed);
     if kept.is_err() {
@@ -78,6 +84,10 @@ pub fn open() {
             m.remove(MOVED);
             std::thread::spawn(move || crate::legacy::tidy(&data));
         }
+    }
+    // новому человеку островок представится, см. `isle/meet.rs`
+    if new && all.is_none() {
+        all = Some(Map::from_iter([("meet".into(), json!({"step": 0}))]));
     }
     *ALL.lock().unwrap() = all.unwrap_or_default();
     ring();
@@ -128,6 +138,21 @@ fn merge(all: &mut Map<String, Value>, v: &Value) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Знакомство показываем только тому, у кого настроек ещё не было.
+    #[test]
+    fn newcomer() {
+        let dir = std::env::temp_dir().join(format!("ostrovok-first-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("island.json");
+        assert!(first(&file) && first(&dir.join("нет").join("island.json")));
+        std::fs::write(&file, "{обрыв").unwrap();
+        assert!(!first(&file));
+        // испорченный файл отложен в сторону, а человек всё тот же
+        assert!(read(&file).unwrap().is_none() && !file.exists() && !first(&file));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn merging() {
