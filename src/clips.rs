@@ -21,7 +21,9 @@ use windows::Win32::Graphics::Imaging::*;
 use windows::Win32::Security::Cryptography::*;
 use windows::Win32::System::Com::*;
 use windows::Win32::System::DataExchange::*;
+use windows::Win32::Security::{GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, TokenIntegrityLevel, TOKEN_MANDATORY_LABEL, TOKEN_QUERY};
 use windows::Win32::System::Memory::*;
+use windows::Win32::System::Threading::{OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION};
 use windows::Win32::System::Ole::{CF_DIB, CF_HDROP, CF_UNICODETEXT, DROPEFFECT_COPY};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Shell::{DragQueryFileW, SHCreateMemStream, CFSTR_PREFERREDDROPEFFECT, DROPFILES, HDROP};
@@ -679,7 +681,28 @@ unsafe fn paste() -> bool {
     // другим журналам буфера тоже надо в него заглянуть
     std::thread::sleep(Duration::from_millis(40));
     let front = GetForegroundWindow();
-    !front.is_invalid() && crate::log::class(front) != "OstrovokIsle" && SendInput(&keys(), size_of::<INPUT>() as i32) > 0
+    !front.is_invalid() && crate::log::class(front) != "OstrovokIsle" && !above(front) && SendInput(&keys(), size_of::<INPUT>() as i32) > 0
+}
+
+/// Окно программы с правами администратора: наших клавиш Windows ей не передаст и об этом не скажет.
+unsafe fn above(h: HWND) -> bool {
+    let mut id = 0;
+    GetWindowThreadProcessId(h, Some(&mut id));
+    rank(id).is_none_or(|r| r > rank(std::process::id()).unwrap_or(0))
+}
+
+/// Уровень прав процесса. None: узнать не дали, а не дают как раз у тех, кто выше нас.
+unsafe fn rank(id: u32) -> Option<u32> {
+    let it = Owned::new(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, id).ok()?);
+    let mut token = HANDLE::default();
+    OpenProcessToken(*it, TOKEN_QUERY, &mut token).ok()?;
+    let token = Owned::new(token);
+    // запись Windows со своим номером внутри: 64 байт хватает с запасом, а u64 даёт нужное выравнивание
+    let (mut buf, mut n) = ([0u64; 8], 0);
+    GetTokenInformation(*token, TokenIntegrityLevel, Some(buf.as_mut_ptr() as _), size_of_val(&buf) as u32, &mut n).ok()?;
+    let sid = (*(buf.as_ptr() as *const TOKEN_MANDATORY_LABEL)).Label.Sid;
+    let last = (*GetSidSubAuthorityCount(sid)).checked_sub(1)?;
+    Some(*GetSidSubAuthority(sid, last as u32))
 }
 
 unsafe extern "system" fn plain(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
@@ -783,6 +806,16 @@ fn serve(file: Option<PathBuf>, seen: &dyn Fn(&Store)) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ranks() {
+        unsafe {
+            let own = rank(std::process::id());
+            assert!(own.is_some_and(|r| r >= 0x1000), "{own:?}");
+            // сама Windows: либо не пустит, либо окажется выше
+            assert!(rank(4).is_none_or(|r| r > own.unwrap()));
+        }
+    }
 
     fn text(t: &str) -> What {
         What::Text(t.into())
