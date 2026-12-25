@@ -597,7 +597,7 @@ impl Isle {
                 (true, n @ 1..) => format!("Подождут до отдыха: {}", news(n)),
                 _ => "Уведомления островка подождут до отдыха".into(),
             };
-            lines(p, (a.x + 12.0, y + 19.0), 250.0, &[(&own, SMALL, INK), ("Плашки Windows прячет только она сама", SMALL, DIM)]);
+            lines(p, (a.x + 12.0, y + 19.0), 250.0, &[(&own, SMALL, INK), ("Плашки Windows выключаются отдельно", SMALL, DIM)]);
             let w = p.exact("Настроить", TEXT.size(120)) + 24.0;
             self.pill(p, Key(Part::Focus, "quiet", 0), r(a.right() - w - 7.0, y + 6.0, w, 26.0), "Настроить", Skin { s: TEXT.size(120), ..PLAIN });
         }

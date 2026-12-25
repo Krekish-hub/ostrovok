@@ -16,6 +16,7 @@ Ostrovok (Russian “Островок”, “little island”) is a free, open s
 - A pet that lives in the capsule
 - Game history, off until you add it: how long and what you played by day, month and year. Full-screen games only, from five minutes
 - Screen time, off until you add it: how many hours each program was in use today, this week and this month. It stops counting when you step away and never reads window titles or websites
+- Focus, off until you add it: work and rest rounds. While you work, Ostrovok holds its own notifications until the break. Windows shows its own banners unless you turn on Do Not Disturb
 - Modules (Settings → «Модули»): remove the parts you do not need. A removed part does not run at all, and its settings and records stay until you add it back
 
 Under a full-screen game everything hides and stops drawing.
@@ -58,7 +59,7 @@ Only files built from this repository are signed: `ostrovok.exe` and the install
 ## Build
 ```
 cargo build --release
-ISCC /DAppVersion=2.9.0 installer\ostrovok.iss
+ISCC /DAppVersion=2.10.0 installer\ostrovok.iss
 ```
 You need Rust (MSVC), Visual Studio Build Tools with C++ and Inno Setup 6.
 
