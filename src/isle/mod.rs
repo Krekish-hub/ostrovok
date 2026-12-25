@@ -31,6 +31,7 @@ mod games;
 mod hours;
 mod mods;
 mod meet;
+mod mixer;
 mod gear;
 mod home;
 mod launch;
@@ -169,10 +170,12 @@ enum Tab {
     Focus,
     Clip,
     Jot,
+    /// Громкость программ.
+    Loud,
     /// Знакомство: без шапки и не из настроек.
     Meet,
 }
-const TABS: [Tab; 22] = [Tab::Start, Tab::Home, Tab::Music, Tab::Timer, Tab::Shelf, Tab::Notes, Tab::Settings, Tab::Look, Tab::Pet, Tab::Wall, Tab::Dock, Tab::Alerts, Tab::Rings, Tab::Report, Tab::Sky, Tab::Games, Tab::Mods, Tab::Hours, Tab::Focus, Tab::Clip, Tab::Jot, Tab::Meet];
+const TABS: [Tab; 23] = [Tab::Start, Tab::Home, Tab::Music, Tab::Timer, Tab::Shelf, Tab::Notes, Tab::Settings, Tab::Look, Tab::Pet, Tab::Wall, Tab::Dock, Tab::Alerts, Tab::Rings, Tab::Report, Tab::Sky, Tab::Games, Tab::Mods, Tab::Hours, Tab::Focus, Tab::Clip, Tab::Jot, Tab::Loud, Tab::Meet];
 
 impl Tab {
     /// Открывается из настроек: в шапке горят они.
@@ -203,6 +206,7 @@ impl Tab {
             Tab::Focus => t!("Фокус", "Focus"),
             Tab::Clip => t!("Буфер обмена", "Clipboard"),
             Tab::Jot => t!("Заметки", "Notes"),
+            Tab::Loud => t!("Громкость", "Volume"),
             Tab::Meet => t!("Знакомство", "Introduction"),
         }
     }
@@ -547,6 +551,7 @@ pub struct Isle {
     clip: clip::Clip,
     jot: jot::Jot,
     meet: meet::Meet,
+    mixer: mixer::Mixer,
     shot: shot::Card,
 
     pet: Pet,
@@ -575,7 +580,7 @@ impl Isle {
             ui: Ui::default(), pics: Default::default(), grab: None, glow: (0, Tw::at(0.0)), sensing: false, keep: keep.clone(), lite: false, strain: Default::default(), hover: false, press: Tw::at(1.0), down: None, lit: Tw::at(0.0), veil: Tw::at(1.0), mouse: (0.0, 0.0),
             clock: Roll::default(), left: Roll::default(), date: String::new(), feast: None, vals: Vec::new(), charging: Vec::new(), names: HashMap::new(), rings: None, sys: Value::Null, ring: (Tw::at(0.0), GOOD), timer: None, hand: Tw::at(100.0),
             media: false, playing: false, alive: false, cover: None, bars: [0.2; 4], peak: 1.0, hearing: false,
-            pops: Default::default(), tune: Default::default(), house: Default::default(), loud: Default::default(), launch: Default::default(), shelf: Default::default(), opts: Default::default(), knobs: Default::default(), yard: Default::default(), events: Default::default(), sky: Default::default(), games: Default::default(), hours: Default::default(), mods: Default::default(), focus: Default::default(), clip: Default::default(), jot: Default::default(), meet: Default::default(), shot: Default::default(),
+            pops: Default::default(), tune: Default::default(), house: Default::default(), loud: Default::default(), launch: Default::default(), shelf: Default::default(), opts: Default::default(), knobs: Default::default(), yard: Default::default(), events: Default::default(), sky: Default::default(), games: Default::default(), hours: Default::default(), mods: Default::default(), focus: Default::default(), clip: Default::default(), jot: Default::default(), meet: Default::default(), mixer: Default::default(), shot: Default::default(),
             pet: Pet::new("cloud", "none"), pet_on: true, out: false, love: Map::new(), stroked: (0.0, 0.0), played: -9.0, tapped: -9.0, luck: 0x9e3779b9 ^ std::process::id(),
             #[cfg(any(debug_assertions, test))]
             fixed: None,
@@ -780,6 +785,7 @@ impl Isle {
         self.tune_scene();
         self.launch_scene(self.scene == Open && self.tab == Tab::Start);
         self.sky_scene();
+        self.mixer_scene();
         self.knobs_scene();
         self.games_scene();
         self.hours_scene();
@@ -814,6 +820,7 @@ impl Isle {
             Tab::Focus => self.focus_tall(),
             Tab::Clip => self.clip_tall(),
             Tab::Jot => self.jot_tall(),
+            Tab::Loud => self.mixer_tall(),
             Tab::Meet => self.meet_tall(),
             Tab::Music => 190.0,
             // на странице было 120: строка со звуком внизу не помещалась
@@ -992,6 +999,7 @@ impl Isle {
                 _ if self.open && (matches!(here, Tab::Settings | Tab::Mods) || here == Tab::Look && tab == Tab::Rings) => self.trail.push(here),
                 Tab::Focus | Tab::Jot => self.trail = vec![Tab::Timer],
                 Tab::Clip => self.trail = vec![if self.open && here == Tab::Shelf { Tab::Shelf } else { Tab::Home }],
+                Tab::Loud => self.trail = vec![if self.open && here == Tab::Music { Tab::Music } else { Tab::Home }],
                 _ if self.open && here == Tab::Home => self.trail = vec![Tab::Home],
                 Tab::Rings => self.trail = vec![Tab::Settings, Tab::Look],
                 _ => self.trail = vec![Tab::Settings],
@@ -1498,6 +1506,7 @@ impl Isle {
         match self.pop {
             Some(Note) => self.show(Tab::Notes),
             Some(Power) => self.show(Tab::Home),
+            Some(Vol) => self.show(Tab::Loud),
             Some(Done) if self.jot_size().is_some() => self.jot_body(),
             Some(Done) => self.focus_body(),
             Some(Live) => self.events_open(),
@@ -1617,6 +1626,7 @@ impl Isle {
     fn scrolled(&mut self, k: Key, d: f32) {
         match k.0 {
             Part::Launch => self.launch_scroll(k, d),
+            Part::Loud => self.mixer_scroll(d),
             Part::Shelf => self.shelf_scroll(k, d),
             Part::Options => self.knobs_scroll(d),
             Part::Yard => self.yard_scroll(k, d),
@@ -1695,6 +1705,7 @@ impl Isle {
                 self.ask(json!({"t": "style", "open": v["paths"][0]}));
             }
             "style" => self.style_heard(v),
+            "mixer" => self.mixer_heard(v),
             "drop" => {
                 (self.shelf.hint, self.near, self.over) = (false, false, false);
                 if self.pop != Some(Done) {
@@ -1830,7 +1841,7 @@ impl Isle {
         if self.scene == Open || self.views[Open as usize].busy(now) {
             busy |= self.pages.iter().any(|v| v.busy(now));
         }
-        busy |= self.pops_step(dt) | self.tune_step(dt) | self.home_step(dt) | self.launch_step(dt) | self.shelf_step(dt) | self.options_step(dt) | self.knobs_step(dt) | self.yard_step(dt) | self.events_step(dt) | self.games_step(dt) | self.hours_step(dt) | self.mods_step(dt) | self.focus_step(dt) | self.clip_step(dt) | self.jot_step(dt) | self.shot_step(dt) | self.meet_step(dt);
+        busy |= self.pops_step(dt) | self.tune_step(dt) | self.home_step(dt) | self.launch_step(dt) | self.shelf_step(dt) | self.options_step(dt) | self.knobs_step(dt) | self.yard_step(dt) | self.events_step(dt) | self.games_step(dt) | self.hours_step(dt) | self.mods_step(dt) | self.focus_step(dt) | self.clip_step(dt) | self.jot_step(dt) | self.shot_step(dt) | self.meet_step(dt) | self.mixer_step(dt);
         let (a, b) = (self.dye.0, self.dye.1);
         if (self.look.bg, self.look.main, self.look.shelf) != (b.bg, b.main, b.shelf) {
             let k = self.dye.2.x(now);

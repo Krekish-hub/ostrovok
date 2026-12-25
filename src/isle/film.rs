@@ -61,8 +61,8 @@ fn rich(name: &'static str) -> Option<Film> {
     f.tell(json!({"t": "sense", "temp": 61, "gpu": 40, "fan": 35, "vram": 52, "disk": 47}));
     f.tell(json!({"t": "mouse", "v": 60, "name": "MX"}));
     f.tell(json!({"t": "phones", "v": 45, "name": "WH"}));
-    f.tell(json!({"t": "vol", "v": 0.45}));
-    f.tell(json!({"t": "bright", "v": 0.7}));
+    f.tell(json!({"t": "vol", "v": 45}));
+    f.tell(json!({"t": "bright", "v": 70}));
     f.tell(json!({"t": "sky", "state": "ok", "v": -12, "feel": -17, "code": 73, "day": true, "wind": 4, "place": "Oslo", "at": unix(),
         "hours": [{"h": 15, "v": -12, "code": 73, "day": true}, {"h": 16, "v": -13, "code": 3, "day": false}, {"h": 17, "v": -13, "code": 61, "day": false}, {"h": 18, "v": -13, "code": 0, "day": false}, {"h": 19, "v": -13, "code": 95, "day": false}, {"h": 20, "v": -14, "code": 45, "day": false}],
         "days": [{"d": 5, "max": -9, "min": -14, "code": 71}, {"d": 6, "max": 0, "min": -3, "code": 0}, {"d": 0, "max": 2, "min": -3, "code": 61}, {"d": 1, "max": 3, "min": -1, "code": 3}]}));
@@ -90,6 +90,15 @@ fn pages(name: &'static str) -> Option<Vec<String>> {
             f.tell(json!({"t": "apps", "list": [{"id": "a", "name": "Paint"}, {"id": "b", "name": "Word"}, {"id": "c", "name": "Zoom"}]}));
         }
         f.shot(&format!("page-{}", format!("{t:?}").to_lowercase()));
+        if t == Tab::Loud {
+            let app = |name: &str, v: u32, mute: bool, on: bool| json!({"id": name, "name": name, "v": v, "mute": mute, "on": on});
+            f.tell(json!({"t": "mixer", "list": []}));
+            f.shot("loud-none");
+            let list = [app("Counter-Strike 2", 34, false, true), app("Discord", 100, false, true), app("Google Chrome", 60, true, true), app("Spotify", 72, false, false), app(t!("Звуки Windows", "Windows sounds"), 100, false, false)];
+            f.tell(json!({"t": "mixer", "list": list}));
+            f.tell(json!({"t": "mixer", "lvl": [80, 35, 0, 0, 0]}));
+            f.shot("loud-apps");
+        }
     }
     Some(f.cut)
 }

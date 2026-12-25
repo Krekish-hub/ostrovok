@@ -130,6 +130,11 @@ impl Ui {
         self.tws.insert((key, slot), Tw::at(x));
     }
 
+    /// Где плавное число сейчас.
+    pub fn seen(&self, key: Key, slot: u8) -> f32 {
+        self.tws.get(&(key, slot)).map_or(0.0, |t| t.x(self.now))
+    }
+
     /// Насколько кнопка под курсором, от 0 до 1.
     pub fn warm(&mut self, key: Key) -> f32 {
         let on = self.over == Some(key) && self.held.is_none_or(|h| h == key);
@@ -275,6 +280,8 @@ impl Isle {
     fn about(&self, k: Key) -> Option<&'static str> {
         Some(match (k.0, k.1, k.2) {
             (Part::Nav, "tab", n) if [Tab::Start, Tab::Notes, Tab::Settings].contains(&TABS[n]) => TABS[n].name(),
+            (Part::Loud, "mixer", _) => t!("Громкость программ", "App volume"),
+            (Part::Loud, "one", n) => return self.mixer_about(n),
             (Part::Loud, "mute", _) => if self.loud.mute { t!("Включить звук", "Unmute") } else { t!("Выключить звук", "Mute") },
             (Part::Home, "rings" | "cell", _) => t!("Выбрать, что показывать", "Choose what to show"),
             (Part::Launch, "power", _) => t!("Выключить или перезагрузить", "Shut down or restart"),

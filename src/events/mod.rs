@@ -16,7 +16,7 @@ use windows::Win32::System::Threading::*;
 use windows::Win32::UI::WindowsAndMessaging::IsWindow;
 
 pub mod loads;
-mod mic;
+pub mod mic;
 mod pace;
 pub mod word;
 
@@ -80,7 +80,7 @@ pub fn told(text: &str) {
 }
 
 /// Название программы: из свойств файла, а без него имя файла.
-fn app_name(exe: &str) -> String {
+pub fn app_name(exe: &str) -> String {
     tasks::describe(exe).filter(|n| n.chars().count() <= 40).unwrap_or_else(|| start::stem(exe))
 }
 

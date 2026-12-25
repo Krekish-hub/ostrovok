@@ -7,6 +7,7 @@ const CONE: &str = "M4 9.5v5h3.5L12 18.5v-13L7.5 9.5z";
 const OFF: &str = "m16 9.5 5 5M21 9.5l-5 5";
 const NEAR: &str = "M15.5 9.2a4 4 0 0 1 0 5.6";
 const FAR: &str = "M18.2 6.5a8 8 0 0 1 0 11";
+const MIXER: &str = "M6 4v9M6 17.500V20M12 4v3M12 11.500V20M18 4v9M18 17.500V20O6 15.250 2.250O12 9.250 2.250O18 15.250 2.250";
 const RAYS: &str = "M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6 7 7M17 17l1.4 1.4M18.4 5.6 17 7M7 17l-1.4 1.4";
 
 const NUM: S = TEXT.bold().num().show();
@@ -69,12 +70,20 @@ impl Isle {
         self.live = true;
     }
 
-    pub(super) fn loud_click(&mut self, _: Key) {
+    pub(super) fn loud_click(&mut self, k: Key) {
+        match k.1 {
+            "mixer" => return self.show(Tab::Loud),
+            "one" => return self.mixer_click(k.2),
+            _ => {}
+        }
         self.loud.mute = !self.loud.mute;
         self.ask(json!({"t": "mute", "on": self.loud.mute}));
     }
 
     pub(super) fn loud_slid(&mut self, k: Key, x: f32, done: bool) {
+        if k.1 == "app" {
+            return self.mixer_slid(k.2, x, done);
+        }
         self.loud.held = !done;
         let v = (x * 100.0).round();
         if !done {
@@ -202,8 +211,21 @@ impl Isle {
         // строка стоит не на целой точке: полоса и значок иначе были бы мутными
         let top = p.snap(a.y.round());
         self.speaker(p, (a.x + 10.0, top + 11.0), if over { INK } else { DIM });
-        self.bar(p, Key(Part::Loud, "vol", 1), r(a.x + 32.0, top, a.w - 70.0, 22.0));
-        self.amount(p, a.right(), y, false);
+        self.bar(p, Key(Part::Loud, "vol", 1), r(a.x + 32.0, top, a.w - 96.0, 22.0));
+        self.amount(p, a.right() - 26.0, y, false);
+        // отсюда к громкости каждой программы
+        self.round(p, Key(Part::Loud, "mixer", 0), r(a.right() - 22.0, top - 1.0, 24.0, 24.0), MIXER, 16.0, 1.9, DIM);
+    }
+
+    /// Тот же динамик кнопкой: без звука и обратно.
+    pub(super) fn speaker_button(&mut self, p: &mut Paint, a: R) {
+        let key = Key(Part::Loud, "mute", 1);
+        self.ui.hit(a, key, Kind::Push);
+        let (hot, k) = (self.ui.warm(key), self.ui.sink(key, 0.9));
+        p.push(a.mid(), (k, k), (0.0, 0.0));
+        p.fill(a, a.h / 2.0, crate::paint::mix(FILL, 0xffffff2e, hot));
+        self.speaker(p, a.mid(), INK);
+        p.pop();
     }
 
     /// Такая же строка яркости.
@@ -211,7 +233,7 @@ impl Isle {
         let a = R { w: a.w - self.clip_room(), ..a };
         let (y, top) = (a.y + 11.0, p.snap(a.y.round()));
         self.sun(p, (a.x + 10.0, top + 11.0), DIM);
-        self.bar(p, Key(Part::Loud, "bright", 1), r(a.x + 32.0, top, a.w - 70.0, 22.0));
-        self.amount(p, a.right(), y, true);
+        self.bar(p, Key(Part::Loud, "bright", 1), r(a.x + 32.0, top, a.w - 96.0, 22.0));
+        self.amount(p, a.right() - 26.0, y, true);
     }
 }

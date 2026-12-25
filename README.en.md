@@ -6,6 +6,7 @@ Ostrovok (Russian “Островок”, “little island”) is a free, open s
 
 ## What it does
 - Capsule: clock, music controls, volume and brightness, timer, notifications, download progress, a microphone switch during calls, weather
+- A volume slider for every app that plays sound: turn a game down and a call up. The page opens from the three-slider button next to the volume
 - Battery level of wireless mice, keyboards and headsets: Bluetooth ones, and many models with their own USB receiver (Logitech, Razer, SteelSeries, HyperX, AJAZZ and others). Ostrovok only asks known models for the battery level and link state and never changes device settings. Only an AJAZZ mouse has been tested on real hardware
 - Shelf: drop files on the capsule and drag them out later
 - Launcher: apps, open windows, files and Windows settings, a calculator, a unit converter (“10 km in miles”) and timers (“timer 5 min”)
