@@ -334,8 +334,11 @@ impl Isle {
             }
         }
         let wide = (a.w - 32.0) / 5.0;
-        for (n, (_, name)) in READY.into_iter().enumerate() {
-            self.pill(p, key("ready", n), r(a.x + (wide + 8.0) * n as f32, a.y + 66.0, wide, 36.0), &name, PLAIN);
+        for (n, (mins, name)) in READY.into_iter().enumerate() {
+            // набранное время светлее: видно, что пустит «Старт»
+            let on = self.ui.tw(key("ready", n), 4, (timer.is_none() && mins == self.mins()) as u8 as f32, 0.25, EASE);
+            let how = Skin { bg: mix(FILL, 0x5a5a61ff, on), hot: mix(PLAIN.hot, 0x6a6a72ff, on), ..PLAIN };
+            self.pill(p, key("ready", n), r(a.x + (wide + 8.0) * n as f32, a.y + 66.0, wide, 36.0), &name, how);
         }
         let asks = self.ui.tw(key("start", 0), 3, self.focus_asks(Part::Home) as u8 as f32, 0.2, EASE);
         for (text, c, seen) in [(t!("Звук, когда время выйдет", "A sound when the time is up"), INK, 1.0 - 2.0 * asks), (t!("Нажмите ещё раз: таймер заменит фокус", "Press again: the timer replaces focus"), AMBER, 2.0 * asks - 1.0)] {
