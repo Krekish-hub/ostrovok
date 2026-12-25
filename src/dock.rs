@@ -4,7 +4,7 @@ use crate::sys::Pace;
 use crate::{bar, start, tasks, tray, Hit};
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::{Mutex, OnceLock};
 use std::thread::sleep;
@@ -14,6 +14,7 @@ use windows::Win32::Foundation::*;
 use windows::Win32::Globalization::LCIDToLocaleName;
 use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST};
 use windows::Win32::System::Com::*;
+use windows::Win32::System::SystemInformation::GetTickCount;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -39,6 +40,8 @@ pub enum Cmd {
 
 /// Где панель ловит мышь, в пикселях экрана.
 pub static AREA: Mutex<Hit> = Mutex::new(Hit { left: 0, top: 0, right: 0, bottom: 0 });
+/// Питомец на верхнем краю панели: у него своё место, чтобы щелчки рядом с ним уходили окнам.
+pub static PET: Mutex<Hit> = Mutex::new(Hit { left: 0, top: 0, right: 0, bottom: 0 });
 pub static ON: AtomicBool = AtomicBool::new(false);
 /// Панель под игрой, и свободного экрана для неё нет.
 pub static HIDDEN: AtomicBool = AtomicBool::new(false);
@@ -61,8 +64,13 @@ pub fn stir() {
     }
 }
 
+/// Когда курсор двигали последний раз, по часам `GetTickCount`.
+pub static MOVED: AtomicU32 = AtomicU32::new(0);
+
 /// Отдельный поток: внутри ли курсор. Пока он снаружи, окно панели прозрачно для нажатий.
 pub fn watch_cursor() {
+    let tick = || MOVED.store(unsafe { GetTickCount() }, Ordering::Relaxed);
+    let mut was = POINT { x: i32::MIN, y: 0 };
     let mut inside = false;
     let mut down: Option<Instant> = None;
     let mut pace = Pace::default();
@@ -72,20 +80,24 @@ pub fn watch_cursor() {
             if std::mem::take(&mut inside) {
                 bar::tell(json!({"t": "hover", "on": false}));
             }
+            tick();
             sleep(Duration::from_millis(600));
             continue;
         }
         let mut c = POINT::default();
         if unsafe { GetCursorPos(&mut c) }.is_ok() {
+            if std::mem::replace(&mut was, c) != c {
+                tick();
+            }
             let within = |a: Hit| c.x >= a.left && c.x < a.right && c.y >= a.top && c.y < a.bottom;
             let pressed = unsafe { GetAsyncKeyState(VK_LBUTTON.0 as i32) } < 0;
             let edge = HIDE.load(Ordering::Relaxed) && within(*EDGE.lock().unwrap());
             down = if edge && !pressed { down.or(Some(Instant::now())) } else { None };
             // мимолётное касание края панель не выдвигает
-            let now = within(*AREA.lock().unwrap()) || edge && (inside || down.is_some_and(|d| d.elapsed() > Duration::from_millis(120)));
+            let now = within(*AREA.lock().unwrap()) || within(*PET.lock().unwrap()) || edge && (inside || down.is_some_and(|d| d.elapsed() > Duration::from_millis(120)));
             if now != inside && !pressed {
                 inside = now;
-                bar::tell(json!({"t": "hover", "on": now, "x": c.x}));
+                bar::tell(json!({"t": "hover", "on": now, "x": c.x, "y": c.y}));
             }
         }
         if down.is_some() {

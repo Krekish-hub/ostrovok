@@ -3,8 +3,8 @@ use super::ui::{fade, say, Key, Kind, Part, PLAIN};
 use super::*;
 use crate::paint::{r, Align, R, S, TEXT};
 
-const KINDS: [&str; 10] = ["cloud", "cat", "fox", "goat", "billy", "penguin", "slime", "ghost", "robot", "owl"];
-const WEARS: [&str; 6] = ["none", "hat", "bow", "crown", "cap", "glasses"];
+pub(super) const KINDS: [&str; 10] = ["cloud", "cat", "fox", "goat", "billy", "penguin", "slime", "ghost", "robot", "owl"];
+pub(super) const WEARS: [&str; 6] = ["none", "hat", "bow", "crown", "cap", "glasses"];
 
 /// Подпись плитки на странице питомца.
 pub(super) fn about(name: &str, n: usize) -> Option<&'static str> {
@@ -14,6 +14,7 @@ pub(super) fn about(name: &str, n: usize) -> Option<&'static str> {
         "trick" => "Покажет, что умеет",
         "desk" => "Гуляет по столу под окнами программ",
         "roam" => return ROAM.get(n).map(|t| t.2),
+        "walk" => "Выходит погулять на док",
         _ => return None,
     })
 }
@@ -262,13 +263,29 @@ impl Isle {
             "trick" => self.trick(),
             "pet" => self.show_pet(!self.pet_on),
             "desk" => {
-                self.store("pet.desk", json!(!self.flag("pet.desk", false)));
+                let on = !self.flag("pet.desk", false);
+                self.store("pet.desk", json!(on));
+                // питомец один: либо по столу, либо по доку
+                if on && self.flag("pet.walk", false) {
+                    self.store("pet.walk", json!(false));
+                    self.share();
+                }
                 if !self.pet_on {
                     self.show_pet(true);
                 }
                 self.roam();
             }
             "roam" => self.ask(json!({"t": "roam", "do": ROAM[k.2.min(ROAM.len() - 1)].0})),
+            "walk" => {
+                let on = !self.flag("pet.walk", false);
+                self.store("pet.walk", json!(on));
+                if on && self.flag("pet.desk", false) {
+                    self.store("pet.desk", json!(false));
+                    self.roam();
+                }
+                self.hop(9.0, 1.2);
+                self.share();
+            }
             "kind" => {
                 let id = KINDS[k.2.min(KINDS.len() - 1)];
                 if !self.pet_on {
@@ -280,6 +297,7 @@ impl Isle {
                 self.store("pet.id", json!(id));
                 self.pet.dress(id, &self.pet.wear.clone());
                 self.roam();
+                self.share();
                 self.wake();
                 self.smile(1.2);
                 if !self.still {
@@ -292,6 +310,7 @@ impl Isle {
                 self.store("pet.wear", json!(id));
                 self.pet.dress(&self.pet.id.clone(), id);
                 self.roam();
+                self.share();
                 self.hop(7.0, 1.1);
                 if !self.still {
                     self.pet.wear_on(now);
@@ -306,6 +325,7 @@ impl Isle {
         self.pet_on = on;
         self.store("pet", json!(on));
         self.roam();
+        self.share();
         self.go();
         self.wake();
     }
@@ -432,6 +452,15 @@ impl Isle {
             let on = self.ui.tw(Key(Part::Yard, "love", n), 0, (n < love) as u8 as f32, 0.4, EASE);
             p.text("♥", TEXT, r(hx, a.y + 10.6, 30.0, 20.0), mix(0xffffff2e, 0xff6fa8ff, on));
             hx += heart;
+        }
+        // гулять есть где, только если внизу стоит док
+        if self.bar_mode() == "dock" {
+            let (right, y) = (a.right() - 12.0, a.y + 20.0);
+            let deaf = self.ui.deaf;
+            self.ui.deaf |= !self.pet_on;
+            self.switch(p, Key(Part::Yard, "walk", 0), (right, y), self.pet_on && self.flag("pet.walk", false));
+            self.ui.deaf = deaf;
+            say(p, "Гуляет по доку", S { align: Align::Right, ..TEXT.size(120) }, r(right - 148.0, y - 10.0, 100.0, 20.0), DIM);
         }
         let tip = if self.pet_on { "Гладьте курсором или возьмите мышью" } else { "Питомец спрятан" };
         p.text(tip, TEXT.size(120), r(x, a.y + 32.05, 232.0, 16.0), DIM);
@@ -588,6 +617,11 @@ mod tests {
         assert!(!i.pet.on);
         assert_eq!(tap(&mut i, "pet", 0)[0]["on"], true);
         assert!(i.pet.on && i.w.to == wide);
+        // питомец один: пошёл по доку, значит, ушёл со стола, и наоборот
+        assert_eq!(tap(&mut i, "walk", 0)[0]["on"], false);
+        assert!(i.flag("pet.walk", false) && !i.flag("pet.desk", false));
+        assert_eq!(tap(&mut i, "desk", 0)[0]["on"], true);
+        assert!(!i.flag("pet.walk", false) && i.flag("pet.desk", false));
     }
 
     #[test]

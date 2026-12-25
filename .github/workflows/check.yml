@@ -7,7 +7,7 @@ on:
 permissions:
   contents: read
 jobs:
-  check:
+  tests:
     runs-on: windows-latest
     timeout-minutes: 30
     defaults:
@@ -19,11 +19,19 @@ jobs:
           persist-credentials: false
       - name: Тесты
         run: cargo test --release --locked
+  setup:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
       - name: Программа
-        if: ${{ !cancelled() }}
         run: cargo build --release --locked
       - name: Установщик
-        if: ${{ !cancelled() }}
         run: |
           $v = (Select-String -Path Cargo.toml -Pattern '^version = "(\d+\.\d+\.\d+)"').Matches[0].Groups[1].Value
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"

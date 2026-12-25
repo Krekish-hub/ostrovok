@@ -28,6 +28,8 @@ Nothing here happens without you turning it on, and every item can be turned off
 - the Win key opens Ostrovok’s launcher;
 - Ostrovok’s task manager opens instead of the Windows one.
 
+The installer also registers the `.ostrov` file type, a small file with Ostrovok’s look that you can share. The uninstaller removes it.
+
 Ostrovok requests administrator rights for one action at a time, and Windows asks you each time: replacing Task Manager, changing a startup entry that belongs to all users, ending a process that runs with such rights, or opening a program as administrator.
 
 ## Privacy
@@ -49,7 +51,7 @@ Only files built from this repository are signed: `ostrovok.exe` and the install
 ## Build
 ```
 cargo build --release
-ISCC /DAppVersion=2.3.1 installer\ostrovok.iss
+ISCC /DAppVersion=2.4.0 installer\ostrovok.iss
 ```
 You need Rust (MSVC), Visual Studio Build Tools with C++ and Inno Setup 6.
 

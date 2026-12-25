@@ -79,6 +79,7 @@ impl View {
         let t = self.time();
         p.push((0.0, 0.0), (1.0, 1.0), (0.0, (1.0 - self.slide.x) * 100.0));
         self.panel(&mut p, &t, now);
+        self.walker(&mut p, now);
         self.snowfall(&mut p);
         self.hint(&mut p);
         for what in POPS {
@@ -87,13 +88,15 @@ impl View {
             }
         }
         p.pop();
+        #[cfg(debug_assertions)]
+        self.back.iter().for_each(|c| p.under(*c));
         p.end().ok()?;
         self.p = Some(p);
         // часы идут сами: просыпаемся ровно со сменой минуты, а с открытым календарём секунды
         let left = if self.leaf(Pop::Cal).on { 1000 - t.ms } else { 60_000 - t.sec * 1000 - t.ms };
         let blink = self.blink().into_iter().chain(self.slow.then_some(Duration::from_millis(33)));
         let next = self.fixed.is_none().then(|| blink.fold(Duration::from_millis(left as u64 + 4), Duration::min));
-        self.soon = next.into_iter().chain(self.snow.flows.then_some(Duration::from_millis(15))).min().map(|d| now + d);
+        self.soon = next.into_iter().chain(self.snow.flows.then_some(Duration::from_millis(15))).chain(self.walk.slight.then_some(Duration::from_millis(40))).min().map(|d| now + d);
         Some(())
     }
 
@@ -155,7 +158,7 @@ impl View {
                 p.fill(r(x - w / 2.0, self.tall - 14.0 - h / 2.0, w, h), 2.0, tone);
             }
         }
-        let hop = i.hop.map_or(0.0, |t| ((now - t).as_secs_f32() / HOP).fract() * std::f32::consts::PI).sin() * 26.0;
+        let hop = i.leap(now);
         let k = i.s * (0.4 + 0.6 * i.a) * (1.0 + 0.1 * i.lift + 0.12 * i.take) * if into { 0.6 } else { 1.0 };
         let k = if (k - 1.0).abs() < 0.0005 { 1.0 } else { k };
         p.push((x, base), (k, k), (0.0, -(hop + i.lift * 9.0 + i.hot * 4.0)));
@@ -226,7 +229,8 @@ impl View {
         let e = 12.5 / self.z;
         let s = TEXT.size((e * 10.0).round() as u16);
         let w = (p.wide(&self.tip.text, s) + e * 1.8).min(e * 24.0);
-        let a = r(self.tip_at(w), self.tip.y - e * 2.1, w, e * 2.1);
+        self.tip.w = w;
+        let a = r(self.tip_at(w), self.tip.y - e * 2.1 - self.walk_raise(), w, e * 2.1);
         p.alpha = k;
         p.cast(r(a.x + 4.0, a.y + 8.0, a.w - 8.0, a.h - 8.0), e * 0.9 - 4.0, 8.0, 0.67);
         p.fill(a, e * 0.9, 0x0b0b0ef5);
@@ -235,7 +239,7 @@ impl View {
         p.alpha = 1.0;
     }
 
-    fn tip_at(&self, w: f32) -> f32 {
+    pub(super) fn tip_at(&self, w: f32) -> f32 {
         (self.tip.x - w / 2.0).min(self.w - w - 4.0).max(4.0)
     }
 

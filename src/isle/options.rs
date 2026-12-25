@@ -11,8 +11,8 @@ const LOADS: &str = "*downloads";
 const BARS: [&str; 3] = ["win", "none", "dock"];
 
 /// Живые обои: имя для программы, подпись и рисунок в клетке 120 на 64. Толщина 0: заливка.
-type Art = &'static [(&'static str, C, f32)];
-const WALLS: [(&str, &str, Art); 6] = [
+pub(super) type Art = &'static [(&'static str, C, f32)];
+pub(super) const WALLS: [(&str, &str, Art); 6] = [
     ("none", "Обои Windows", &[
         ("M0 0H120V64H0Z", 0x2a5bd7ff, 0.0),
         ("M20 64C30 20 60 10 74 30C88 50 66 60 74 64Z", 0x4d86ffff, 0.0),
@@ -184,8 +184,9 @@ impl Isle {
                 self.ask(json!({"t": k.1}));
                 self.shut();
             }
-            "bg" | "acc" | "size" | "round" | "light" | "move" => self.reskin(k.1, n),
+            "bg" | "acc" | "size" | "form" | "round" | "light" | "move" => self.reskin(k.1, n),
             "rest" => self.rest_pick(n),
+            "style" => self.style_send(),
             "wall" => {
                 let id = WALLS[n.min(WALLS.len() - 1)].0;
                 if self.whole("wall")["id"] != id {
@@ -395,7 +396,7 @@ impl Isle {
 
     pub(super) fn look_page(&mut self, p: &mut Paint, a: R) {
         let look = self.whole("look");
-        let row = |n: f32| r(a.x, a.y + 28.5 * n, a.w, 28.5);
+        let row = |n: f32| r(a.x, a.y + 28.0 * n, a.w, 28.0);
         // последняя точка: цвет от обоев
         let own = self.paints();
         let (mut bg, mut acc) = (BG.to_vec(), ACC.to_vec());
@@ -404,10 +405,19 @@ impl Isle {
         self.colors(p, row(0.0), "bg", "Цвет островка", &bg, Isle::chosen(&look, "bg", AUTO + 1, 0));
         self.colors(p, row(1.0), "acc", "Цвет кнопок", &acc, Isle::chosen(&look, "acc", AUTO + 1, 0));
         self.choice(p, row(2.0), "size", "Размер", &["Обычный", "Больше", "Большой"], Isle::chosen(&look, "size", 3, 0));
-        self.choice(p, row(3.0), "round", "Углы", &["Круглые", "Мягкие"], Isle::chosen(&look, "round", 2, 0));
+        // форма и углы про одно и то же, им хватает одной строки
+        let (own, ends) = (row(3.0), Isle::own("form"));
+        self.label(p, own, "Форма");
+        self.seg(p, ends, (own.x + 180.0, own.mid().1), &["Капсула", "Вырез"], Isle::chosen(&look, "form", 2, 0));
+        self.label(p, r(own.right() - 172.0, own.y, 44.0, own.h), "Углы");
+        self.seg(p, Isle::own("round"), (own.right(), own.mid().1), &["Круглые", "Мягкие"], Isle::chosen(&look, "round", 2, 0));
         self.choice(p, row(4.0), "light", "Свет под мышкой", &["Нет", "Слабый", "Яркий"], Isle::chosen(&look, "light", 3, 1));
         self.choice(p, row(5.0), "move", "Движение", &["Ровное", "Живое", "Упругое"], Isle::chosen(&look, "move", 3, 1));
         self.rest_row(p, row(6.0));
+        let own = row(7.0);
+        self.label(p, own, "Весь вид одним файлом");
+        let w = p.exact("Отдать другу", TEXT) + 24.0;
+        self.pill(p, Isle::own("style"), r(own.right() - w, own.y + 2.0, w, 26.0), "Отдать другу", PLAIN);
     }
 
     pub(super) fn wall_page(&mut self, p: &mut Paint, a: R) {

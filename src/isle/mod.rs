@@ -12,21 +12,23 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use windows::Win32::Foundation::HWND;
 
 mod after;
-mod anim;
+pub mod anim;
 mod cover;
 mod draw;
 mod events;
+mod frost;
 mod gear;
 mod home;
 mod launch;
 mod loud;
 mod options;
-mod pet;
+pub mod pet;
 mod pops;
 mod rest;
 pub mod roam;
 mod shelf;
 mod sky;
+pub mod style;
 mod tune;
 mod ui;
 mod window;
@@ -69,6 +71,8 @@ struct Look {
     shelf: C,
     /// Во сколько раз углы острее обычных.
     round: f32,
+    /// Прирос к верхнему краю экрана, как вырез у ноутбука.
+    notch: bool,
     light: C,
     /// Характер пружины: жёсткость и трение, когда растёт и когда сжимается.
     moves: [(f32, f32); 2],
@@ -77,6 +81,9 @@ struct Look {
 /// Цвета островка и кнопок, между которыми выбирают в настройках. Первый цвет кнопок значит «как есть».
 const BG: [C; 6] = [0x000000ff, 0x18191eff, 0x0c1533ff, 0x20112fff, 0x0a2019ff, 0x0b0b0fbd];
 const ACC: [C; 6] = [GOOD, 0x5b9dffff, 0xa98bffff, 0xff7eb6ff, 0xffa04dff, 0x3fcfc0ff];
+
+/// Стекло в `BG`.
+const GLASS: usize = 5;
 
 /// Выбран цвет от обоев: в обоих списках он идёт за готовыми.
 const AUTO: usize = 6;
@@ -92,6 +99,7 @@ impl Look {
             main: acc.unwrap_or(GOOD),
             shelf: acc.unwrap_or(0x6ea8ffff),
             round: if n("round", 0) == 1 { 0.58 } else { 1.0 },
+            notch: n("form", 0) == 1,
             light: LIGHT.get(n("light", 1)).copied().unwrap_or(LIGHT[1]),
             moves: MOVES.get(n("move", 1)).copied().unwrap_or(MOVES[1]),
         }
@@ -409,6 +417,12 @@ pub struct Isle {
     /// Краски от картинки рабочего стола и откуда к новым цветам переходим.
     tint: Tint,
     dye: (Look, Look, Tw),
+    /// Насколько островок прирос к краю экрана: 0 капсула, 1 вырез.
+    edge: Tw,
+    /// Размытый фон под прозрачным островком.
+    frost: Option<frost::Frost>,
+    /// Стекла не будет: старая Windows или прозрачность выключена.
+    clear: bool,
     w: Spring,
     tall: Spring,
     round: Spring,
@@ -498,7 +512,7 @@ impl Isle {
     fn new(h: HWND, spot: Spot, keep: &Map<String, Value>, act: Box<dyn Fn(Value) + Send>, still: bool) -> Isle {
         let mut me = Isle {
             h, spot, act, still, born: Instant::now(), now: 0.0, last: 0.0, p: None, live: true, easy: 1, calm: 1, shown: false, solid: false, due: Vec::new(),
-            look: Look::read(&Value::Null, tint::GRAY), tint: tint::GRAY, dye: (Look::read(&Value::Null, tint::GRAY), Look::read(&Value::Null, tint::GRAY), Tw::at(1.0)), w: Spring::at(140.0), tall: Spring::at(34.0), round: Spring::at(17.0), sat: Spring::at(0.0), force: (260.0, 23.0),
+            look: Look::read(&Value::Null, tint::GRAY), tint: tint::GRAY, dye: (Look::read(&Value::Null, tint::GRAY), Look::read(&Value::Null, tint::GRAY), Tw::at(1.0)), edge: Tw::at(0.0), frost: None, clear: !frost::allowed(), w: Spring::at(140.0), tall: Spring::at(34.0), round: Spring::at(17.0), sat: Spring::at(0.0), force: (260.0, 23.0),
             scene: Idle, tab: Tab::Home, from: Tab::Settings, open: false, pop: None, near: false, over: false, views: SCENES.map(|s| View::new(s == Idle)), pages: TABS.map(|t| Page::new(t == Tab::Home)),
             ui: Ui::default(), pics: Default::default(), grab: None, glow: (0, Tw::at(0.0)), sensing: false, keep: keep.clone(), lite: false, slow: (0, 0, 0.0), hover: false, press: Tw::at(1.0), down: None, lit: Tw::at(0.0), veil: Tw::at(1.0), mouse: (0.0, 0.0),
             clock: Roll::default(), left: Roll::default(), date: String::new(), vals: Vec::new(), rings: None, sys: Value::Null, ring: (Tw::at(0.0), GOOD), timer: None, hand: Tw::at(100.0),
@@ -718,7 +732,7 @@ impl Isle {
                 n => n as f32 * 46.0 + 6.0,
             },
             Tab::Settings => 215.0,
-            Tab::Look => 230.0,
+            Tab::Look => 238.0,
             Tab::Pet => 226.0,
             Tab::Wall => 214.0,
             Tab::Dock => 185.0,
@@ -767,7 +781,7 @@ impl Isle {
 
     /// Нижняя панель сама настроек не читает: закреплённые программы и вид рассказываем ей.
     fn share(&self) {
-        self.ask(json!({"t": "keep", "pins": self.pref("pins"), "look": self.whole("look"), "dock": self.whole("dock"), "tint": self.paints().json()}));
+        self.ask(json!({"t": "keep", "pins": self.pref("pins"), "look": self.whole("look"), "dock": self.whole("dock"), "tint": self.paints().json(), "pet": {"id": self.pet.id, "wear": self.pet.wear, "walk": self.pet_on && self.flag("pet.walk", false)}}));
     }
 
     /// Краски от того, что сейчас на столе: от живых обоев или от картинки Windows.
@@ -789,6 +803,10 @@ impl Isle {
         self.live = true;
         self.look = new;
         self.dye = (was, new, Tw::at(1.0));
+        if was.notch != new.notch {
+            self.edge.go(self.now, new.notch as u8 as f32, if slow && !self.still { 0.6 } else { 0.0 }, 0.0, OUT);
+            self.tell_size();
+        }
         if slow && !self.still && (was.bg, was.main, was.shelf) != (new.bg, new.main, new.shelf) {
             self.dye.2 = Tw::at(0.0);
             self.dye.2.go(self.now, 1.0, 0.9, 0.0, EASE_BOTH);
@@ -815,7 +833,7 @@ impl Isle {
     /// Настройка из нескольких частей вместе с обычными значениями тех, которых не трогали.
     fn whole(&self, k: &str) -> Value {
         let mut all = match k {
-            "look" => json!({"bg": 0, "acc": 0, "size": 0, "round": 0, "light": 1, "move": 1}),
+            "look" => json!({"bg": 0, "acc": 0, "size": 0, "form": 0, "round": 0, "light": 1, "move": 1}),
             "dock" => json!({"hide": true, "size": 1, "grow": 2}),
             "wall" => json!({"id": "none", "tone": 0, "calm": false}),
             _ => json!({}),
@@ -916,6 +934,12 @@ impl Isle {
     fn tell_size(&self) {
         let (w, h) = self.rest_edge();
         (self.act)(json!({"t": "rect", "w": w, "h": h, "right": self.events_side(), "open": self.scene == Open}));
+    }
+
+    /// На сколько весь рисунок поднят к краю экрана. На месте это целое число точек экрана: иначе буквы размыло бы.
+    fn lift(&self) -> f32 {
+        let k = self.spot.scale;
+        (TOP * k).round() / k * self.edge.x(self.now)
     }
 
     /// Сажает питомца на его место. Место считаем от конечной ширины: сам островок ещё только растёт.
@@ -1272,7 +1296,7 @@ impl Isle {
 
     /// Точка на кружке рядом с островком.
     fn on_sat(&self, x: f32, y: f32) -> bool {
-        self.sat.to > 0.0 && (x - self.w.to / 2.0 - 25.0).hypot(y - 17.0 - events::sat_low(self.tall.to)) <= 17.0
+        self.sat.to > 0.0 && (x - self.w.to / 2.0 - 25.0).hypot(y - 17.0 - events::sat_low(self.tall.to, self.edge.b)) <= 17.0
     }
 
     fn released(&mut self, x: f32, y: f32) {
@@ -1478,6 +1502,13 @@ impl Isle {
                 self.near = self.shelf.hint || on;
                 self.go();
             }
+            // чужой вид не хранят, а надевают
+            "drop" if v["style"] != true && v["paths"].as_array().is_some_and(|l| l.len() == 1 && l[0].as_str().is_some_and(style::is)) => {
+                (self.shelf.hint, self.near, self.over) = (false, false, false);
+                self.go();
+                self.ask(json!({"t": "style", "open": v["paths"][0]}));
+            }
+            "style" => self.style_heard(v),
             "drop" => {
                 (self.shelf.hint, self.near, self.over) = (false, false, false);
                 if self.pop != Some(Done) {
@@ -1620,7 +1651,7 @@ impl Isle {
         busy |= self.views.iter().any(|v| v.busy(now)) || self.ui.busy();
         let pet = self.pet.busy(now);
         busy |= pet && !self.pet.slight(now);
-        busy |= self.press.busy(now) || self.lit.busy(now) || self.veil.busy(now) || self.glow.1.busy(now);
+        busy |= self.press.busy(now) || self.lit.busy(now) || self.veil.busy(now) || self.glow.1.busy(now) || self.edge.busy(now);
         if self.scene == Open || self.views[Open as usize].busy(now) {
             busy |= self.pages.iter().any(|v| v.busy(now));
         }

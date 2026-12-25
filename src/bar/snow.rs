@@ -45,7 +45,7 @@ pub(super) fn season(t: &Moment) -> bool {
     t.month == 12 && t.day >= 15 || t.month == 1 && t.day <= 14
 }
 
-fn rnd(seed: &mut u32) -> f32 {
+pub(super) fn rnd(seed: &mut u32) -> f32 {
     *seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
     (*seed >> 8) as f32 / 16777216.0
 }
@@ -87,6 +87,15 @@ impl View {
             }
         }
         self.live = true;
+    }
+
+    /// Прошёл питомец: снег под ним примят, но комки не летят.
+    pub(super) fn tread(&mut self, x: f32) {
+        if !self.festive() {
+            return;
+        }
+        let off = self.snow.bare.entry(((x - self.w / 2.0) / STEP).round() as i32).or_default();
+        *off = (*off + 0.35).min(0.75).max(*off);
     }
 
     /// Снегопад: пока курсор на панели. Уже летящие снежинки долетают. Курсор сметает шапку и разгоняет снежинки.

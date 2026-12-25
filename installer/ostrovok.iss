@@ -25,6 +25,7 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0.17763
 CloseApplications=no
+ChangesAssociations=yes
 WizardStyle=modern
 ; что уходит в интернет, человек видит до установки; при обновлении окон нет
 InfoBeforeFile=..\PRIVACY.md
@@ -51,6 +52,13 @@ Source: "..\THIRD-PARTY.txt"; DestDir: "{app}"; Flags: ignoreversion
 [Icons]
 Name: "{autoprograms}\Островок"; Filename: "{app}\ostrovok.exe"
 Name: "{autodesktop}\Островок"; Filename: "{app}\ostrovok.exe"; Tasks: desktop
+
+; файл с видом островка открывается двойным щелчком
+[Registry]
+Root: HKCU; Subkey: "Software\Classes\.ostrov"; ValueType: string; ValueData: "Ostrovok.Look"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\Ostrovok.Look"; ValueType: string; ValueData: "Вид островка"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\Ostrovok.Look\DefaultIcon"; ValueType: string; ValueData: "{app}\ostrovok.exe,0"
+Root: HKCU; Subkey: "Software\Classes\Ostrovok.Look\shell\open\command"; ValueType: string; ValueData: """{app}\ostrovok.exe"" --style ""%1"""
 
 [Run]
 Filename: "{app}\ostrovok.exe"; Description: "Открыть островок"; Flags: nowait postinstall skipifsilent

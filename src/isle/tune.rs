@@ -360,7 +360,7 @@ impl Isle {
             _ => {
                 let out = self.sat.x / 100.0;
                 let k = 0.45 + 0.55 * out;
-                return (sat && out > 0.02).then_some(Perch { x: self.w.x / 2.0 - 21.0 + 46.0 * out, y: TOP + 17.0 + events::sat_low(self.tall.x), side: 24.0 * k, round: 12.0 * k });
+                return (sat && out > 0.02).then_some(Perch { x: self.w.x / 2.0 - 21.0 + 46.0 * out, y: TOP + 17.0 + events::sat_low(self.tall.x, self.edge.x(now)), side: 24.0 * k, round: 12.0 * k });
             }
         };
         let to = self.goal(Some((scene, Tab::Music, true)))?.0;

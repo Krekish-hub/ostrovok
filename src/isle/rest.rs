@@ -1,8 +1,8 @@
 //! Каким островок бывает в покое: часы, капелька, один питомец или совсем ничего.
 //! Наведение, плашки и раскрытие от этого не меняются: спрятать можно только покой.
-use super::ui::{say, Key, Part};
+use super::ui::{Key, Part};
 use super::*;
-use crate::paint::{r, R, TEXT};
+use crate::paint::{r, R};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Rest {
@@ -57,7 +57,9 @@ impl Isle {
 
     /// Где островок ловит мышь: ширина и высота от его верха.
     pub(super) fn rest_edge(&self) -> (f32, f32) {
-        if self.rest_hidden() { (EDGE.0, EDGE.1 - TOP) } else { (self.w.to, self.tall.to) }
+        // вырез прижат к краю экрана, а полоска спрятанного и так у самого края
+        let up = if self.look.notch { TOP } else { 0.0 };
+        if self.rest_hidden() { (EDGE.0, EDGE.1 - TOP) } else { (self.w.to, self.tall.to - up) }
     }
 
     /// Капсула проявляется быстрее, чем прячется: сначала сожмётся, потом исчезнет.
@@ -81,15 +83,22 @@ impl Isle {
         p.fill(R { w: (line.w * part.clamp(0.0, 1.0)).max(2.5), ..line }, 1.25, c);
     }
 
-    /// Строка в «Виде островка» и слова о выбранном под ней.
+    /// Питомца выбрали для покоя, а он гуляет по столу: выбор остаётся за ним.
+    fn rest_away(&self) -> bool {
+        self.out && self.pet_on && self.pref("rest") == "pet"
+    }
+
+    /// Подсказка к кнопке.
+    pub(super) fn rest_about(&self, n: usize) -> Option<&'static str> {
+        let own = ALL.get(n)?;
+        Some(if own.0 == Rest::Pet && self.rest_away() { "Питомец гуляет по столу, пока за него капелька" } else { own.3 })
+    }
+
+    /// Строка в «Виде островка».
     pub(super) fn rest_row(&mut self, p: &mut Paint, a: R) {
-        // выбран питомец, а он гуляет по столу: выбор остаётся за ним
-        let away = self.out && self.pet_on && self.pref("rest") == "pet";
-        let at = if away { 2 } else { ALL.iter().position(|m| m.0 == self.resting()).unwrap_or(0) };
-        self.label(p, R { h: 30.0, ..a }, "В покое");
-        self.seg(p, Key(Part::Options, "rest", 0), (a.right(), a.y + 15.0), &ALL.map(|m| m.2), at);
-        let about = if away { "Питомец гуляет по столу, пока за него капелька" } else { ALL[at].3 };
-        say(p, about, TEXT.size(120).right(), r(a.x, a.y + 31.0, a.w - 2.0, 16.0), DIM);
+        let at = if self.rest_away() { 2 } else { ALL.iter().position(|m| m.0 == self.resting()).unwrap_or(0) };
+        self.label(p, a, "В покое");
+        self.seg(p, Key(Part::Options, "rest", 0), (a.right(), a.mid().1), &ALL.map(|m| m.2), at);
     }
 
     pub(super) fn rest_pick(&mut self, n: usize) {
@@ -147,6 +156,16 @@ mod tests {
         assert!(i.rest_bare() && !i.hearing);
         i.heard(&json!({"t": "keeps", "k": "timer", "v": {"total": 6e4, "end": unix() + 6e4}}));
         assert_eq!((i.sat.to, i.veil.b), (0.0, 0.0));
+    }
+
+    #[test]
+    fn notch() {
+        // вырез прижат к краю экрана, поэтому и мышь ловит на восемь точек выше
+        for (rest, h) in [("full", 26.0), ("drop", 4.0), ("pet", 26.0), ("none", -6.0)] {
+            let (i, rect) = isle(json!({"rest": rest, "look": {"form": 1}}));
+            i.tell_size();
+            assert_eq!(rect.lock().unwrap()["h"].as_f64(), Some(h), "{rest}");
+        }
     }
 
     #[test]
