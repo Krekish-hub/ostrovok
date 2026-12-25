@@ -13,6 +13,7 @@ use tao::event_loop::EventLoopProxy;
 mod ajazz;
 pub mod blue;
 mod hid;
+mod logi;
 
 use hid::Face;
 
@@ -55,7 +56,7 @@ pub struct Cell {
 
 /// Семейство: смотрит на подключённые каналы и спрашивает только свои.
 type Family = fn(&[Face]) -> Vec<Cell>;
-const FAMILIES: [(&str, Family); 2] = [("AJAZZ", ajazz::read), ("Bluetooth", blue::read)];
+const FAMILIES: [(&str, Family); 3] = [("AJAZZ", ajazz::read), ("Logitech", logi::read), ("Bluetooth", blue::read)];
 
 fn ask(faces: &[Face]) -> Vec<(&'static str, Cell)> {
     FAMILIES.iter().flat_map(|(name, read)| read(faces).into_iter().map(move |c| (*name, c))).collect()

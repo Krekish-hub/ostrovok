@@ -33,6 +33,14 @@ pub struct Face {
 }
 
 impl Face {
+    /// Само устройство: у всех каналов одной его части общее.
+    pub fn whole(&self) -> String {
+        let cut = |s: &str| s.rfind('&').map_or(s.len(), |n| n);
+        let mut bits = self.path.split('#');
+        let (_, id, node) = (bits.next(), bits.next().unwrap_or(""), bits.next().unwrap_or(""));
+        format!("{}#{}", &id[..id.find("&col").unwrap_or(id.len())], &node[..cut(node)])
+    }
+
     /// Через Bluetooth, а не через приёмник и не по проводу.
     pub fn air(&self) -> bool {
         self.path.contains("{00001124-") || self.path.contains("{00001812-")
@@ -123,12 +131,11 @@ impl Port {
                 return false;
             }
             let mut n = 0;
-            let ready = WaitForSingleObject(event.0, ms) == WAIT_OBJECT_0;
-            if !ready {
+            if WaitForSingleObject(event.0, ms) != WAIT_OBJECT_0 {
                 let _ = CancelIoEx(self.0, Some(&o));
             }
-            // дожидаемся и отмены: пока запрос жив, Windows пишет в наш буфер
-            GetOverlappedResult(self.0, &o, &mut n, true).is_ok() && ready
+            // дожидаемся и отмены: пока запрос жив, Windows пишет в наш буфер. Успел перед самой отменой, тоже хорошо
+            GetOverlappedResult(self.0, &o, &mut n, true).is_ok()
         }
     }
 
@@ -180,6 +187,9 @@ mod tests {
         assert_eq!((number(usb, "vid_"), number(usb, "pid_"), number(usb, "&mi_")), (Some(0x3151), Some(0x5007), Some(2)));
         let air = r"\\?\hid#{00001812-0000-1000-8000-00805f9b34fb}_dev_vid&02046d_pid&b034_rev&0011_c0a1&col02#9&2d&0&0001#{4d1e55b2}";
         assert_eq!((number(air, "vid_"), number(air, "vid&"), number(air, "pid&")), (None, Some(0x046D), Some(0xB034)));
+        let whole = |path: &str| Face { path: path.into(), ..Default::default() }.whole();
+        assert_eq!(whole(r"\\?\hid#vid_046d&pid_c547&mi_02&col01#9&1a2b&0&0000#{4d}"), whole(r"\\?\hid#vid_046d&pid_c547&mi_02&col02#9&1a2b&0&0001#{4d}"));
+        assert_ne!(whole(r"\\?\hid#vid_046d&pid_c547&mi_02&col01#9&1a2b&0&0000#{4d}"), whole(r"\\?\hid#vid_046d&pid_c547&mi_02&col02#9&3c4d&0&0001#{4d}"));
         assert!(Face { path: air.into(), ..Default::default() }.air() && !Face { path: usb.into(), ..Default::default() }.air());
     }
 }
