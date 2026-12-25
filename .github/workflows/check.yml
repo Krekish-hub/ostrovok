@@ -1,0 +1,45 @@
+# Проверка ветки на настоящей Windows: тесты, программа и установщик. Ничего не выпускает.
+name: check
+on:
+  push:
+    branches: ["claude/**"]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - name: Тесты
+        run: cargo test --release --locked
+      - name: Программа
+        if: ${{ !cancelled() }}
+        run: cargo build --release --locked
+      - name: Установщик
+        if: ${{ !cancelled() }}
+        run: |
+          $v = (Select-String -Path Cargo.toml -Pattern '^version = "(\d+\.\d+\.\d+)"').Matches[0].Groups[1].Value
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            Invoke-WebRequest https://github.com/jrsoftware/issrc/releases/download/is-6_7_1/innosetup-6.7.1.exe -OutFile inno.exe
+            if ((Get-FileHash inno.exe -Algorithm SHA256).Hash -ne '4d11e8050b6185e0d49bd9e8cc661a7a59f44959a621d31d11033124c4e8a7b0') { throw 'Inno Setup не тот' }
+            Start-Process .\inno.exe -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait
+          }
+          & $iscc "/DAppVersion=$v" installer\ostrovok.iss
+          if ($LASTEXITCODE) { exit 1 }
+          # ставится молча, кладёт лицензии рядом и удаляется
+          $setup = "target\installer\ostrovok-setup-$v.exe"
+          $dir = "$env:RUNNER_TEMP\ostrovok"
+          Start-Process $setup -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/DIR=$dir" -Wait
+          Get-ChildItem $dir | Format-Table Name, Length
+          foreach ($f in 'ostrovok.exe', 'LICENSE.txt', 'THIRD-PARTY.txt') { if (-not (Test-Path "$dir\$f")) { throw "Нет $f" } }
+          (Get-Item $setup).VersionInfo | Format-List ProductName, ProductVersion, CompanyName
+          (Get-Item "$dir\ostrovok.exe").VersionInfo | Format-List ProductName, ProductVersion, CompanyName
+          Start-Process "$dir\unins000.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait
