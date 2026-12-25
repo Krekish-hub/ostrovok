@@ -420,6 +420,8 @@ pub struct Isle {
     live: bool,
     /// Сколько обновлений экрана держать кадр, когда движутся одни цифры.
     easy: u32,
+    /// То же, когда питомец моргает и косится сам по себе.
+    eyes: u32,
     /// То же, когда движение идёт долго.
     calm: u32,
     shown: bool,
@@ -530,7 +532,7 @@ pub struct Isle {
 impl Isle {
     fn new(h: HWND, spot: Spot, keep: &Map<String, Value>, act: Box<dyn Fn(Value) + Send>, still: bool) -> Isle {
         let mut me = Isle {
-            h, spot, act, still, born: Instant::now(), now: 0.0, last: 0.0, p: None, live: true, easy: 1, calm: 1, shown: false, solid: false, due: Vec::new(),
+            h, spot, act, still, born: Instant::now(), now: 0.0, last: 0.0, p: None, live: true, easy: 1, eyes: 1, calm: 1, shown: false, solid: false, due: Vec::new(),
             look: Look::read(&Value::Null, tint::GRAY), tint: tint::GRAY, dye: (Look::read(&Value::Null, tint::GRAY), Look::read(&Value::Null, tint::GRAY), Tw::at(1.0)), edge: Tw::at(0.0), frost: None, clear: !frost::allowed(), w: Spring::at(140.0), tall: Spring::at(34.0), round: Spring::at(17.0), sat: Spring::at(0.0), force: (260.0, 23.0),
             scene: Idle, tab: Tab::Home, from: Tab::Settings, open: false, pop: None, near: false, over: false, views: SCENES.map(|s| View::new(s == Idle)), pages: TABS.map(|t| Page::new(t == Tab::Home)),
             ui: Ui::default(), pics: Default::default(), grab: None, glow: (0, Tw::at(0.0)), sensing: false, keep: keep.clone(), lite: false, strain: Default::default(), hover: false, press: Tw::at(1.0), down: None, lit: Tw::at(0.0), veil: Tw::at(1.0), mouse: (0.0, 0.0),
@@ -1705,13 +1707,14 @@ impl Isle {
             busy = true;
         }
         self.judge(dt, busy);
-        // цифрам, стрелке таймера и взгляду питомца хватает половины частоты быстрого экрана
-        let small = pet | self.clock.busy(now) | (self.timer.is_some() && (self.hand.busy(now) || self.left.busy(now)));
+        // цифрам, стрелке таймера и взгляду за курсором хватает половины частоты быстрого экрана
+        let small = pet && self.hover || self.clock.busy(now) || self.timer.is_some() && (self.hand.busy(now) || self.left.busy(now));
         let spin = self.events_spin() || self.sky_spin();
         if let Some(p) = &mut self.p {
-            p.pace = if busy { 1 } else if small || !spin { self.easy } else { self.calm };
+            // сам по себе питомец моргает и косится каждые несколько секунд: в покое это почти все кадры
+            p.pace = if busy { 1 } else if small || !pet && !spin { self.easy } else if pet { self.eyes } else { self.calm };
         }
-        busy | small | spin
+        busy | small | pet | spin
     }
 }
 
