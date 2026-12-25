@@ -198,6 +198,7 @@ impl Isle {
         self.beside_over(p, mid + w / 2.0);
         // обложка летит и снаружи капсулы: она быстрее, чем растёт островок, а из кружка начинает сбоку
         self.tune_over(p);
+        self.shot_over(p);
         p.pop();
         // кнопки могли переехать из-под курсора или, наоборот, под него
         let over = if self.hover || self.grab.is_some() { self.ui.at(self.point(), false).map(|h| h.1) } else { None };
@@ -219,7 +220,7 @@ impl Isle {
             self.ui.deaf = s != self.scene;
             p.alpha = seen;
             p.push((mid, TOP), (size, size), (0.0, 0.0));
-            let (slot, area) = if matches!(s, Open | Live) { (3, ALL) } else { (0, r(0.0, 0.0, STAGE.0, 110.0)) };
+            let (slot, area) = if matches!(s, Open | Live | Shot) { (3, ALL) } else { (0, r(0.0, 0.0, STAGE.0, 110.0)) };
             let own = |w: f32, h: f32| r(mid - w / 2.0, TOP, w, h);
             p.mist(slot, area, soft, |p| match s {
                 Idle => self.idling(p, a),
@@ -236,6 +237,10 @@ impl Isle {
                 Done => self.done_view(p, own(350.0, 72.0)),
                 Live => self.live_view(p),
                 Game => self.after_view(p, own(self.after_wide(), 82.0)),
+                Shot => {
+                    let (w, h, _) = self.shot_size();
+                    self.shot_view(p, own(w, h))
+                }
             });
             p.pop();
         }

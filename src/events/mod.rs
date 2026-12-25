@@ -15,7 +15,7 @@ use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED, COIN
 use windows::Win32::System::Threading::*;
 use windows::Win32::UI::WindowsAndMessaging::IsWindow;
 
-mod loads;
+pub mod loads;
 mod mic;
 mod pace;
 pub mod word;

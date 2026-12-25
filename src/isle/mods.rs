@@ -23,7 +23,7 @@ struct Mod {
     icon: &'static str,
 }
 
-const MODS: [Mod; 15] = [
+const MODS: [Mod; 16] = [
     Mod { id: "dock", name: "Док", hint: "Своя панель внизу вместо панели Windows", away: "Вернётся панель Windows", icon: "Q3 8.5 18 8 4M7.500 12.500h.01M12 12.500h.01M16.500 12.500h.01" },
     Mod { id: "files", name: "Проводник", hint: "Папки и файлы в окне островка", away: "Папки будет открывать Windows", icon: "M3.5 7.5A2 2 0 0 1 5.5 5.5h4l2 2.5h7a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z" },
     Mod { id: "tasks", name: "Диспетчер задач", hint: "Кто грузит компьютер, и автозагрузка", away: "Останется диспетчер Windows", icon: "M3.5 12.5h4l2.5-7 4 13 2.5-6h4" },
@@ -38,6 +38,7 @@ const MODS: [Mod; 15] = [
     Mod { id: "notes", name: "Уведомления", hint: "Плашки и список пропущенных", away: "Останутся уведомления Windows", icon: "M6 10a6 6 0 0 1 12 0c0 5 2 6 2 7H4c0-1 2-2 2-7M10 20.500h4" },
     Mod { id: "shelf", name: "Полка", hint: "Подержать файлы по дороге", away: "Сами файлы останутся на месте", icon: "M4 13.500h4.500l1 2.500h5l1-2.500H20M4 13.500 6.500 6h11L20 13.500V19H4z" },
     Mod { id: "clip", name: "Буфер обмена", hint: "Всё, что вы копировали, под рукой", away: "Журнал сотрётся, закреплённое останется", icon: super::clip::BOARD },
+    Mod { id: "shot", name: "Скриншоты", hint: "Снимок экрана прилетает на островок", away: "Останутся «Ножницы» Windows", icon: super::shot::FRAME },
     Mod { id: "cells", name: "Заряд устройств", hint: "Мышь, клавиатура и наушники", away: "Устройства опрашивать перестанем", icon: "Q3 8 15 8 2M21 11v2M6 11v2M9 11v2" },
 ];
 
@@ -66,6 +67,7 @@ impl Isle {
             "focus" => self.focus_on(),
             "clip" => self.clip_on(),
             "jot" => self.jot_on(),
+            "shot" => self.shot_on(),
             "events" => self.flag("events", true),
             _ => parts::PARTS.iter().find(|p| p.key()[5..] == *id).is_none_or(|p| self.flag(p.key(), true)),
         }
@@ -138,6 +140,12 @@ impl Isle {
             "jot" => {
                 self.store("jot", json!(on));
                 if on { self.jot_open() } else { self.jot_away() }
+            }
+            "shot" => {
+                self.store("shot", json!(on));
+                if !on {
+                    self.shot_drop();
+                }
             }
             "events" => {
                 self.store("events", json!(on));
@@ -242,7 +250,7 @@ impl Isle {
         let on = self.has(m.id);
         let (row, turn) = (Key(Part::Mods, "row", n), Key(Part::Mods, "turn", n));
         let k = self.ui.tw(turn, 0, on as u8 as f32, 0.3, EASE);
-        let leads = on && m.id != "events";
+        let leads = on && !matches!(m.id, "events" | "shot");
         // нажать можно только то, что видно, а краешек кнопки не в счёт
         let seen = |a: R| Some(r(a.x, a.y.max(view.y), a.w, a.bottom().min(view.bottom()) - a.y.max(view.y))).filter(|s| s.h > a.h * 0.4);
         if let Some(a) = seen(b).filter(|_| leads) {
@@ -323,7 +331,7 @@ mod tests {
     fn turning() {
         let (mut i, log) = isle(json!({"bar": "dock"}));
         i.show(Tab::Mods);
-        assert!(["dock", "files", "tasks", "pet", "events", "notes", "shelf", "cells"].iter().all(|m| i.has(m)) && ["wall", "sky", "games", "hours", "focus", "clip", "jot"].iter().all(|m| !i.has(m)));
+        assert!(["dock", "files", "tasks", "pet", "events", "notes", "shelf", "cells"].iter().all(|m| i.has(m)) && ["wall", "sky", "games", "hours", "focus", "clip", "jot", "shot"].iter().all(|m| !i.has(m)));
         // служба узнаёт об этом из той же просьбы, которой пишется настройка
         for id in ["files", "tasks", "notes", "shelf", "cells"] {
             let key = format!("part.{id}");
@@ -337,6 +345,9 @@ mod tests {
         assert!(turn(&mut i, &log, "pet").contains(&json!({"t": "keeps", "k": "pet", "v": false})) && !i.pet_on);
         assert!(turn(&mut i, &log, "hours").contains(&json!({"t": "keeps", "k": "hours", "v": true})) && i.has("hours"));
         assert!(turn(&mut i, &log, "clip").contains(&json!({"t": "keeps", "k": "clip", "v": true})) && i.has("clip") && i.has_tab(Tab::Clip));
+        // своей страницы у снимков нет
+        assert!(turn(&mut i, &log, "shot").contains(&json!({"t": "keeps", "k": "shot", "v": true})) && i.has("shot") && i.tab == Tab::Mods);
+        assert!(turn(&mut i, &log, "shot").contains(&json!({"t": "keeps", "k": "shot", "v": false})) && !i.has("shot"));
         assert!(turn(&mut i, &log, "events").contains(&json!({"t": "events", "on": false})));
         assert_eq!(i.tab, Tab::Mods);
     }

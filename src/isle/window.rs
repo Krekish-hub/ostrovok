@@ -667,6 +667,7 @@ impl Isle {
         all["shelf"] = self.shelf_report();
         // отдельно: в одном `json!` столько полей уже не помещается
         all["tune"] = self.tune_report();
+        all["shot"] = self.shot_report();
         all["house"] = self.house_report();
         all["yard"] = self.yard_report();
         all["events"] = self.events_report();

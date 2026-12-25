@@ -31,6 +31,7 @@ mod prefs;
 mod quick;
 mod sensors;
 mod shelf;
+mod shots;
 mod sky;
 mod start;
 mod startup;
@@ -458,7 +459,8 @@ fn main() {
                     }
                     parts::start(&proxy);
                     hours::turn(prefs::all().get("hours") == Some(&json!(true)));
-                    clips::turn(prefs::all().get("clip") == Some(&json!(true)));
+                    clips::turn(clips::LOG, prefs::all().get("clip") == Some(&json!(true)));
+                    shots::turn(prefs::all().get("shot") == Some(&json!(true)));
                 }
                 "rect" => {
                     OPEN.store(v["open"] == true, Ordering::Relaxed);
@@ -588,6 +590,7 @@ fn main() {
                 // строка поиска: файлы, настройки Windows, буфер обмена
                 "seek" => find::heard(&v),
                 "clip" => clips::asked(&v),
+                "shot" => shots::asked(&v, &main_proxy),
                 "instead" if v["do"] == "real" => instead::real(),
                 "instead" => instead::set(v["on"] == true, &proxy),
                 "dock" => {
@@ -719,6 +722,7 @@ fn main() {
                     parts::heard(&v, &proxy);
                     hours::heard(&v);
                     clips::heard(&v);
+                    shots::heard(&v);
                 }
                 "style" => {
                     std::thread::spawn(move || {

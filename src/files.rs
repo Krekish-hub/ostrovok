@@ -133,16 +133,26 @@ fn read_archive(dir: &str) -> Result<Vec<Entry>> {
     }
 }
 
-/// Файл из архива во временную папку, чтобы его открыла обычная программа.
-fn unpack(owner: isize, path: &str) -> Result<String> {
-    let dir = std::env::temp_dir().join("Ostrovok-zip").join(format!("{:x}", Instant::now().elapsed().as_nanos() as u64 ^ std::time::SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64)));
-    // распакованное для просмотра старше двух дней больше никому не нужно
-    for old in std::fs::read_dir(dir.parent().unwrap_or(&dir)).into_iter().flatten().flatten() {
+/// Новая временная папка внутри `kind`: туда кладём файл, чтобы его открыла обычная программа.
+pub fn spare(kind: &str) -> std::io::Result<PathBuf> {
+    sweep(kind);
+    let dir = std::env::temp_dir().join(kind).join(format!("{:x}", std::time::SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64)));
+    std::fs::create_dir_all(&dir)?;
+    Ok(dir)
+}
+
+/// Временное старше двух дней больше никому не нужно.
+pub fn sweep(kind: &str) {
+    for old in std::fs::read_dir(std::env::temp_dir().join(kind)).into_iter().flatten().flatten() {
         if old.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|e| e > Duration::from_secs(2 * 86400))) {
             let _ = std::fs::remove_dir_all(old.path());
         }
     }
-    std::fs::create_dir_all(&dir).map_err(|_| windows::core::Error::from(E_ACCESSDENIED))?;
+}
+
+/// Файл из архива во временную папку, чтобы его открыла обычная программа.
+fn unpack(owner: isize, path: &str) -> Result<String> {
+    let dir = spare("Ostrovok-zip").map_err(|_| windows::core::Error::from(E_ACCESSDENIED))?;
     let to = item(&dir.to_string_lossy())?;
     operate(owner, FOF_NOCONFIRMMKDIR | FOF_SILENT, |op| unsafe { op.CopyItem(&item(path)?, &to, None, None) })?;
     archive(path).iter().for_each(|a| mark(a, &dir));

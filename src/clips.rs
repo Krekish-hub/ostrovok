@@ -2,16 +2,17 @@
 //! ни окна, ни места в памяти. Включённая никого не опрашивает: Windows сама говорит, что в буфер что-то положили.
 //! Журнал живёт в памяти и пропадает вместе с островком. На диск, зашифрованным, попадает только закреплённое.
 //! Помеченное источником как тайное (так делают менеджеры паролей) не читаем вовсе. В журнал и отчёт не пишем ничего.
+//! Тот же поток служит и «Скриншотам» (`shots.rs`): части независимы, и без журнала из буфера берём только снимки экрана.
 //!
 //! Проверки буфер человека не трогают: отладочная сборка и тесты слушают его только на своей оконной станции, см. `real`.
 use crate::bar::Pic;
 use crate::isle;
 use crate::parts::{self, Kept};
-use crate::sys;
+use crate::{shots, sys};
 use serde_json::{json, Value};
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering::*};
+use std::sync::atomic::{AtomicIsize, AtomicU8, Ordering::*};
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use windows::core::{w, Owned, Result, GUID, PCWSTR, PSTR};
@@ -21,6 +22,7 @@ use windows::Win32::Graphics::Imaging::*;
 use windows::Win32::Security::Cryptography::*;
 use windows::Win32::System::Com::*;
 use windows::Win32::System::DataExchange::*;
+use windows::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS};
 use windows::Win32::Security::{GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, TokenIntegrityLevel, TOKEN_MANDATORY_LABEL, TOKEN_QUERY};
 use windows::Win32::System::Memory::*;
 use windows::Win32::System::Threading::{OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION};
@@ -49,32 +51,40 @@ pub const BOX: (f32, f32) = (48.0, 30.0);
 /// Пауза перед чтением, мс: многие программы кладут в буфер в несколько приёмов.
 const PAUSE: u32 = 60;
 
+/// Кому нужен буфер: своему журналу и «Скриншотам».
+pub const LOG: u8 = 1;
+pub const SHOT: u8 = 2;
+
 static KEPT: Kept = Kept::new(true);
-static OFF: AtomicBool = AtomicBool::new(true);
+static WANT: AtomicU8 = AtomicU8::new(0);
 static WINDOW: AtomicIsize = AtomicIsize::new(0);
 static ASKS: Mutex<VecDeque<Value>> = Mutex::new(VecDeque::new());
 
-/// Включить или выключить. Уже включено: островок открылся заново и ничего не знает, рассказываем ему всё.
-pub fn turn(on: bool) {
-    OFF.store(!on, SeqCst);
-    let new = KEPT.flip(on);
-    if !on {
+/// Включить или выключить. Поток живёт, пока нужен хоть кому-то.
+/// Журнал уже включён: островок открылся заново и ничего не знает, рассказываем ему всё.
+pub fn turn(who: u8, on: bool) {
+    let was = if on { WANT.fetch_or(who, SeqCst) } else { WANT.fetch_and(!who, SeqCst) };
+    let left = if on { was | who } else { was & !who };
+    let new = KEPT.flip(left != 0);
+    if who == LOG && (on || was & LOG != 0) {
+        asked(&json!({"do": if on { "show" } else { "forget" }}));
+    }
+    if left == 0 {
         return ring(WM_NULL);
     }
     if new {
         parts::keep(&KEPT, "clips", watch);
     }
-    asked(&json!({"do": "show"}));
 }
 
 /// Островок записал настройку: вдруг это наша.
 pub fn heard(v: &Value) {
     if v["k"] == KEY {
-        turn(v["v"] == true);
+        turn(LOG, v["v"] == true);
     }
 }
 
-/// Просьба островка: `put`, `paste`, `pin`, `drop`, `clear`.
+/// Просьба островка: `put`, `paste`, `pin`, `drop`, `clear`. От «Скриншотов» приходит `text`: положить в буфер эти слова.
 pub fn asked(v: &Value) {
     ASKS.lock().unwrap().push_back(v.clone());
     ring(WM_APP);
@@ -401,32 +411,32 @@ fn bytes64(t: &str) -> Option<Vec<u8>> {
 
 // ---------- картинки ----------
 
-/// Открыть картинку. Слишком большую не разбираем: сжатая в несколько килобайт может развернуться в гигабайты.
-unsafe fn picture(make: &IWICImagingFactory, file: &[u8]) -> Result<(IWICBitmapFrameDecode, u32, u32)> {
+/// Открыть картинку. Больше `most` байт в развёрнутом виде не разбираем: сжатая в несколько килобайт может развернуться в гигабайты.
+pub unsafe fn picture(make: &IWICImagingFactory, file: &[u8], most: usize) -> Result<(IWICBitmapFrameDecode, u32, u32)> {
     let stream = make.CreateStream()?;
     stream.InitializeFromMemory(file)?;
     let frame = make.CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand)?.GetFrame(0)?;
     let (mut w, mut h) = (0, 0);
     frame.GetSize(&mut w, &mut h)?;
-    if w == 0 || h == 0 || w as usize * h as usize * 4 > RAW {
+    if w == 0 || h == 0 || w as usize * h as usize * 4 > most {
         return Err(E_FAIL.into());
     }
     Ok((frame, w, h))
 }
 
-unsafe fn factory() -> Result<IWICImagingFactory> {
+pub unsafe fn factory() -> Result<IWICImagingFactory> {
     CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)
 }
 
 /// Картинка из буфера в том виде, в каком её храним. Сырая сжимается в десятки раз.
 unsafe fn packed(raw: Vec<u8>, png: bool) -> Option<What> {
     let make = factory().ok()?;
-    let (frame, w, h) = picture(&make, &raw).ok()?;
+    let (frame, w, h) = picture(&make, &raw, RAW).ok()?;
     let own = if png { raw } else { press(&make, &frame, w, h).ok()? };
     (own.len() <= PIC).then_some(What::Pic(own, w, h))
 }
 
-unsafe fn press(make: &IWICImagingFactory, frame: &IWICBitmapFrameDecode, w: u32, h: u32) -> Result<Vec<u8>> {
+pub unsafe fn press(make: &IWICImagingFactory, frame: &IWICBitmapFrameDecode, w: u32, h: u32) -> Result<Vec<u8>> {
     let mut kind: GUID = if frame.GetPixelFormat()? == GUID_WICPixelFormat32bppBGRA { GUID_WICPixelFormat32bppBGRA } else { GUID_WICPixelFormat24bppBGR };
     let same = WICConvertBitmapSource(&kind, frame)?;
     let out = SHCreateMemStream(None).ok_or(E_OUTOFMEMORY)?;
@@ -453,7 +463,7 @@ unsafe fn press(make: &IWICImagingFactory, frame: &IWICBitmapFrameDecode, w: u32
 /// Маленькая картинка для строки: середина большой под размер места. Мелкую не растягиваем.
 unsafe fn thumb(file: &[u8]) -> Result<Pic> {
     let make = factory()?;
-    let (frame, w, h) = picture(&make, file)?;
+    let (frame, w, h) = picture(&make, file, RAW)?;
     let (bw, bh) = (BOX.0 * 2.5, BOX.1 * 2.5);
     let k = (bw / w as f32).max(bh / h as f32).min(1.0);
     let part = |all: u32, most: f32| ((most / k).round() as u32).clamp(1, all);
@@ -494,7 +504,7 @@ fn bmp(mut b: Vec<u8>) -> Option<Vec<u8>> {
 
 /// Картинка для программ, которые PNG не понимают: строки снизу вверх, прозрачное на белом.
 unsafe fn dib(file: &[u8]) -> Result<Vec<u8>> {
-    let (frame, w, h) = picture(&factory()?, file)?;
+    let (frame, w, h) = picture(&factory()?, file, RAW)?;
     let same = WICConvertBitmapSource(&GUID_WICPixelFormat32bppBGRA, &frame)?;
     let row = w as usize * 4;
     let mut px = vec![0u8; row * h as usize];
@@ -531,20 +541,44 @@ fn barred(marks: [bool; 2], word: Option<Option<u32>>) -> bool {
     marks.contains(&true) || word.is_some_and(|w| w.is_none_or(|w| w == 0))
 }
 
-/// Заглянуть в буфер. Держим его, только пока копируем себе.
-unsafe fn look(h: HWND) -> Got {
+/// Чьё лежит в буфере: имя программы маленькими буквами. None: ничьё, пустое: программы уже нет.
+unsafe fn owner() -> Option<String> {
+    let h = GetClipboardOwner().ok().filter(|h| !h.is_invalid())?;
+    let mut id = 0;
+    GetWindowThreadProcessId(h, Some(&mut id));
+    // по списку, а не у самого процесса: системные о себе не рассказывают
+    let all = Owned::new(CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0).ok()?);
+    let mut one = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+    let mut more = Process32FirstW(*all, &mut one).is_ok();
+    while more && one.th32ProcessID != id {
+        more = Process32NextW(*all, &mut one).is_ok();
+    }
+    let name = one.szExeFile.iter().take_while(|c| **c != 0).copied().collect::<Vec<_>>();
+    Some(if more { String::from_utf16_lossy(&name).to_lowercase() } else { String::new() })
+}
+
+/// В буфер положили снимок экрана: картинку, и сделали это «Ножницы» или сама Windows. Буфер для этого не открываем.
+unsafe fn snapped() -> bool {
+    let has = [RegisterClipboardFormatW(w!("PNG")), CF_DIB.0 as u32].iter().any(|f| *f != 0 && IsClipboardFormatAvailable(*f).is_ok());
+    // так OLE помечает всё, что через неё положили. По PrtScn этой метки нет, а у оставленного закрытой программой есть
+    let left = IsClipboardFormatAvailable(RegisterClipboardFormatW(w!("DataObject"))).is_ok();
+    has && real() && shots::ours(owner().as_deref(), left) && shots::ready()
+}
+
+/// Заглянуть в буфер. Держим его, только пока копируем себе. `shot`: там снимок экрана.
+unsafe fn look(h: HWND, shot: bool) -> Got {
     if !real() {
         return Got::Skip;
     }
     if OpenClipboard(Some(h)).is_err() {
         return Got::Busy;
     }
-    let got = peek().unwrap_or(Got::Skip);
+    let got = peek(shot).unwrap_or(Got::Skip);
     let _ = CloseClipboard();
     got
 }
 
-unsafe fn peek() -> Option<Got> {
+unsafe fn peek(shot: bool) -> Option<Got> {
     let has = |f: u32| f != 0 && IsClipboardFormatAvailable(f).is_ok();
     let named = |t: PCWSTR| RegisterClipboardFormatW(t);
     // раньше всего остального: самих данных запретившего не касаемся
@@ -554,7 +588,8 @@ unsafe fn peek() -> Option<Got> {
         return None;
     }
     let png = named(w!("PNG"));
-    if has(CF_HDROP.0 as u32) {
+    // рядом со снимком «Ножницы» могут положить и файл, а нужна сама картинка
+    if !shot && has(CF_HDROP.0 as u32) {
         let drop = HDROP(GetClipboardData(CF_HDROP.0 as u32).ok()?.0);
         let many = DragQueryFileW(drop, u32::MAX, None);
         if many as usize > FILES {
@@ -566,7 +601,7 @@ unsafe fn peek() -> Option<Got> {
             String::from_utf16_lossy(&name[..long])
         }).filter(|f| !f.is_empty()).collect();
         (!list.is_empty()).then_some(Got::Files(list))
-    } else if has(CF_UNICODETEXT.0 as u32) {
+    } else if !shot && has(CF_UNICODETEXT.0 as u32) {
         // Excel и Word кладут рядом и картинку: её даже не спрашиваем
         let b = bytes(CF_UNICODETEXT.0 as u32, TEXT * 2 + 64, 0)?;
         let t: Vec<u16> = b.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|c| *c != 0).collect();
@@ -715,13 +750,14 @@ fn watch() {
 }
 
 /// `seen`: проверкам видно, что стало после каждого сообщения.
-fn serve(file: Option<PathBuf>, seen: &dyn Fn(&Store)) {
+fn serve(file: Option<PathBuf>, seen: &dyn Fn(Option<&Store>)) {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         let class = WNDCLASSW { lpfnWndProc: Some(plain), lpszClassName: w!("OstrovokClips"), ..Default::default() };
         RegisterClassW(&class);
         let Ok(h) = CreateWindowExW(WINDOW_EX_STYLE(0), class.lpszClassName, w!(""), WINDOW_STYLE(0), 0, 0, 0, 0, Some(HWND_MESSAGE), None, None, None) else { return };
-        let mut all = Store::new(file);
+        // журнал: его нет, пока он выключен
+        let mut all: Option<Store> = None;
         if real() {
             let _ = AddClipboardFormatListener(h);
         }
@@ -730,7 +766,7 @@ fn serve(file: Option<PathBuf>, seen: &dyn Fn(&Store)) {
         ring(WM_APP);
         let (mut m, mut tries, mut own) = (MSG::default(), 0, 0);
         // выключить могли, пока окно создавалось
-        while !OFF.load(SeqCst) && GetMessageW(&mut m, None, 0, 0).0 > 0 {
+        while WANT.load(SeqCst) != 0 && GetMessageW(&mut m, None, 0, 0).0 > 0 {
             match m.message {
                 WM_CLIPBOARDUPDATE => {
                     tries = 8;
@@ -742,16 +778,32 @@ fn serve(file: Option<PathBuf>, seen: &dyn Fn(&Store)) {
                     if GetClipboardSequenceNumber() == own {
                         continue;
                     }
-                    match look(h) {
+                    let who = WANT.load(SeqCst);
+                    let shot = who & SHOT != 0 && snapped();
+                    // журнала нет, и лежит не снимок: в буфер даже не заглядываем
+                    if who & LOG == 0 && !shot {
+                        continue;
+                    }
+                    match look(h, shot) {
                         Got::Busy if tries > 0 => {
                             tries -= 1;
                             SetTimer(Some(h), 1, PAUSE, None);
                         }
                         got => {
-                            if let Some(what) = sort(got) {
-                                let id = all.add(what, unix());
-                                all.paint(Some(id));
-                                all.tell(Some(id));
+                            // сначала карточка: журнал картинку ещё долго сжимает
+                            if let Got::Pic(b, png) = &got {
+                                if shot {
+                                    if let Some(b) = if *png { Some(b.clone()) } else { bmp(b.clone()) } {
+                                        shots::pasted(b);
+                                    }
+                                }
+                            }
+                            if let Some(all) = all.as_mut().filter(|_| who & LOG != 0) {
+                                if let Some(what) = sort(got) {
+                                    let id = all.add(what, unix());
+                                    all.paint(Some(id));
+                                    all.tell(Some(id));
+                                }
                             }
                         }
                     }
@@ -759,12 +811,37 @@ fn serve(file: Option<PathBuf>, seen: &dyn Fn(&Store)) {
                 WM_APP => loop {
                     let Some(v) = ASKS.lock().unwrap().pop_front() else { break };
                     let id = v["id"].as_u64().unwrap_or(0);
-                    match v["do"].as_str().unwrap_or("") {
+                    let what = v["do"].as_str().unwrap_or("");
+                    match what {
                         "show" => {
-                            all.paint(None);
-                            all.tell(None);
+                            if WANT.load(SeqCst) & LOG != 0 {
+                                let all = all.get_or_insert_with(|| Store::new(file.clone()));
+                                all.paint(None);
+                                all.tell(None);
+                            }
+                            continue;
                         }
-                        what @ ("put" | "paste") => {
+                        "forget" => {
+                            all = None;
+                            continue;
+                        }
+                        // слова со снимка. Человек их скопировал, значит, им место и в журнале
+                        "text" => {
+                            let text = What::Text(v["text"].as_str().unwrap_or("").into());
+                            let ok = put(h, &text);
+                            own = GetClipboardSequenceNumber();
+                            if let Some(all) = all.as_mut().filter(|_| ok) {
+                                let new = all.add(text, unix());
+                                all.tell(Some(new));
+                            }
+                            shots::copied(id, ok);
+                            continue;
+                        }
+                        _ => {}
+                    }
+                    let Some(all) = &mut all else { continue };
+                    match what {
+                        "put" | "paste" => {
                             let Some(n) = all.at(id) else { continue };
                             if !put(h, &all.list[n].what) {
                                 isle::tell(json!({"t": "clips", "busy": id}));
@@ -793,11 +870,14 @@ fn serve(file: Option<PathBuf>, seen: &dyn Fn(&Store)) {
                 },
                 _ => {}
             }
-            seen(&all);
+            seen(all.as_ref());
             DispatchMessageW(&m);
         }
         WINDOW.store(0, SeqCst);
-        ASKS.lock().unwrap().clear();
+        // пока уходили, могли позвать снова: тогда просьбы уже новые
+        if WANT.load(SeqCst) == 0 {
+            ASKS.lock().unwrap().clear();
+        }
         let _ = RemoveClipboardFormatListener(h);
         let _ = DestroyWindow(h);
     }
@@ -839,7 +919,7 @@ mod tests {
     fn apart() {
         assert!(!real());
         unsafe {
-            assert!(matches!(look(HWND::default()), Got::Skip));
+            assert!(matches!(look(HWND::default(), false), Got::Skip) && !snapped());
             assert!(put(HWND::default(), &text("проба")), "сделали вид, что положили");
         }
     }
@@ -1064,10 +1144,11 @@ mod tests {
         };
         assert!(real(), "станция чужая: дальше нельзя");
         let (tx, rx) = channel();
-        OFF.store(false, SeqCst);
+        WANT.store(LOG, SeqCst);
+        asked(&json!({"do": "show"}));
         let service = std::thread::spawn(move || {
             assert!(unsafe { SetThreadDesktop(desktop) } != 0);
-            serve(None, &|s| drop(tx.send(s.list.iter().map(|c| (c.id, c.pin, c.what.clone())).collect::<Vec<_>>())));
+            serve(None, &|s| drop(tx.send(s.map_or(Vec::new(), |s| s.list.iter().map(|c| (c.id, c.pin, c.what.clone())).collect::<Vec<_>>()))));
         });
         // последнее, что стало со списком: ждём, пока подойдёт, или говорим, каким он остался
         let last = std::cell::RefCell::new(Vec::new());
@@ -1143,7 +1224,7 @@ mod tests {
             let mut same = false;
             for _ in 0..60 {
                 std::thread::sleep(Duration::from_millis(25));
-                same = sort(unsafe { look(HWND::default()) }).is_some_and(|w| w == *what);
+                same = sort(unsafe { look(HWND::default(), false) }).is_some_and(|w| w == *what);
                 if same {
                     break;
                 }
@@ -1155,9 +1236,56 @@ mod tests {
         asked(&json!({"do": "pin", "id": all[2].0, "on": true}));
         asked(&json!({"do": "clear"}));
         assert!(wait(3000, &|l| l.len() == 1 && l[0].0 == all[2].0 && l[0].1), "очистка");
+        // «Скриншоты» вместе с журналом: картинка без хозяина это PrtScn, и она же ложится в журнал
+        let blank = |w: u32, h: u32, c: u8| [[40u32.to_le_bytes(), w.to_le_bytes(), h.to_le_bytes(), [1, 0, 32, 0]].concat(), vec![0; 24], vec![c; (w * h * 4) as usize]].concat();
+        let shot = |ms: u64, id: u64| (0..ms / 10).find_map(|_| { std::thread::sleep(Duration::from_millis(10)); shots::probe(true).filter(|s| s.0 != id) });
+        let snap = |w, h, c| [(CF_DIB.0 as u32, blank(w, h, c))];
+        assert!(shot(20, 0).is_none(), "снимок до включения");
+        WANT.store(LOG | SHOT, SeqCst);
+        give(&snap(40, 30, 90));
+        let one = shot(3000, 0).expect("PrtScn");
+        assert_eq!((one.1, one.2), ((40, 30), true));
+        assert!(wait(3000, &|l| l.len() == 2 && l.iter().any(|c| matches!(c.2, What::Pic(_, 40, 30)))), "снимок и в журнале");
+        // слова со снимка: легли в буфер, записались в журнал, снимком не стали
+        asked(&json!({"do": "text", "id": one.0, "text": "слова со снимка"}));
+        assert!(wait(3000, &|l| l.len() == 3 && l.iter().any(|c| c.2 == text("слова со снимка"))), "текст в журнале");
+        assert!(sort(unsafe { look(HWND::default(), false) }).is_some_and(|w| w == text("слова со снимка")));
+        // журнал выключили: его нет, а снимки приходят. Та же картинка дважды даёт один снимок
+        WANT.store(SHOT, SeqCst);
+        asked(&json!({"do": "forget"}));
+        assert!(wait(3000, &|l| l.is_empty()), "журнал забыт");
+        give(&snap(60, 30, 91));
+        let two = shot(3000, one.0).expect("снимок без журнала");
+        give(&snap(60, 30, 91));
+        assert!(shot(400, two.0).is_none(), "положили дважды");
+        // помеченное, оставленное закрытой программой, текст и картинка из программы с окном: не снимки
+        give(&[snap(61, 30, 92).to_vec(), vec![(mark(w!("Clipboard Viewer Ignore")), vec![1])]].concat());
+        assert!(shot(400, two.0).is_none(), "помеченное");
+        give(&[snap(62, 30, 93).to_vec(), vec![(mark(w!("DataObject")), vec![0; 8])]].concat());
+        assert!(shot(400, two.0).is_none(), "осталось от редактора");
+        give(&form(&text("просто текст")));
+        assert!(shot(400, two.0).is_none() && last.borrow().is_empty(), "текст");
+        unsafe {
+            let own = CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), w!(""), WINDOW_STYLE(0), 0, 0, 0, 0, Some(HWND_MESSAGE), None, None, None).unwrap();
+            assert!(owner().is_none(), "ничьё");
+            OpenClipboard(Some(own)).unwrap();
+            EmptyClipboard().unwrap();
+            let b = blank(63, 30, 94);
+            let m = GlobalAlloc(GMEM_MOVEABLE, b.len()).unwrap();
+            std::ptr::copy_nonoverlapping(b.as_ptr(), GlobalLock(m) as *mut u8, b.len());
+            let _ = GlobalUnlock(m);
+            SetClipboardData(CF_DIB.0 as u32, Some(HANDLE(m.0))).unwrap();
+            CloseClipboard().unwrap();
+            assert!(owner().is_some_and(|n| n.starts_with("ostrovok") && n.ends_with(".exe")), "{:?}", owner());
+            assert!(shot(400, two.0).is_none(), "картинка из программы");
+            DestroyWindow(own).unwrap();
+        }
+        give(&snap(64, 30, 95));
+        assert!(shot(3000, two.0).is_some_and(|s| s.1 == (64, 30)), "после всего этого снимки приходят");
+        shots::probe(false);
         // выключили: поток ушёл сразу
         let since = std::time::Instant::now();
-        OFF.store(true, SeqCst);
+        WANT.store(0, SeqCst);
         ring(WM_NULL);
         service.join().unwrap();
         assert!(since.elapsed().as_millis() < 500 && WINDOW.load(SeqCst) == 0);

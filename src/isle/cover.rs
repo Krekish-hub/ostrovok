@@ -89,7 +89,7 @@ unsafe fn decode(bytes: &[u8]) -> Result<(Vec<u8>, u32, Option<Vec<u8>>)> {
 }
 
 /// Средний цвет, в котором насыщенные точки весят больше серых, и не темнее 210 из 255.
-fn tone(px: &[u8]) -> C {
+pub(super) fn tone(px: &[u8]) -> C {
     let (mut s, mut sum) = ([0.0f32; 3], 0.0);
     for p in px.chunks_exact(4) {
         let (hi, lo) = (p[0].max(p[1]).max(p[2]) as f32, p[0].min(p[1]).min(p[2]) as f32);

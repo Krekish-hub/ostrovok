@@ -36,6 +36,7 @@ mod pops;
 mod rest;
 pub mod roam;
 mod shelf;
+mod shot;
 mod sky;
 mod strain;
 pub mod style;
@@ -135,9 +136,11 @@ enum Scene {
     Live,
     /// Карточка после игры.
     Game,
+    /// Снимок экрана.
+    Shot,
 }
 use Scene::*;
-const SCENES: [Scene; 14] = [Idle, Peek, Track, Open, Drop, Note, Vol, Bright, Power, Device, Update, Done, Live, Game];
+const SCENES: [Scene; 15] = [Idle, Peek, Track, Open, Drop, Note, Vol, Bright, Power, Device, Update, Done, Live, Game, Shot];
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Tab {
@@ -529,6 +532,7 @@ pub struct Isle {
     focus: focus::Focus,
     clip: clip::Clip,
     jot: jot::Jot,
+    shot: shot::Card,
 
     pet: Pet,
     pet_on: bool,
@@ -556,7 +560,7 @@ impl Isle {
             ui: Ui::default(), pics: Default::default(), grab: None, glow: (0, Tw::at(0.0)), sensing: false, keep: keep.clone(), lite: false, strain: Default::default(), hover: false, press: Tw::at(1.0), down: None, lit: Tw::at(0.0), veil: Tw::at(1.0), mouse: (0.0, 0.0),
             clock: Roll::default(), left: Roll::default(), date: String::new(), vals: Vec::new(), charging: Vec::new(), names: HashMap::new(), rings: None, sys: Value::Null, ring: (Tw::at(0.0), GOOD), timer: None, hand: Tw::at(100.0),
             media: false, playing: false, alive: false, cover: None, bars: [0.2; 4], peak: 1.0, hearing: false,
-            pops: Default::default(), tune: Default::default(), house: Default::default(), loud: Default::default(), launch: Default::default(), shelf: Default::default(), opts: Default::default(), yard: Default::default(), events: Default::default(), sky: Default::default(), games: Default::default(), hours: Default::default(), mods: Default::default(), focus: Default::default(), clip: Default::default(), jot: Default::default(),
+            pops: Default::default(), tune: Default::default(), house: Default::default(), loud: Default::default(), launch: Default::default(), shelf: Default::default(), opts: Default::default(), yard: Default::default(), events: Default::default(), sky: Default::default(), games: Default::default(), hours: Default::default(), mods: Default::default(), focus: Default::default(), clip: Default::default(), jot: Default::default(), shot: Default::default(),
             pet: Pet::new("cloud", "none"), pet_on: true, out: false, love: Map::new(), stroked: (0.0, 0.0), played: -9.0, tapped: -9.0, luck: 0x9e3779b9 ^ std::process::id(),
             #[cfg(debug_assertions)]
             fixed: None,
@@ -608,6 +612,7 @@ impl Isle {
                 Due::Blink => self.blink(),
                 Due::Pop if self.hover && matches!(self.pop, Some(Note | Game)) => self.popup(self.pop.unwrap_or(Note), 1.2),
                 Due::Pop if self.hover && self.pop == Some(Live) => self.popup(Live, 0.6),
+                Due::Pop if self.pop == Some(Shot) && self.shot_stays() => self.popup(Shot, 1.2),
                 // карточка ждёт человека неподвижно, кадр ради проверки не нужен
                 Due::Pop => match self.focus_waits().or_else(|| self.jot_waits()) {
                     Some(n) => {
@@ -639,6 +644,7 @@ impl Isle {
                     Part::Focus => self.focus_due(n),
                     Part::Clip => self.clip_due(n),
                     Part::Jot => self.jot_due(n),
+                    Part::Shot => self.shot_due(n),
                     Part::Home | Part::Nav | Part::Loud | Part::Mods => {}
                 },
                 Due::Nap if self.hover || self.hearing || self.hushed() => self.wake(),
@@ -701,6 +707,7 @@ impl Isle {
             Done => self.jot_size().or_else(|| self.focus_size()).unwrap_or((350.0, 72.0, 30.0)),
             Live => self.events_size(),
             Game => (self.after_wide(), 82.0, 32.0),
+            Shot => self.shot_size(),
         };
         for (n, v) in self.views.iter_mut().enumerate() {
             v.show(now, n == self.scene as usize, still);
@@ -731,6 +738,7 @@ impl Isle {
             Done => Some(self.focus_glow().unwrap_or(0xffa63038)),
             Live => Some(self.events_glow()),
             Game => Some(0xa98bff34),
+            Shot => self.shot_glow(),
             Track => self.tune_glow(),
             Open if self.tab == Tab::Music => self.tune_glow(),
             _ => None,
@@ -761,6 +769,7 @@ impl Isle {
         self.notes_scene();
         self.focus_scene();
         self.jot_scene();
+        self.shot_scene();
         self.live = true;
         self.events_scene();
     }
@@ -999,6 +1008,10 @@ impl Isle {
         if s != Done && (self.pop == Some(Done) || self.launch_held() || self.sky_held() || self.jot_held()) {
             return;
         }
+        // снимок человек сделал сам и сейчас, а сообщения подождут в списке. Громкость тоже его рук дело
+        if self.pop == Some(Shot) && !matches!(s, Shot | Done | Vol | Bright) {
+            return;
+        }
         self.pop = Some(s);
         self.never(Due::Pop);
         if long > 0.0 {
@@ -1050,6 +1063,7 @@ impl Isle {
                 _ => self.nav_nest(),
             },
             Done => self.jot_seat().or_else(|| self.focus_seat()),
+            Shot => Some(self.shot_seat()),
             _ => None,
         };
         if self.yard_holds() {
@@ -1455,7 +1469,7 @@ impl Isle {
             Some(Done) if self.jot_size().is_some() => self.jot_body(),
             Some(Done) => self.focus_body(),
             Some(Live) => self.events_open(),
-            Some(Game) => self.unpop(),
+            Some(Game | Shot) => self.unpop(),
             _ if self.open => {}
             Some(Track) => self.show(Tab::Music),
             _ => self.show(if self.focusing().is_some() { Tab::Focus } else if self.timer.is_some() { Tab::Timer } else if self.alive { Tab::Music } else { Tab::Home }),
@@ -1494,7 +1508,7 @@ impl Isle {
     fn middle(&mut self, x: f32, y: f32) {
         if self.media && (self.inside(x, y) || self.on_sat(x, y)) {
             self.toggle();
-            if !self.open && !matches!(self.pop, Some(Note | Done | Live)) {
+            if !self.open && !matches!(self.pop, Some(Note | Done | Live | Shot)) {
                 self.popup(Track, 1.5);
             }
         }
@@ -1514,8 +1528,8 @@ impl Isle {
 
     fn clicked(&mut self, k: Key) {
         // только имя кнопки из программы: что она открывает, не записываем
-        // о буфере обмена и заметках не считаем ничего: по нажатиям видно, сколько у человека дел
-        if !matches!(k.0, Part::Clip | Part::Jot) {
+        // о буфере обмена, заметках и снимках не считаем ничего: по нажатиям видно, сколько у человека дел
+        if !matches!(k.0, Part::Clip | Part::Jot | Part::Shot) {
             crate::log::more::used(&format!("{:?}.{}", k.0, k.1));
         }
         match k.0 {
@@ -1536,6 +1550,7 @@ impl Isle {
             Part::Focus => self.focus_click(k),
             Part::Clip => self.clip_click(k),
             Part::Jot => self.jot_click(k),
+            Part::Shot => self.shot_click(k),
         }
         self.live = true;
     }
@@ -1557,6 +1572,7 @@ impl Isle {
         match k.0 {
             Part::Launch => self.launch_carry(k, what, at),
             Part::Shelf => self.shelf_carry(k, what, at),
+            Part::Shot => self.shot_carry(what),
             _ => {}
         }
         self.live = true;
@@ -1601,6 +1617,7 @@ impl Isle {
             "focus" if v != true => self.focus_drop(),
             "clip" if v != true => self.clip_drop(),
             "jot" => if v == true { self.jot_open() } else { self.jot_away() },
+            "shot" if v != true => self.shot_drop(),
             "games" => crate::played::turn(v == true),
             "files" => self.shelf_kept(v),
             _ => return,
@@ -1667,6 +1684,7 @@ impl Isle {
                 }
             }
             "report" | "share" => self.options_heard(v),
+            "dragged" if self.shot.out => self.shot_back(),
             "file" | "gone" | "dragged" => self.shelf_heard(v),
             "keeps" => {
                 self.kept(v["k"].as_str().unwrap_or(""), &v["v"]);
@@ -1713,6 +1731,7 @@ impl Isle {
             "event" => self.events_heard(v),
             "sky" => self.sky_heard(v),
             "clips" => self.clip_heard(v),
+            "shot" => self.shot_heard(v),
             // программа просит раскрыться на вкладке (только проверки)
             #[cfg(debug_assertions)]
             "tab" => {
@@ -1776,7 +1795,7 @@ impl Isle {
         if self.scene == Open || self.views[Open as usize].busy(now) {
             busy |= self.pages.iter().any(|v| v.busy(now));
         }
-        busy |= self.pops_step(dt) | self.tune_step(dt) | self.home_step(dt) | self.launch_step(dt) | self.shelf_step(dt) | self.options_step(dt) | self.yard_step(dt) | self.events_step(dt) | self.games_step(dt) | self.hours_step(dt) | self.mods_step(dt) | self.focus_step(dt) | self.clip_step(dt) | self.jot_step(dt);
+        busy |= self.pops_step(dt) | self.tune_step(dt) | self.home_step(dt) | self.launch_step(dt) | self.shelf_step(dt) | self.options_step(dt) | self.yard_step(dt) | self.events_step(dt) | self.games_step(dt) | self.hours_step(dt) | self.mods_step(dt) | self.focus_step(dt) | self.clip_step(dt) | self.jot_step(dt) | self.shot_step(dt);
         let (a, b) = (self.dye.0, self.dye.1);
         if (self.look.bg, self.look.main, self.look.shelf) != (b.bg, b.main, b.shelf) {
             let k = self.dye.2.x(now);

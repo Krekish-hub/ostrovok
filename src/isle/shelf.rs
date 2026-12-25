@@ -225,6 +225,11 @@ impl Isle {
         }
     }
 
+    /// Положить один файл, не открывая полку.
+    pub(super) fn shelf_take(&mut self, path: &str) {
+        self.shelf_add(vec![path.into()], true);
+    }
+
     /// Убрать с полки: плитки сжимаются по очереди, потом соседи занимают их места.
     fn shelf_drop(&mut self, one: Option<usize>) {
         let (now, mut n) = (self.now, 0);

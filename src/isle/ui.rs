@@ -42,6 +42,8 @@ pub enum Part {
     Clip,
     /// Заметки и напоминания (`jot.rs`).
     Jot,
+    /// Снимок экрана (`shot.rs`).
+    Shot,
 }
 
 /// Имя кнопки: чья, какая и которая по счёту.
@@ -287,6 +289,7 @@ impl Isle {
             (Part::Games, "open", _) => "Сколько играли раньше",
             (Part::Mods, name, n) => self.mods_about(name, n)?,
             (Part::Clip, name, n) => self.clip_about(name, n)?,
+            (Part::Shot, name, _) => self.shot_about(name)?,
             (Part::Focus, "quiet", _) => "Откроется «Не беспокоить» в Windows",
             (Part::Jot, "drop", _) => "Убрать",
             _ => return None,

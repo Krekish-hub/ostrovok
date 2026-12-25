@@ -767,6 +767,19 @@ impl Paint {
         }
     }
 
+    /// Полоса света поперёк направления `(x, y)`: `at` от 0 до 1 проводит её через весь прямоугольник с круглыми углами.
+    pub fn glint(&self, a: R, round: f32, (x, y): (f32, f32), at: f32, wide: f32, c: C) {
+        let far = a.w * x + a.h * y;
+        let from = a.x * x + a.y * y - wide + (far + wide) * at;
+        let spot = |s: f32| Vector2 { X: x * s, Y: y * s };
+        let stop = |position: f32, k: f32| D2D1_GRADIENT_STOP { position, color: color(c, self.alpha * k) };
+        unsafe {
+            let Ok(stops) = ID2D1RenderTarget::CreateGradientStopCollection(&self.dc, &[stop(0.0, 0.0), stop(0.5, 1.0), stop(1.0, 0.0)], D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP) else { return };
+            let Ok(b) = self.dc.CreateLinearGradientBrush(&D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES { startPoint: spot(from), endPoint: spot(from + wide) }, None, &stops) else { return };
+            self.dc.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: a.d2d(), radiusX: round, radiusY: round }, &b);
+        }
+    }
+
     /// Дуга кольца от верха по часовой стрелке, `part` от 0 до 1.
     pub fn arc(&self, (x, y): (f32, f32), far: f32, part: f32, c: C, bold: f32) {
         if part >= 0.999 {
