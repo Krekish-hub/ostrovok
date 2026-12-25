@@ -57,11 +57,12 @@ const RING: &str = "O12 12 8M12 4a8 8 0 0 1 8 8";
 const PAW: &str = "O7 11 1.600O10.500 7.500 1.600O14.500 7.500 1.600O17.500 11 1.600M12 12c2.500 0 4.500 2.500 4 4.500-.500 2-2.500 1.500-4 1.500-1.500 0-3.500.500-4-1.500-.500-2 1.500-4.500 4-4.500z";
 const TRAY: &str = "M4 13.500h4.500l1 2.500h5l1-2.500H20M4 13.500 6.500 6h11L20 13.500V19H4z";
 const PAGE: &str = "M7 3.500h7l4 4V20.500H7zM10 12h5M10 16h5";
+const BOARD: &str = super::super::clip::BOARD;
 const PIC: &str = "Q4 5 16 14 2.500M4 16l5-5 5 5 2.500-2.500L20 17O15.500 9 1.300";
 const NOTE: &str = "M9 17.500V6l10-2v11.500O6.500 17.500 2.500O16.500 15.500 2.500";
 
 /// Порядок важен: из одинаково подходящих выше тот, что выше здесь.
-pub const PAGES: [Page; 87] = [
+pub const PAGES: [Page; 88] = [
     // сам островок
     i("Живые обои", "обои|фон|заставка|рабочий стол|картинка|wallpaper", Tab::Wall, PIC),
     i("Питомец", "питомец|зверь|облачко|кот|наряд|pet|гуляет|танец|автомат", Tab::Pet, PAW),
@@ -74,6 +75,7 @@ pub const PAGES: [Page; 87] = [
     i("Отчёт автору", "отчет|журнал|ошибка|сбой|поддержка|report", Tab::Report, PAGE),
     i("Таймер", "таймер|засечь|будильник|timer", Tab::Timer, CLOCK),
     i("Фокус", "помодоро|сосредоточиться|круги работы|работа и отдых|focus|pomodoro", Tab::Focus, TARGET),
+    i("Буфер обмена островка", "журнал буфера|скопированное|копирование|clipboard", Tab::Clip, BOARD),
     i("Музыка", "плеер|трек|песня|music", Tab::Music, NOTE),
     i("Уведомления островка", "сообщения|notifications", Tab::Notes, BELL),
     i("Настройки островка", "настройки|параметры|островок|запуск|settings", Tab::Settings, GEAR),
@@ -239,6 +241,9 @@ mod tests {
         let focus = |q, on| find(q, |t| t != Tab::Focus || on).first().map_or("-", |n| PAGES[*n].name);
         assert_eq!(["фокус", "ajrec", "помодоро", "сосредоточиться"].map(|q| focus(q, true)), ["Фокус"; 4]);
         assert_eq!(["фокус", "помодоро"].map(|q| focus(q, false)), ["Не беспокоить", "-"]);
+        let clip = |q, on| find(q, |t| t != Tab::Clip || on).first().map_or("-", |n| PAGES[*n].name);
+        assert_eq!(["буфер", "буфер обмена", "скопированное", ",eath", "clipboard"].map(|q| clip(q, true)), ["Буфер обмена островка"; 5]);
+        assert_eq!(["буфер", "буфер обмена", "clipboard"].map(|q| clip(q, false)), ["Буфер обмена"; 3]);
         for q in ["", "з", "йцу", "программа 29", "google chrome", "steam", "муз", "яблоко", "zoom"] {
             assert_eq!(first(q), "-", "{q}");
         }

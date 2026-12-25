@@ -16,6 +16,7 @@ mod after;
 mod cells;
 pub mod anim;
 mod chart;
+mod clip;
 mod cover;
 mod draw;
 mod events;
@@ -157,8 +158,9 @@ enum Tab {
     Mods,
     Hours,
     Focus,
+    Clip,
 }
-const TABS: [Tab; 18] = [Tab::Start, Tab::Home, Tab::Music, Tab::Timer, Tab::Shelf, Tab::Notes, Tab::Settings, Tab::Look, Tab::Pet, Tab::Wall, Tab::Dock, Tab::Rings, Tab::Report, Tab::Sky, Tab::Games, Tab::Mods, Tab::Hours, Tab::Focus];
+const TABS: [Tab; 19] = [Tab::Start, Tab::Home, Tab::Music, Tab::Timer, Tab::Shelf, Tab::Notes, Tab::Settings, Tab::Look, Tab::Pet, Tab::Wall, Tab::Dock, Tab::Rings, Tab::Report, Tab::Sky, Tab::Games, Tab::Mods, Tab::Hours, Tab::Focus, Tab::Clip];
 
 impl Tab {
     /// Открывается из настроек: в шапке горят они.
@@ -186,6 +188,7 @@ impl Tab {
             Tab::Mods => "Модули",
             Tab::Hours => "Экранное время",
             Tab::Focus => "Фокус",
+            Tab::Clip => "Буфер обмена",
         }
     }
 }
@@ -521,6 +524,7 @@ pub struct Isle {
     mods: mods::Mods,
     events: events::Events,
     focus: focus::Focus,
+    clip: clip::Clip,
 
     pet: Pet,
     pet_on: bool,
@@ -548,7 +552,7 @@ impl Isle {
             ui: Ui::default(), pics: Default::default(), grab: None, glow: (0, Tw::at(0.0)), sensing: false, keep: keep.clone(), lite: false, strain: Default::default(), hover: false, press: Tw::at(1.0), down: None, lit: Tw::at(0.0), veil: Tw::at(1.0), mouse: (0.0, 0.0),
             clock: Roll::default(), left: Roll::default(), date: String::new(), vals: Vec::new(), charging: Vec::new(), names: HashMap::new(), rings: None, sys: Value::Null, ring: (Tw::at(0.0), GOOD), timer: None, hand: Tw::at(100.0),
             media: false, playing: false, alive: false, cover: None, bars: [0.2; 4], peak: 1.0, hearing: false,
-            pops: Default::default(), tune: Default::default(), house: Default::default(), loud: Default::default(), launch: Default::default(), shelf: Default::default(), opts: Default::default(), yard: Default::default(), events: Default::default(), sky: Default::default(), games: Default::default(), hours: Default::default(), mods: Default::default(), focus: Default::default(),
+            pops: Default::default(), tune: Default::default(), house: Default::default(), loud: Default::default(), launch: Default::default(), shelf: Default::default(), opts: Default::default(), yard: Default::default(), events: Default::default(), sky: Default::default(), games: Default::default(), hours: Default::default(), mods: Default::default(), focus: Default::default(), clip: Default::default(),
             pet: Pet::new("cloud", "none"), pet_on: true, out: false, love: Map::new(), stroked: (0.0, 0.0), played: -9.0, tapped: -9.0, luck: 0x9e3779b9 ^ std::process::id(),
             #[cfg(debug_assertions)]
             fixed: None,
@@ -629,6 +633,7 @@ impl Isle {
                     Part::Hours => self.hours_due(n),
                     Part::Events => self.events_due(n),
                     Part::Focus => self.focus_due(n),
+                    Part::Clip => self.clip_due(n),
                     Part::Home | Part::Nav | Part::Loud | Part::Mods => {}
                 },
                 Due::Nap if self.hover || self.hearing || self.hushed() => self.wake(),
@@ -659,7 +664,7 @@ impl Isle {
     fn go(&mut self) {
         let (now, still) = (self.now, self.still);
         let (timing, music) = (self.timer.is_some(), self.music_on());
-        if self.tab == Tab::Music && !self.media || self.tab == Tab::Focus && !self.focus_on() {
+        if self.tab == Tab::Music && !self.media || self.tab == Tab::Focus && !self.focus_on() || self.tab == Tab::Clip && !self.clip_on() {
             self.tab = Tab::Home;
         }
         let was = self.scene;
@@ -764,6 +769,8 @@ impl Isle {
         match self.tab {
             Tab::Start => 232.0,
             Tab::Shelf => match self.shelf_rows().min(2) {
+                // под словами ещё и вход в буфер обмена
+                0 if self.clip_on() => 142.0,
                 0 => 104.0,
                 n => n as f32 * 86.0 + 50.0,
             },
@@ -773,6 +780,7 @@ impl Isle {
             Tab::Hours => self.hours_tall(),
             Tab::Mods => self.mods_tall(),
             Tab::Focus => self.focus_tall(),
+            Tab::Clip => self.clip_tall(),
             Tab::Music => 190.0,
             // на странице было 120: строка со звуком внизу не помещалась
             Tab::Timer => if self.focus_on() { 184.0 } else { 146.0 },
@@ -945,10 +953,13 @@ impl Isle {
             self.from = Tab::Mods;
         } else if tab == Tab::Focus && !(self.open && self.tab == tab) {
             self.from = Tab::Timer;
+        } else if tab == Tab::Clip && !(self.open && self.tab == tab) {
+            self.from = if self.open && self.tab == Tab::Shelf { Tab::Shelf } else { Tab::Home };
         } else if tab.inner() && !self.tab.inner() {
             self.from = if self.open && self.tab == Tab::Home { Tab::Home } else { Tab::Settings };
         }
-        if self.tab != tab || !self.open {
+        // о буфере обмена в отчёт не идёт ничего, даже сколько раз его открывали
+        if (self.tab != tab || !self.open) && tab != Tab::Clip {
             crate::log::more::used(&format!("страница {}", tab.name()));
         }
         (self.tab, self.open, self.pop) = (tab, true, None);
@@ -957,6 +968,7 @@ impl Isle {
             Tab::Games => self.games_open(),
             Tab::Hours => self.hours_open(),
             Tab::Mods => self.mods_open(),
+            Tab::Clip => self.clip_open(),
             Tab::Notes => self.notes_seen(),
             Tab::Shelf => self.shelf_check(),
             // точка «от обоев» показывает настоящий цвет ещё до выбора
@@ -1493,7 +1505,9 @@ impl Isle {
 
     fn clicked(&mut self, k: Key) {
         // только имя кнопки из программы: что она открывает, не записываем
-        crate::log::more::used(&format!("{:?}.{}", k.0, k.1));
+        if k.0 != Part::Clip {
+            crate::log::more::used(&format!("{:?}.{}", k.0, k.1));
+        }
         match k.0 {
             Part::Nav => self.show(if k.1 == "back" { self.from } else { TABS[k.2] }),
             Part::Pops => self.pops_click(k),
@@ -1510,6 +1524,7 @@ impl Isle {
             Part::Mods => self.mods_click(k),
             Part::Events => self.events_click(k),
             Part::Focus => self.focus_click(k),
+            Part::Clip => self.clip_click(k),
         }
         self.live = true;
     }
@@ -1546,6 +1561,7 @@ impl Isle {
             Part::Hours => self.hours_scroll(d),
             Part::Mods => self.mods_scroll(d),
             Part::Pops => self.notes_scroll(d),
+            Part::Clip => self.clip_scroll(d),
             _ => {}
         }
         self.live = true;
@@ -1570,6 +1586,7 @@ impl Isle {
             }
             "timer" => self.set_timer(Timer::read(v).filter(|t| t.lap == focus::Lap::Plain || self.focus_on())),
             "focus" if v != true => self.focus_drop(),
+            "clip" if v != true => self.clip_drop(),
             "games" => crate::played::turn(v == true),
             "files" => self.shelf_kept(v),
             _ => return,
@@ -1681,6 +1698,7 @@ impl Isle {
             }
             "event" => self.events_heard(v),
             "sky" => self.sky_heard(v),
+            "clips" => self.clip_heard(v),
             // программа просит раскрыться на вкладке (только проверки)
             #[cfg(debug_assertions)]
             "tab" => {
@@ -1744,7 +1762,7 @@ impl Isle {
         if self.scene == Open || self.views[Open as usize].busy(now) {
             busy |= self.pages.iter().any(|v| v.busy(now));
         }
-        busy |= self.pops_step(dt) | self.tune_step(dt) | self.home_step(dt) | self.launch_step(dt) | self.shelf_step(dt) | self.options_step(dt) | self.yard_step(dt) | self.events_step(dt) | self.games_step(dt) | self.hours_step(dt) | self.mods_step(dt) | self.focus_step(dt);
+        busy |= self.pops_step(dt) | self.tune_step(dt) | self.home_step(dt) | self.launch_step(dt) | self.shelf_step(dt) | self.options_step(dt) | self.yard_step(dt) | self.events_step(dt) | self.games_step(dt) | self.hours_step(dt) | self.mods_step(dt) | self.focus_step(dt) | self.clip_step(dt);
         let (a, b) = (self.dye.0, self.dye.1);
         if (self.look.bg, self.look.main, self.look.shelf) != (b.bg, b.main, b.shelf) {
             let k = self.dye.2.x(now);
@@ -1753,7 +1771,7 @@ impl Isle {
         }
         self.judge(dt, busy);
         // цифрам, стрелке таймера и взгляду за курсором хватает половины частоты быстрого экрана
-        let small = pet && self.hover || self.clock.busy(now) || self.timer.is_some() && (self.hand.busy(now) || self.left.busy(now));
+        let small = pet && self.hover || self.clip_blinks() || self.clock.busy(now) || self.timer.is_some() && (self.hand.busy(now) || self.left.busy(now));
         let spin = self.events_spin() || self.sky_spin();
         if let Some(p) = &mut self.p {
             // сам по себе питомец моргает и косится каждые несколько секунд: в покое это почти все кадры

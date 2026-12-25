@@ -262,6 +262,11 @@ impl Isle {
         if self.loud.bright.is_some() {
             self.sun_row(p, r(a.x, a.y + row + 52.0, a.w, 22.0));
         }
+        if self.clip_on() {
+            // строк две: кнопка посередине между ними
+            let (y, side) = if self.loud.bright.is_some() { (45.0, 32.0) } else { (27.0, 30.0) };
+            self.clip_door(p, (a.right() - side / 2.0, a.y + row + y), side);
+        }
     }
 
     /// Страница таймера: `a` шириной 368.

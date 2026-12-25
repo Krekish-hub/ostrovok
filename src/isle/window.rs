@@ -554,10 +554,13 @@ impl Isle {
                 self.live = true;
             }
             "pic" => {
-                let (id, side) = (v["id"].as_str().unwrap_or("").to_string(), 64u32);
+                let side = |k: &str| v[k].as_u64().map_or(64, |n| n.clamp(1, 512) as u32);
+                let (id, w, h) = (v["id"].as_str().unwrap_or("").to_string(), side("w"), side("h"));
                 let c = v["c"].as_u64().unwrap_or(0xff8844) as u32;
-                let px: Vec<u8> = (0..side * side).flat_map(|_| [c as u8, (c >> 8) as u8, (c >> 16) as u8, 255]).collect();
-                self.pics.put(id, std::sync::Arc::new((px, side, side)));
+                // со своими сторонами: сверху вниз темнеет, чтобы было видно края и углы
+                let k = |n: u32, v: u32| if w == h { v as u8 } else { ((v & 255) * (2 * h - n / w) / (2 * h)) as u8 };
+                let px: Vec<u8> = (0..w * h).flat_map(|n| [k(n, c), k(n, c >> 8), k(n, c >> 16), 255]).collect();
+                self.pics.put(id, std::sync::Arc::new((px, w, h)));
                 self.live = true;
             }
             "time" => {
@@ -650,6 +653,7 @@ impl Isle {
         all["games"] = self.games_report();
         all["hours"] = self.hours_report();
         all["focus"] = self.focus_report();
+        all["clip"] = self.clip_report();
         all["mods"] = self.mods_report();
         all["edge"] = json!([self.edge.x(now), self.edge.b, self.lift()]);
         all["skin"] = json!(self.skin());

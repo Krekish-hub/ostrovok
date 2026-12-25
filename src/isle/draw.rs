@@ -369,6 +369,7 @@ impl Isle {
                 Tab::Mods => self.mods_page(p, a),
                 Tab::Hours => self.hours_page(p, a),
                 Tab::Focus => self.focus_page(p, a),
+                Tab::Clip => self.clip_page(p, a),
             });
             p.pop();
         }
@@ -426,17 +427,24 @@ impl Isle {
         if self.timer.is_some() {
             self.timing(p, CLOCK, (right, y), 0.0, 1.0);
         } else if music {
+            let was = self.clip_aside(p);
             self.waves(p, (right - 19.5, y), 16.0, 2.5);
+            p.alpha = was;
         } else {
+            let was = self.clip_aside(p);
             ring(p, (right - 8.0, y), self.ring.0.x(now) / 100.0, self.ring.1);
+            p.alpha = was;
         }
+        self.clip_leaf(p, (right - if music { 10.0 } else { 8.0 }, y));
     }
 
     /// Сколько осталось и кольцо, прижатые вправо. `part`: насколько кольцо уже нарисовалось. Возвращает ширину.
     fn timing(&mut self, p: &mut Paint, s: S, (right, y): (f32, f32), rise: f32, part: f32) -> f32 {
         let (w, c) = (wide(p, &self.left.text, s), self.timer_tone());
         roll(p, &self.left, s, self.now, (right - 23.0 - w, y), rise, c);
+        let was = self.clip_aside(p);
         ring(p, (right - 8.0, y + rise), self.hand.x(self.now) / 100.0 * part, c);
+        p.alpha = was;
         w + 23.0
     }
 

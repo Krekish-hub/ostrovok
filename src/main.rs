@@ -6,6 +6,7 @@ mod band;
 mod bar;
 mod bright;
 mod cells;
+mod clips;
 mod dock;
 mod events;
 mod field;
@@ -455,6 +456,7 @@ fn main() {
                     }
                     parts::start(&proxy);
                     hours::turn(prefs::all().get("hours") == Some(&json!(true)));
+                    clips::turn(prefs::all().get("clip") == Some(&json!(true)));
                 }
                 "rect" => {
                     OPEN.store(v["open"] == true, Ordering::Relaxed);
@@ -583,6 +585,7 @@ fn main() {
                 }
                 // строка поиска: файлы, настройки Windows, буфер обмена
                 "seek" => find::heard(&v),
+                "clip" => clips::asked(&v),
                 "instead" if v["do"] == "real" => instead::real(),
                 "instead" => instead::set(v["on"] == true, &proxy),
                 "dock" => {
@@ -713,6 +716,7 @@ fn main() {
                     prefs::heard(&v);
                     parts::heard(&v, &proxy);
                     hours::heard(&v);
+                    clips::heard(&v);
                 }
                 "style" => {
                     std::thread::spawn(move || {

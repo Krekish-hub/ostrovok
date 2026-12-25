@@ -319,8 +319,15 @@ impl Isle {
     pub(super) fn shelf_page(&mut self, p: &mut Paint, a: R) {
         let count = self.shelf.files.len();
         if count == 0 {
-            p.icon(TRAY, r(a.x + a.w / 2.0 - 13.0, a.y + 19.8, 26.0, 26.0), DIM, 1.8);
-            return p.text("Перетащите сюда файлы, чтобы они были под рукой", TEXT.mid(), r(a.x, a.y + 55.3, a.w, 17.0), DIM);
+            // со входом в буфер обмена всё стоит чуть выше: ему нужно место внизу
+            let up = if self.clip_on() { 9.0 } else { 0.0 };
+            p.icon(TRAY, r(a.x + a.w / 2.0 - 13.0, a.y + 19.8 - up, 26.0, 26.0), DIM, 1.8);
+            p.text("Перетащите сюда файлы, чтобы они были под рукой", TEXT.mid(), r(a.x, a.y + 55.3 - up, a.w, 17.0), DIM);
+            if up > 0.0 {
+                let w = p.exact("Буфер обмена", TEXT) + 30.0;
+                self.pill(p, Key(Part::Clip, "open", 0), r(a.x + (a.w - w) / 2.0, a.y + 84.0, w, 32.0), "Буфер обмена", PLAIN);
+            }
+            return;
         }
         let view = r(a.x - 6.0, a.y, a.w + 12.0, self.shelf_rows().min(2) as f32 * STEP.1 - 6.0);
         let ring = self.ui.tw(Key(Part::Shelf, "ring", 0), 0, self.over as u8 as f32, 0.25, EASE);
@@ -352,6 +359,10 @@ impl Isle {
         }
         let w = p.exact("Очистить", TEXT) + 30.0;
         self.pill(p, Key(Part::Shelf, "clear", 0), r(right - w, y + 1.0, w, 32.0), "Очистить", PLAIN);
+        if self.clip_on() {
+            right -= 40.0;
+            self.clip_door(p, (right - w + 16.0, y + 17.0), 32.0);
+        }
         let words = if self.shelf.report { "Перетащите отчёт в чат".into() } else if self.shelf.style { "Перетащите файл другу в чат".into() } else { info(&self.shelf.files) };
         p.text(&words, TEXT, r(a.x, y - 0.4, right - w - 8.0 - a.x, 34.0), DIM);
     }

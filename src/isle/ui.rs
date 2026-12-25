@@ -38,6 +38,8 @@ pub enum Part {
     Mods,
     /// Круги работы и отдыха (`focus.rs`).
     Focus,
+    /// Буфер обмена (`clip.rs`).
+    Clip,
 }
 
 /// Имя кнопки: чья, какая и которая по счёту.
@@ -282,6 +284,7 @@ impl Isle {
             (Part::Sky, "where", _) => self.sky_about(),
             (Part::Games, "open", _) => "Сколько играли раньше",
             (Part::Mods, name, n) => self.mods_about(name, n)?,
+            (Part::Clip, name, n) => self.clip_about(name, n)?,
             (Part::Focus, "quiet", _) => "Откроется «Не беспокоить» в Windows",
             _ => return None,
         })

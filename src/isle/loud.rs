@@ -195,6 +195,7 @@ impl Isle {
 
     /// Строка громкости в «Обзоре»: `a` на всю ширину страницы, высотой 22. Слева кнопка «без звука».
     pub(super) fn vol_row(&mut self, p: &mut Paint, a: R) {
+        let a = R { w: a.w - self.clip_room(), ..a };
         let (key, y) = (Key(Part::Loud, "mute", 0), a.y + 11.0);
         self.ui.hit(r(a.x - 4.0, y - 14.0, 28.0, 28.0), key, Kind::Push);
         let over = self.ui.over == Some(key);
@@ -207,6 +208,7 @@ impl Isle {
 
     /// Такая же строка яркости.
     pub(super) fn sun_row(&mut self, p: &mut Paint, a: R) {
+        let a = R { w: a.w - self.clip_room(), ..a };
         let (y, top) = (a.y + 11.0, p.snap(a.y.round()));
         self.sun(p, (a.x + 10.0, top + 11.0), DIM);
         self.bar(p, Key(Part::Loud, "bright", 1), r(a.x + 32.0, top, a.w - 70.0, 22.0));
