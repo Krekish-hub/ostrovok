@@ -25,6 +25,11 @@ jobs:
           mkdir $env:OSTROVOK_FILM | Out-Null
           cargo test --release --locked
           if ($LASTEXITCODE) { exit 1 }
+      # «[службы]» в сообщении коммита: спросить настоящие cbr.ru и Open-Meteo, не сменился ли у них ответ.
+      # Уходят только общий адрес списка курсов и центр Москвы
+      - name: Живые ответы
+        if: contains(github.event.head_commit.message, '[службы]')
+        run: cargo test --release --locked -- --ignored --nocapture --exact rates::tests::real sky::tests::forecast_live
       - name: Снимки
         if: always()
         run: |
