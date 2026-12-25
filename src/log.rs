@@ -118,12 +118,17 @@ struct Frames {
     worst: f32,
     draw: f64,
     draw_worst: f32,
+    /// Из чего сложился худший кадр: экран, свои расчёты, видеокарта, показ, прочее.
+    why: [f32; 5],
 }
 
 impl Frames {
     fn text(&self, name: &str) -> String {
         let part = self.late as f32 * 100.0 / self.all.max(1) as f32;
-        format!("плавность, {name}: кадров {}, опоздало {} ({part:.1} %), рывков {}, худший {:.0} мс, рисование {:.1} мс в среднем, до {:.0}", self.all, self.late, self.jerk, self.worst, self.draw / self.all.max(1) as f64, self.draw_worst)
+        // рывок был: что в худшем кадре заняло больше всего
+        let why = ["экран", "свои расчёты", "видеокарта", "показ", "прочее"].iter().zip(self.why).max_by(|a, b| a.1.total_cmp(&b.1));
+        let why = why.filter(|_| self.jerk > 0).map_or(String::new(), |(what, ms)| format!(", в худшем {what} {ms:.0}"));
+        format!("плавность, {name}: кадров {}, опоздало {} ({part:.1} %), рывков {}, худший {:.0} мс{why}, рисование {:.1} мс в среднем, до {:.0}", self.all, self.late, self.jerk, self.worst, self.draw / self.all.max(1) as f64, self.draw_worst)
     }
 }
 
@@ -161,7 +166,10 @@ pub fn frame(name: &'static str, gap: f32, due: f32, draw: f32, parts: [f32; 4])
     f.all += 1;
     f.late += (gap > due * 1.5 + 1.0) as u32;
     f.jerk += (gap > 50.0) as u32;
-    f.worst = f.worst.max(gap);
+    if gap > f.worst {
+        let [wait, ours, card, show] = parts;
+        (f.worst, f.why) = (gap, [wait, ours, card, show, (gap - wait - draw).max(0.0)]);
+    }
     f.draw += draw as f64;
     f.draw_worst = f.draw_worst.max(draw);
     drop(all);
@@ -406,6 +414,13 @@ fn rested(asked: f64, now: f64) -> bool {
     asked > now || now - asked > DAY as f64 * 500.0
 }
 
+/// Отметка, важно её время. Пустой файл поверх пустого Windows не трогает, и время остаётся прежним:
+/// до 2.11.0 со второго дня отчёт из-за этого уходил каждые полчаса, а не раз в сутки.
+fn mark(path: &std::path::Path) {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis());
+    let _ = std::fs::write(path, now.to_string());
+}
+
 /// Отчёты, которые уходят сами.
 struct Share {
     born: u64,
@@ -448,7 +463,7 @@ impl Share {
                 self.next = now + 1800 * 1000;
                 std::thread::spawn(move || match send(&text(BRIEF, full)) {
                     Ok(()) => {
-                        let _ = std::fs::write(file("sent"), "");
+                        mark(&file("sent"));
                         // дальше считаем заново
                         more::forget();
                         note("отчёт отправлен");
@@ -634,6 +649,19 @@ pub fn heard(v: &Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn marks() {
+        let path = std::env::temp_dir().join(format!("ostrovok-mark-{}", std::process::id()));
+        // отметка прежних версий: пустая и вчерашняя
+        std::fs::write(&path, "").unwrap();
+        for _ in 0..2 {
+            std::fs::File::options().write(true).open(&path).and_then(|f| f.set_modified(SystemTime::now() - Duration::from_secs(90_000))).unwrap();
+            mark(&path);
+            assert!(std::fs::metadata(&path).unwrap().modified().unwrap().elapsed().map_or(true, |a| a.as_secs() < 60));
+        }
+        let _ = std::fs::remove_file(&path);
+    }
 
     #[test]
     fn asks_again() {
