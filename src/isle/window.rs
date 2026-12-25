@@ -1,7 +1,7 @@
 //! Окно островка: поток, сообщения, место на экране.
 use super::*;
 use crate::paint::Card;
-use crate::view::window::{calm, easy, quiet, still};
+use crate::view::window::{calm, easy, late, quiet, still};
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
@@ -374,7 +374,7 @@ impl Isle {
         let card = card.or_else(|| Card::wake().ok())?;
         self.p = Some(Paint::new(self.h, self.size(), self.spot.scale, card).ok()?);
         self.p.iter_mut().for_each(|p| (p.plain, p.firm) = (self.lite, true));
-        (self.easy, self.calm) = (easy(self.h), calm(self.h));
+        (self.easy, self.calm, self.strain.late) = (easy(self.h), calm(self.h), late(self.h));
         self.settle(); // ширина часов известна только теперь
         self.live = true;
         Some(())
@@ -397,7 +397,7 @@ impl Isle {
         self.seat();
         if new {
             self.live = true;
-            (self.easy, self.calm) = (easy(self.h), calm(self.h));
+            (self.easy, self.calm, self.strain.late) = (easy(self.h), calm(self.h), late(self.h));
             self.settle();
         }
     }
@@ -607,6 +607,7 @@ impl Isle {
                 let spot = Spot { covered: v["on"] == true, ..self.spot };
                 self.place(spot);
             }
+            "strain" => self.strained(n("n") as usize, n("dt") as f32, n("now") as f64),
             "lose" => {
                 self.p = None;
                 self.live = true;
@@ -645,6 +646,7 @@ impl Isle {
         all["sky"] = self.sky_report();
         all["edge"] = json!([self.edge.x(now), self.edge.b, self.lift()]);
         all["skin"] = json!(self.skin());
+        all["lite"] = json!(self.lite);
         all["frost"] = self.frost.as_ref().map_or(Value::Null, |f| f.report());
         let _ = std::fs::write(to, all.to_string());
     }

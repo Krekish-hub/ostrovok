@@ -31,6 +31,8 @@ const KEEP: SET_WINDOW_POS_FLAGS = SET_WINDOW_POS_FLAGS(SWP_NOMOVE.0 | SWP_NOSIZ
 const HOME: f64 = 3.0;
 /// Через столько миллисекунд без мыши и клавиатуры он ложится спать.
 const ALONE: u32 = 180_000;
+/// И через столько секунд неподвижного курсора: бывает, что устройство шлёт пустые сигналы, и для Windows человек не отходит никогда.
+const STILL: f64 = 300.0;
 
 static WINDOW: AtomicIsize = AtomicIsize::new(0);
 static LIVE: AtomicBool = AtomicBool::new(false);
@@ -399,7 +401,7 @@ impl Pal {
         let (low, high) = if quiet() { (u32::MAX, u32::MAX) } else if shut { (0, 0) } else { (seen(bottom - (30.0 * k) as i32), seen(s.y + s.h * 45 / 100)) };
         self.life.settle(Room { wide: s.w as f32 / k, tall: s.h as f32 / k, floor, low, high });
         self.life.still = still();
-        self.alone = !quiet() && idle() > ALONE;
+        self.alone = !quiet() && (idle() > ALONE || self.now - self.moved > STILL);
         self.night = {
             let hour = Moment::now().hour;
             !(6..23).contains(&hour)
@@ -446,6 +448,8 @@ impl Pal {
         }
         let x = (self.isle - s.x) as f32 / s.scale as f32;
         self.life.arrive(self.now, x);
+        // пока был в островке, за курсором не следил
+        (self.moved, self.alone) = (self.now, false);
         (self.out, self.live, self.lost) = (true, true, None);
         if self.frame().is_none() {
             (self.p, self.out) = (None, false);

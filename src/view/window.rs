@@ -648,6 +648,11 @@ pub fn calm(h: HWND) -> u32 {
     rate(h).map_or(1, |hz| hz.saturating_sub(5).div_ceil(60).clamp(1, 4))
 }
 
+/// С какой длины кадр на этом экране медленный, с: на экране с 30 кадрами в секунду и ровный длится 33 мс.
+pub fn late(h: HWND) -> f32 {
+    rate(h).map_or(0.0, |hz| 1.7 / hz as f32).max(0.028)
+}
+
 /// Сколько раз в секунду обновляется экран, на котором окно.
 fn rate(h: HWND) -> Option<u32> {
     let mut mode = DEVMODEW { dmSize: size_of::<DEVMODEW>() as u16, ..Default::default() };

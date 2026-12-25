@@ -35,7 +35,7 @@ Ostrovok requests administrator rights for one action at a time, and Windows ask
 ## Privacy
 Ostrovok sends nothing about you without your consent. There are no accounts, ads or analytics. Settings and the log stay in `%LOCALAPPDATA%\Ostrovok`. Three features use the network:
 - **Updates.** Shortly after the computer starts and every six hours Ostrovok asks github.com for a new release and downloads it from there. It sends no information about you. Installing updates without asking can be turned off in the settings.
-- **Diagnostic reports.** Off until you agree; Ostrovok asks once. A report holds the Windows version, CPU, memory, GPU, displays, appearance settings, a random computer number and the log (smoothness, load, crashes). It holds no names, window titles, files, programs or networks. It goes to the author once a day or after a crash through a Google Form. You can read the report and withdraw consent in the settings.
+- **Diagnostic reports.** Off until you agree. Ostrovok asks at most twice a day and stops once you answer. A report holds the Windows version, CPU, memory, GPU, displays, appearance settings, a random computer number and the log (smoothness, load, crashes). It holds no names, window titles, files, programs or networks. It goes to the author once a day or after a crash through a Google Form. You can read the report and withdraw consent in the settings.
 - **Weather.** Off until you turn it on. It sends coordinates rounded to about a kilometre, or the place name you search for, to open-meteo.com, and coordinates to bigdatacloud.net for the place name.
 
 Like any website, these services see the IP address a request comes from. The installer shows this policy (in Russian) before installation: [PRIVACY.md](PRIVACY.md).
@@ -51,7 +51,7 @@ Only files built from this repository are signed: `ostrovok.exe` and the install
 ## Build
 ```
 cargo build --release
-ISCC /DAppVersion=2.4.0 installer\ostrovok.iss
+ISCC /DAppVersion=2.5.0 installer\ostrovok.iss
 ```
 You need Rust (MSVC), Visual Studio Build Tools with C++ and Inno Setup 6.
 
