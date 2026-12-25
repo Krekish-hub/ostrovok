@@ -601,7 +601,9 @@ mod tests {
 
     #[test]
     fn ends_only_the_right_one() {
-        let mut child = std::process::Command::new("ping").args(["-n", "30", "127.0.0.1"]).stdout(std::process::Stdio::null()).spawn().unwrap();
+        use std::os::windows::process::CommandExt;
+        // без консоли: её окно мелькнуло бы у человека на экране и забрало клавиатуру у игры
+        let mut child = std::process::Command::new("ping").args(["-n", "30", "127.0.0.1"]).creation_flags(0x0800_0000).stdout(std::process::Stdio::null()).spawn().unwrap();
         let p = processes().into_iter().find(|p| p.pid == child.id()).expect("child");
         assert_eq!(end(&[(p.pid, p.created + 1)]), (0, 0, false)); // номер тот же, а программа другая
         assert_eq!(end(&[(4, processes().iter().find(|p| p.pid == 4).unwrap().created)]), (0, 1, false)); // System не трогаем

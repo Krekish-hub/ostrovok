@@ -547,8 +547,8 @@ fn perform(owner: isize, extra: FILEOPERATION_FLAGS, work: Option<Work>, plan: i
     let log = Arc::new(Mutex::new(Steps::default()));
     unsafe {
         let op: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)?;
-        // в проверках окно Windows с ходом работы вышло бы на экран человека
-        let extra = if view::window::quiet() { extra | FOF_SILENT } else { extra };
+        // в проверках окно Windows с ходом работы вышло бы на экран человека и свернуло бы ему игру
+        let extra = if cfg!(test) || view::window::quiet() { extra | FOF_SILENT } else { extra };
         op.SetOperationFlags(FOF_ALLOWUNDO | FOF_NOCONFIRMMKDIR | FOFX_SHOWELEVATIONPROMPT | extra)?;
         if owner != 0 {
             op.SetOwnerWindow(HWND(owner as _))?;
