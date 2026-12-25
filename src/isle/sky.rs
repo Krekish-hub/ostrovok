@@ -570,7 +570,7 @@ impl Isle {
             say(p, t, TEXT, r(a.x + 2.0, y, wide, 32.0), WARN);
             y += 40.0;
         }
-        for t in [t!("Наружу уйдёт только примерное место, до километра.", "Only a rough location is sent, to about a kilometre."), t!("Прогноз даёт Open-Meteo, название места BigDataCloud.", "Forecast by Open-Meteo, place name by BigDataCloud.")] {
+        for t in [t!("Наружу уйдёт только примерное место, до километра.", "Only a rough location is sent, to about a kilometer."), t!("Прогноз даёт Open-Meteo, название места BigDataCloud.", "Forecast by Open-Meteo, place name by BigDataCloud.")] {
             say(p, t, SMALL, r(a.x + 2.0, y, a.w, 16.0), DIM);
             y += 17.0;
         }

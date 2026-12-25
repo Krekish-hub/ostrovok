@@ -319,7 +319,9 @@ impl Isle {
         p.push(i.mid(), (grown, grown), (0.0, 0.0));
         p.icon(icon, i, mix(mix(DIM, INK, 0.4 * hot), self.look.main, k), 1.9);
         p.pop();
-        say(p, name.t(), SMALL.mid(), r(b.x, b.bottom() - 23.0, b.w, 15.0), mix(mix(DIM, INK, hot), INK, k));
+        // длинное название чуть мельче: до самых краёв плитки ему нельзя
+        let how = if p.exact(name.t(), SMALL) > b.w - 10.0 { SMALL.size(100) } else { SMALL };
+        say(p, name.t(), how.mid(), r(b.x, b.bottom() - 23.0, b.w, 15.0), mix(mix(DIM, INK, hot), INK, k));
         if k > 0.01 {
             // галочка рисуется, как рукой
             p.trace(TICK, r(b.right() - 19.0, b.y + 5.0, 14.0, 14.0), fade(self.look.main, k), 2.6, k);
