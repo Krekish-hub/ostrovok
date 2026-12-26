@@ -507,7 +507,9 @@ mod tests {
         assert!(red(a) && blue(b), "{a:?} {b:?}");
         // две с половиной секунды: круг кончится дважды
         let (from, mut shown, mut worst, mut last) = (Instant::now(), 0, 0.0f64, Instant::now());
-        while from.elapsed() < Duration::from_millis(2500) {
+        // на GitHub видеокарты нет, и рисованием заняты все ядра сразу: там ждём те же два круга, сколько бы они ни шли
+        let ci = std::env::var_os("CI").is_some();
+        while if ci { shown < 70 && from.elapsed() < Duration::from_secs(60) } else { from.elapsed() < Duration::from_millis(2500) } {
             let new = own.borrow_mut().reel().unwrap().turn(Instant::now(), true).unwrap();
             if new {
                 worst = worst.max(last.elapsed().as_secs_f64());
@@ -516,9 +518,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(1));
         }
         println!("кадров {shown}, самый длинный перерыв {:.0} мс", worst * 1000.0);
-        // на GitHub четыре ядра делят все тесты сразу: там смотрим только, что ролик не встал
-        let (least, most) = if std::env::var_os("CI").is_some() { (40, 0.5) } else { (70, 0.09) };
-        assert!((least..=78).contains(&shown) && worst < most, "{shown} {worst}");
+        assert!((70..=78).contains(&shown) && (ci || worst < 0.09), "{shown} {worst}");
         // с середины
         let own = open(&p, &path("a.mp4"), false, 0.5).unwrap();
         let spot = own.borrow_mut().reel().unwrap().spot();
