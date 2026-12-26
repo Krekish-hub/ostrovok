@@ -99,8 +99,19 @@ impl Tint {
     }
 }
 
-/// Главный оттенок картинки: точки раскладываем по кругу оттенков, насыщенные весят больше. Точки BGRA.
 fn main(px: &[u8]) -> Tint {
+    let (chroma, hue) = lead(px);
+    Tint::new(chroma, hue)
+}
+
+/// Он же одним цветом, из которого `Tint::of` соберёт те же краски.
+pub fn one(px: &[u8]) -> C {
+    let (chroma, hue) = lead(px);
+    join(0.6, chroma.min(0.17), hue)
+}
+
+/// Главный оттенок картинки, его насыщенность и угол: точки раскладываем по кругу оттенков, насыщенные весят больше. Точки BGRA.
+fn lead(px: &[u8]) -> (f32, f32) {
     const PARTS: usize = 36;
     let mut all = [(0.0f32, 0.0f32, 0.0f32, 0.0f32); PARTS]; // вес, насыщенность, косинус и синус оттенка
     let mut count = 0.0;
@@ -117,11 +128,11 @@ fn main(px: &[u8]) -> Tint {
     let near = |n: usize| [PARTS - 2, PARTS - 1, 0, 1, 2].map(|d| all[(n + d) % PARTS]).into_iter().fold((0.0, 0.0, 0.0, 0.0), |s, a| (s.0 + a.0, s.1 + a.1, s.2 + a.2, s.3 + a.3));
     let best = (0..PARTS).map(near).max_by(|a, b| a.0.total_cmp(&b.0)).unwrap_or_default();
     if best.0 <= 0.0 || count == 0.0 {
-        return Tint::new(0.0, 0.0);
+        return (0.0, 0.0);
     }
     // цвет, которого на картинке совсем мало, красит слабее
     let share = (best.0 / count / 0.012).min(1.0);
-    Tint::new(best.1 / best.0 * share, best.3.atan2(best.2))
+    (best.1 / best.0 * share, best.3.atan2(best.2))
 }
 
 /// Какая картинка сейчас на столе. Windows хранит готовую копию и для слайдов, и для «Windows: интересное».

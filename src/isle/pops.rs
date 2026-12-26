@@ -94,7 +94,7 @@ pub struct Pops {
     /// Что пока написано на кнопке «Обновления» вместо обычного.
     said: Option<&'static str>,
     name: String,
-    sub: String,
+    pub(super) sub: String,
     pub(super) mode: Mode,
     /// Каким был вид до того, как надели его из файла.
     pub(super) was: Value,

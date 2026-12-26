@@ -6,6 +6,7 @@ use super::ui::{fade, say, Key, Kind, Part, Skin, MAIN, PLAIN};
 use super::*;
 use crate::field::Field;
 use crate::paint::{r, Align, R, S, TEXT};
+use crate::wall::own::ID;
 use crate::wall::sun::{ALL, COVER};
 use std::sync::LazyLock;
 use windows::Win32::UI::Input::KeyboardAndMouse::{VIRTUAL_KEY, VK_ESCAPE, VK_RETURN};
@@ -106,17 +107,27 @@ fn read(v: &Value) -> Vec<Mine> {
 
 /// Вид без питомца и без всего, чего мы не знаем.
 fn bare(v: &Value) -> Option<Value> {
-    let mut v = sift(v)?;
-    let m = v.as_object_mut()?;
+    let mut all = sift(v).unwrap_or(json!({}));
+    // своя картинка бывает только в своей теме: в чужом файле `sift` её не пропустит
+    let own = &v["wall"];
+    if own["id"] == ID && own["file"].as_str().is_some_and(crate::wall::own::fits) {
+        all["wall"] = json!({"id": ID, "tone": 0, "calm": own["calm"] == true, "fit": (own["fit"] == 1) as u8, "file": own["file"], "dye": own["dye"].as_u64().map(|c| c as C)});
+    }
+    let m = all.as_object_mut()?;
     m.remove("pet");
-    (!m.is_empty()).then_some(v)
+    (!m.is_empty()).then_some(all)
 }
 
 /// Всё, о чём говорит тема, сейчас так и есть.
 fn same(set: &Value, now: &Value) -> bool {
-    // у обоев Windows ни оттенка, ни движения нет
-    let plain = set["wall"]["id"] == "none" && now["wall"]["id"] == "none";
-    ["look", "dock", "wall"].into_iter().filter(|part| *part != "wall" || !plain).all(|part| set[part].as_object().into_iter().flatten().all(|(k, v)| now[part][k] == *v))
+    // у обоев Windows ни оттенка, ни движения нет, у своей картинки нет оттенка
+    let (plain, own) = (set["wall"]["id"] == "none" && now["wall"]["id"] == "none", set["wall"]["id"] == ID);
+    let part = |part: &str, k: &str, v: &Value| match k {
+        "tone" | "dye" if own && part == "wall" => true,
+        "fit" => (now[part][k] == 1) == (*v == 1),
+        _ => now[part][k] == *v,
+    };
+    ["look", "dock", "wall"].into_iter().filter(|part| *part != "wall" || !plain).all(|p| set[p].as_object().into_iter().flatten().all(|(k, v)| part(p, k, v)))
 }
 
 /// Как назвать вид: обои и их оттенок.
@@ -125,6 +136,7 @@ fn call(v: &Value) -> String {
     let wall = &v["wall"];
     match WALLS.iter().find(|w| wall["id"] == w.0 && w.0 != "none") {
         None => t!("Мой вид", "My look").into(),
+        Some(w) if w.0 == ID => t!("Свои обои", "Own wallpaper").into(),
         Some(w) => match wall["tone"].as_u64().and_then(|n| HUES.get(n as usize)) {
             Some(hue) => format!("{}, {hue}", w.1),
             None => w.1.to_string(),

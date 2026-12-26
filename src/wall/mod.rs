@@ -86,6 +86,10 @@ impl Wall {
             return;
         }
         let Some(falls) = again(w.falls, w.since.elapsed()) else {
+            // чужой кодек может ронять процесс на этом файле: пусть островок вернёт прежние
+            if w.v["id"] == own::ID {
+                crate::isle::tell(json!({"t": "own", "says": "bad", "file": w.v["file"]}));
+            }
             log::note(format!("обои падают раз за разом, код {:08X}, больше не поднимаем", code.code().unwrap_or(0)));
             *wall = None;
             return;
@@ -106,7 +110,10 @@ impl Wall {
         let says = child.stdout.take()?;
         std::thread::spawn(move || {
             for v in std::io::BufReader::new(says).lines().map_while(std::result::Result::ok).filter_map(|l| serde_json::from_str::<Value>(&l).ok()) {
-                crate::isle::tell(json!({"t": "own", "says": v["own"], "file": v["file"]}));
+                if v["own"] == "ok" {
+                    picture();
+                }
+                crate::isle::tell(json!({"t": "own", "says": v["own"], "file": v["file"], "dye": v["dye"]}));
             }
         });
         writeln!(to, "{v}").ok()?;
@@ -115,6 +122,13 @@ impl Wall {
             writeln!(to, "{song}").ok()?;
         }
         Some(Wall { child, to, v: v.clone(), since: Instant::now(), falls: 0 })
+    }
+}
+
+/// Копия своих обоев для карточки в настройках.
+pub fn picture() {
+    if let Some(pic) = own::kept() {
+        crate::isle::pics(vec![("wall.own".into(), pic)]);
     }
 }
 
@@ -309,11 +323,13 @@ struct Show {
     again: Option<Instant>,
     /// С какой секунды продолжить видео, если картинки пришлось отдать.
     spot: f64,
+    /// Первый кадр был чёрным: когда снять копию для карточки ещё раз.
+    retake: Option<Instant>,
 }
 
-/// Файл открылся или нет: островок покажет это в настройках.
-fn tell(file: &str, how: &str) {
-    let _ = writeln!(std::io::stdout(), "{}", json!({"own": how, "file": file}));
+/// Файл открылся или нет: островок покажет это в настройках. `dye`: его главный цвет.
+fn tell(file: &str, how: &str, dye: Option<u32>) {
+    let _ = writeln!(std::io::stdout(), "{}", json!({"own": how, "file": file, "dye": dye}));
 }
 
 #[derive(Clone, PartialEq)]
@@ -372,7 +388,7 @@ impl Show {
             let scene = if want.own() { Scene::Gone } else { Scene::new(&kit, &p, &want.id, tone, wide, k)? };
             views.push(View { at, screen: *a, k, wide, scene, old: None, mouse });
         }
-        let mut show = Show { p, kit, views, since: Instant::now() - Duration::from_secs(9), shown: 0.0, bare: false, tone, slow: 0.8, song: Song::default(), own: None, load: None, again: None, spot: 0.0 };
+        let mut show = Show { p, kit, views, since: Instant::now() - Duration::from_secs(9), shown: 0.0, bare: false, tone, slow: 0.8, song: Song::default(), own: None, load: None, again: None, spot: 0.0, retake: None };
         if want.own() {
             show.open(want);
         }
@@ -384,7 +400,7 @@ impl Show {
             (v.scene, v.old) = (Scene::Gone, None);
         }
         self.spot = self.reel(|r| r.spot()).unwrap_or(0.0);
-        (self.own, self.load) = (None, None);
+        (self.own, self.load, self.retake) = (None, None, None);
         self.bare = true;
         self.p.trim();
     }
@@ -392,8 +408,14 @@ impl Show {
     /// Начать открывать свой файл. Пока он не готов, на экране остаётся прежнее.
     fn open(&mut self, want: &Want) {
         let screens = self.views.iter().map(|v| ((v.at.right - v.at.left) as u32, (v.at.bottom - v.at.top) as u32)).collect();
-        self.again = None;
+        (self.again, self.retake) = (None, None);
         self.load = Some(Load::start(&self.p, own::Want { file: want.file.clone(), whole: want.whole, calm: want.calm, screens }, std::mem::take(&mut self.spot)));
+    }
+
+    /// Файл дочитался. Возвращает, случилось ли это сейчас.
+    fn poll(&mut self, want: &Want) -> bool {
+        let got = self.load.as_mut().and_then(|l| l.poll(&self.p));
+        got.map(|got| self.opened(got, want)).is_some()
     }
 
     /// Открылось: проявляем. Не открылось: говорим островку, а пропавший файл ждём, вдруг это флешка или сетевой диск.
@@ -409,13 +431,26 @@ impl Show {
                 }
                 self.own = Some(own);
                 (self.since, self.slow) = (Instant::now(), 0.8);
-                tell(&want.file, "ok");
+                self.snap(want);
             }
             Err(why) => {
                 self.again = (why == Why::Gone).then(|| Instant::now() + Duration::from_secs(if quiet() { 1 } else { 15 }));
-                tell(&want.file, why.word());
+                tell(&want.file, why.word(), None);
             }
         }
+    }
+
+    /// Копия для карточки и главный цвет. Ролик начался с чёрного кадра: снимем ещё раз, когда он разойдётся.
+    fn snap(&mut self, want: &Want) {
+        let again = self.retake.take().is_some();
+        let px = self.own.as_ref().and_then(|o| o.borrow().small(&self.p));
+        if let Some(px) = &px {
+            own::keep(px);
+            if !again && own::is_film(&want.file) && own::dark(px) {
+                self.retake = Some(Instant::now() + Duration::from_secs(3));
+            }
+        }
+        tell(&want.file, "ok", px.map(|px| crate::tint::one(&px)));
     }
 
     fn reel<T>(&self, f: impl FnOnce(&mut reel::Reel) -> T) -> Option<T> {
@@ -450,7 +485,7 @@ impl Show {
             self.open(want);
             return Ok(());
         }
-        (self.own, self.load, self.again) = (None, None, None);
+        (self.own, self.load, self.again, self.retake) = (None, None, None, None);
         for v in &mut self.views {
             let new = Scene::new(&self.kit, &self.p, &want.id, self.tone, v.wide, v.k)?;
             v.old = Some(std::mem::replace(&mut v.scene, new));
@@ -682,7 +717,12 @@ unsafe fn run(h: HWND, desk: HWND, icons: Option<HWND>, whole: RECT, all: &[RECT
                     read(&v, &mut new);
                     leaving = new.id == "none";
                     if !leaving {
-                        if new.face() != want.face() && !show.bare {
+                        // свой файл открываем и при закрытом столе: выбирают его как раз поверх окон, и островок ждёт ответа.
+                        // Тот, что в прошлый раз не открылся, пробуем снова: могли вернуть на место
+                        if new.own() && (new.face() != want.face() || show.own.is_none() && show.load.is_none()) {
+                            (show.bare, shut) = (false, None);
+                            show.change(&new, 0.8)?;
+                        } else if new.face() != want.face() && !show.bare {
                             // новая песня перекрашивает стол не спеша
                             show.change(&new, if new.hue != want.hue { 1.6 } else { 0.8 })?;
                         }
@@ -726,7 +766,8 @@ unsafe fn run(h: HWND, desk: HWND, icons: Option<HWND>, whole: RECT, all: &[RECT
             if now - *shut.get_or_insert(now) > Duration::from_secs(if quiet() { 1 } else { 60 }) && !show.bare {
                 show.rest();
             }
-            MsgWaitForMultipleObjectsEx(None, 250, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+            show.poll(want);
+            MsgWaitForMultipleObjectsEx(None, if show.load.is_some() { 15 } else { 250 }, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
             continue;
         }
 
@@ -738,10 +779,9 @@ unsafe fn run(h: HWND, desk: HWND, icons: Option<HWND>, whole: RECT, all: &[RECT
         if show.again.is_some_and(|t| now >= t) && !leaving {
             show.open(want);
         }
-        let got = show.load.as_mut().and_then(|l| l.poll(&show.p));
-        if let Some(got) = got {
-            show.opened(got, want);
-            busy = true;
+        busy |= show.poll(want);
+        if show.retake.is_some_and(|t| now >= t) && !leaving {
+            show.snap(want);
         }
         if show.blank() {
             if leaving {

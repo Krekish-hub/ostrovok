@@ -74,7 +74,7 @@ const APPS: &str = "Q4 4 6.500 6.500 2Q13.500 4 6.500 6.500 2Q4 13.500 6.500 6.5
 const FRESH: &str = "M19 12a7 7 0 1 1-2-4.900L19.500 9.500M19.500 5v4.500H15";
 pub(super) const NEXT: &str = "M9.500 6l6 6-6 6";
 
-static KNOBS: [Knob; 53] = [
+static KNOBS: [Knob; 54] = [
     // первая страница: разделы, а под ними то, что ни к какому разделу не относится
     knob("to", Tab::Settings, L("Вид", "Look"), NONE, "внешний вид|тема|оформление|цвет|appearance|theme|style", Go(Tab::Look, BRUSH, 0x6ea8ffff, |i| {
         let form = if i.look.notch { t!("Вырез", "Notch") } else { t!("Капсула", "Capsule") };
@@ -137,15 +137,17 @@ static KNOBS: [Knob; 53] = [
     knob("dusk", Tab::Sets, L("Вечером другая тема", "Another theme in the evening"), L("Меняется сама после заката и утром", "It changes by itself at sunset and at sunrise"), "закат|ночь|по расписанию|днем и ночью|sunset|night|schedule|auto", Flip(Isle::dusk_on)),
     Knob { seen: Isle::dusk_on, ..knob("dusk.pair", Tab::Sets, NONE, NONE, "", Own(92.0)) },
     // «Обои»
-    knob("wall", Tab::Wall, L("Живые обои", "Live wallpaper"), NONE, "фон|заставка|горы|лес|город|созвездия|волны|сияние|глубина|медузы|дождь|background|mountains|forest|city|waves|stars|aurora|jellyfish|rain", Own(215.0)),
-    Knob { seen: |i| i.wall_at() > 0, ..knob("tone", Tab::Wall, L("Оттенок обоев", "Wallpaper tint"), NONE, "цвет обоев|по часам|закат|ночь|обложка|color|sunset|night|colour|album cover", Dots(|i| {
+    knob("wall", Tab::Wall, L("Живые обои", "Live wallpaper"), NONE, "фон|заставка|горы|лес|город|созвездия|волны|сияние|глубина|медузы|дождь|свои|своя картинка|фото|видео|гифка|background|mountains|forest|city|waves|stars|aurora|jellyfish|rain|custom|photo|picture|video|gif", Own(258.0)),
+    Knob { seen: |i| i.wall_at() == options::OWN, ..knob("fit", Tab::Wall, L("Кадр", "Fit"), L("Заполняет весь экран", "It fills the whole screen"), "обрезать|растянуть|целиком|на весь экран|размер картинки|crop|stretch|fill|whole", Pick(&[L("Обрезать", "Crop"), L("Целиком", "Whole")], |i| (i.whole("wall")["fit"] == 1) as usize)) },
+    Knob { seen: |i| ours(i), ..knob("tone", Tab::Wall, L("Оттенок обоев", "Wallpaper tint"), NONE, "цвет обоев|по часам|закат|ночь|обложка|color|sunset|night|colour|album cover", Dots(|i| {
         // последние две точки: небо по часам и обложка песни
         let mut all = options::TONES.to_vec();
         all.extend([i.sky(), i.hue.unwrap_or(0xe8a0c8ff)]);
         (all, Isle::chosen(&i.whole("wall"), "tone", ALL, 0))
     })) },
-    Knob { seen: |i| i.wall_at() > 0 && i.whole("wall")["calm"] != true, ..knob("beat", Tab::Wall, L("Под музыку", "Move to music"), L("Звук не записывается", "Sound is never recorded"), "музыка|эквалайзер|визуализатор|ритм|бас|звук|music|visualizer|equalizer|beat|bass", Flip(|i| i.whole("wall")["beat"] != false)) },
-    Knob { seen: |i| i.wall_at() > 0, ..knob("calm", Tab::Wall, L("Движение обоев", "Wallpaper motion"), L("Двигаются всегда", "They always move"), "анимация|остановить|тихо|animation|stop|still", Pick(&[L("Тихо", "Calm"), L("Живо", "Lively")], |i| (i.whole("wall")["calm"] != true) as usize)) },
+    Knob { seen: |i| ours(i) && i.whole("wall")["calm"] != true, ..knob("beat", Tab::Wall, L("Под музыку", "Move to music"), L("Звук не записывается", "Sound is never recorded"), "музыка|эквалайзер|визуализатор|ритм|бас|звук|music|visualizer|equalizer|beat|bass", Flip(|i| i.whole("wall")["beat"] != false)) },
+    // картинка, которая стоит целиком, и так не двигается
+    Knob { seen: |i| ours(i) || i.wall_at() == options::OWN && (i.own_film() || i.whole("wall")["fit"] != 1), ..knob("calm", Tab::Wall, L("Движение обоев", "Wallpaper motion"), L("Двигаются всегда", "They always move"), "анимация|остановить|тихо|animation|stop|still", Pick(&[L("Тихо", "Calm"), L("Живо", "Lively")], |i| (i.whole("wall")["calm"] != true) as usize)) },
     // «Панель внизу»
     knob("bar", Tab::Dock, L("Что внизу экрана", "At the bottom"), L("Обычная панель задач", "The usual taskbar"), "док|панель задач|убрать панель|dock|taskbar|hide taskbar", Pick(&BARS, |i| i.bar_at())),
     knob("win", Tab::Dock, L("Клавиша Win открывает наш «Пуск»", "Win key opens our Start"), L("Вместо меню «Пуск» Windows", "Instead of the Windows Start menu"), "кнопка пуск|меню пуск|start menu|windows key", Flip(|i| i.flag("win", false))),
@@ -182,6 +184,11 @@ static KNOBS: [Knob; 53] = [
 
 /// Что внизу экрана: по порядку `options::BARS`.
 const BARS: [L; 3] = [L("Windows", "Windows"), L("Нет", "None"), L("Док", "Dock")];
+
+/// Стоят обои, которые рисуем сами: у своей картинки ни оттенка, ни музыки нет.
+fn ours(i: &Isle) -> bool {
+    (1..options::OWN).contains(&i.wall_at())
+}
 
 fn docked(i: &Isle) -> bool {
     i.bar_mode() == "dock"
@@ -501,6 +508,11 @@ impl Isle {
             "hide" if self.whole("dock")["hide"] == true => t!("Выедет, когда курсор у нижнего края", "It slides out at the bottom edge").into(),
             "hide" => t!("Сейчас под него выделено место на экране", "Now it has its own space on the screen").into(),
             "tray" if self.whole("dock")["tray"] == "dock" => t!("Рядом с остальными, с колечком", "Next to the others, with a ring").into(),
+            "fit" if self.whole("wall")["fit"] == 1 => t!("По краям размытая копия", "A blurred copy fills the sides").into(),
+            "calm" if self.wall_at() == options::OWN && !self.own_film() => match self.whole("wall")["calm"] == true {
+                true => t!("Картинка стоит на месте", "The picture stays still").into(),
+                _ => t!("Чуть сдвигается за курсором", "It shifts a little after the cursor").into(),
+            },
             "calm" if self.whole("wall")["calm"] == true => t!("Только пока ведёте курсор", "Only while the cursor moves").into(),
             _ => k.hint.t().into(),
         }
@@ -662,6 +674,10 @@ mod tests {
     fn answering() {
         let mut i = isle(json!({"bar": "dock", "wall": {"id": "waves", "tone": 1}, "share": true, "sky": {"on": true}, "words": true, "dusk": {"on": true}}));
         for k in KNOBS.iter().filter(|k| k.key != "bar") {
+            if k.at == Tab::Wall {
+                let id = if k.key == "fit" { "own" } else { "waves" };
+                i.keep.insert("wall".into(), json!({"id": id, "tone": 1}));
+            }
             assert!((k.seen)(&i) || k.key == "dockless", "{}", k.key);
             match k.how {
                 Flip(on) => {
@@ -718,6 +734,12 @@ mod tests {
         let keys = |i: &Isle, t| i.knob_rows(t).0.into_iter().map(|k| KNOBS[k.0].key).collect::<Vec<_>>();
         assert_eq!(keys(&i, Tab::Dock), ["bar", "win", "dockless"]);
         assert_eq!(keys(&i, Tab::Wall), ["wall"]);
+        for (file, fit, all) in [("a.jpg", 0, &["wall", "fit", "calm"][..]), ("a.jpg", 1, &["wall", "fit"]), ("a.mp4", 1, &["wall", "fit", "calm"])] {
+            i.keep.insert("wall.file".into(), json!(file));
+            i.keep.insert("wall".into(), json!({"id": "own", "fit": fit}));
+            assert_eq!(keys(&i, Tab::Wall), all, "{file}");
+        }
+        i.keep.remove("wall");
         i.show(Tab::Dock);
         let was = i.tall.to;
         tap(&mut i, "bar", 2);

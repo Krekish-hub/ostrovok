@@ -557,6 +557,7 @@ unsafe extern "system" fn heard(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESUL
         }
         6 => crate::events::told(&sys::letter(d)),
         7 => crate::isle::tell(serde_json::json!({"t": "style", "open": sys::letter(d)})),
+        8 => crate::isle::tell(serde_json::json!({"t": "own", "pick": sys::letter(d)})),
         _ => return LRESULT(0),
     }
     LRESULT(1)
@@ -579,6 +580,11 @@ pub fn dock(path: &str) {
 /// Файл с видом открыли двойным щелчком: пусть его наденет работающий островок. `false`: его нет.
 pub fn style(path: &str) -> bool {
     own(7, path, 4000)
+}
+
+/// Просьба из окна проводника: поставить картинку или видео обоями.
+pub fn wall(path: &str) {
+    own(8, path, 4000);
 }
 
 /// Ход копирования из окна проводника, см. `events::Work`, или слово сценария, см. `events::word`. `false`: островок закрыт.

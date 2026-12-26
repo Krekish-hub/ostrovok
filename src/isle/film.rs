@@ -59,6 +59,31 @@ fn forecast() -> Value {
         "days": [{"d": 5, "max": -9, "min": -14, "code": 71}, {"d": 6, "max": 0, "min": -3, "code": 0}, {"d": 0, "max": 2, "min": -3, "code": 61}, {"d": 1, "max": 3, "min": -1, "code": 3}]})
 }
 
+/// Карточка «Своё»: пустая, с картинкой, с видео и когда файла нет. Возвращает, что не поместилось.
+fn own_card(name: &'static str) -> Option<Vec<String>> {
+    let mut f = Film::new(name, json!({"wall": {"id": "waves"}}))?;
+    f.i.show(Tab::Wall);
+    f.shot("own-none");
+    let px = (0..168u32).flat_map(|y| (0..320u32).flat_map(move |x| [(200 - y) as u8, (90 + x / 4) as u8, (40 + y) as u8, 255])).collect();
+    f.i.pics.put(own::PIC.into(), std::sync::Arc::new((px, 320, 168)));
+    for (n, file, says) in [("pic", "C:\\Фото\\Закат на море.jpg", "ok"), ("film", "C:\\Фото\\прибой.mp4", "ok"), ("gone", "D:\\прибой.mp4", "gone"), ("codec", "D:\\прибой.heic", "codec")] {
+        f.tell(json!({"t": "keeps", "k": "wall.file", "v": file}));
+        f.i.keep.insert("wall.file".into(), json!(file));
+        f.i.keep.insert("wall".into(), json!({"id": "own", "dye": 0x3f74c4ffu32}));
+        f.tell(json!({"t": "own", "says": says, "file": file, "dye": 0x3f74c4ffu32}));
+        f.i.go();
+        f.shot(&format!("own-{n}"));
+    }
+    for (n, says) in [("ok", "ok"), ("bad", "codec")] {
+        f.tell(json!({"t": "own", "pick": format!("C:\\{n}.mp4")}));
+        f.tell(json!({"t": "own", "says": says, "file": format!("C:\\{n}.mp4"), "dye": 5}));
+        f.shot(&format!("own-plate-{n}"));
+        f.i.unpop();
+        f.run();
+    }
+    Some(f.cut)
+}
+
 /// Дата и градусы при наведении стоят на месте, какие бы проценты ни были рядом и когда бы ни пришёл прогноз.
 #[test]
 fn peek_stands() {
@@ -520,4 +545,9 @@ fn pages_cost() {
         all.sort_by(f32::total_cmp);
         println!("{:<9} кадр {mean:.2} мс, 99 % до {:.2}, худший {:.1}; под курсором {:.0} %, позади {:.0} %", format!("{t:?}"), all[all.len() * 99 / 100], all[all.len() - 1], under * 100.0, behind * 100.0);
     }
+}
+
+#[test]
+fn own_card_fits() {
+    fits(own_card);
 }

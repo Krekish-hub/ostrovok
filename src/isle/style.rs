@@ -4,6 +4,7 @@ use super::options::WALLS;
 use super::pops::Mode;
 use super::yard::{KINDS, WEARS};
 use super::*;
+use crate::wall::own::ID;
 use std::path::{Path, PathBuf};
 
 /// Окончание файла. Его же знает установщик.
@@ -71,7 +72,8 @@ pub(super) fn sift(v: &Value) -> Option<Value> {
             new["pet"][k] = json!(s);
         }
     }
-    if let Some(id) = one(&v["wall"]["id"], &WALLS.map(|w| w.0)) {
+    // чужие «Свои обои» сюда не проходят: путь к файлу из чужих рук открывать нельзя
+    if let Some(id) = one(&v["wall"]["id"], &WALLS.map(|w| w.0)).filter(|id| *id != ID) {
         new["wall"] = json!({"id": id, "tone": v["wall"]["tone"].as_u64().filter(|n| *n < ALL as u64).unwrap_or(0), "calm": v["wall"]["calm"] == true});
     }
     new.as_object().is_some_and(|m| !m.is_empty()).then_some(new)
@@ -81,17 +83,21 @@ impl Isle {
     /// Как всё выглядит сейчас.
     pub(super) fn style_now(&self) -> Value {
         let (look, dock) = (self.whole("look"), self.whole("dock"));
+        let mut wall = self.whole("wall");
+        if wall["id"] == ID {
+            wall["file"] = json!(self.own_file());
+        }
         let look: Map<_, _> = LOOK.iter().map(|(k, _)| (k.to_string(), if look[k].is_null() { json!(0) } else { look[k].clone() })).collect();
         json!({
-            "это": MARK, "look": look, "pet": {"id": self.pet.id, "wear": self.pet.wear}, "wall": self.whole("wall"),
+            "это": MARK, "look": look, "pet": {"id": self.pet.id, "wear": self.pet.wear}, "wall": wall,
             "dock": {"grow": dock["grow"], "shape": if dock["shape"] == "even" { "even" } else { "own" }, "paint": super::options::PAINTS[self.paint_at()]},
         })
     }
 
-    /// Собрать файл и положить на полку. Обои Windows другу не передать: о них в файле ни слова.
+    /// Собрать файл и положить на полку. Обои Windows и свою картинку другу не передать: о них в файле ни слова.
     pub(super) fn style_send(&self) {
         let mut v = self.style_now();
-        if v["wall"]["id"] == "none" {
+        if v["wall"]["id"] == "none" || v["wall"]["id"] == ID {
             v.as_object_mut().map(|m| m.remove("wall"));
         }
         self.ask(json!({"t": "style", "save": v}));
@@ -151,9 +157,13 @@ impl Isle {
                 self.pet.appear(self.now);
             }
         }
-        let wall = mix(self.whole("wall"), &v["wall"]);
-        if v["wall"].is_object() && wall != self.whole("wall") {
-            self.ask(json!({"t": "wall", "id": wall["id"], "tone": wall["tone"], "calm": wall["calm"]}));
+        let mut wall = mix(self.whole("wall"), &v["wall"]);
+        let file = wall.as_object_mut().and_then(|m| m.remove("file")).filter(|f| f.is_string() && f.as_str() != self.own_file());
+        if v["wall"].is_object() && (wall != self.whole("wall") || file.is_some()) {
+            if let Some(file) = file {
+                self.store("wall.file", file);
+            }
+            self.wall_ask(&wall);
             self.store("wall", wall);
             self.wall_sing();
         }

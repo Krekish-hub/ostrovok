@@ -12,8 +12,8 @@ use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::Win32::Graphics::Imaging::*;
+use windows::Win32::Media::MediaFoundation::MF_E_UNSUPPORTED_BYTESTREAM_TYPE;
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
-use windows_numerics::Matrix3x2;
 
 pub const ID: &str = "own";
 /// Что умеем показать. Чего в Windows не хватает (нет кодека), станет ясно при открытии.
@@ -22,6 +22,8 @@ pub const FILMS: [&str; 7] = ["mp4", "m4v", "mov", "mkv", "webm", "avi", "wmv"];
 
 /// На сколько точек сцены картинка уходит за курсором в каждую сторону.
 const DRIFT: (f32, f32) = (13.0, 8.0);
+/// Уменьшенная копия для карточки в настройках.
+const CARD: (u32, u32) = (320, 168);
 /// Размытая подложка под картинкой, которая стоит целиком: мелкая, потому что резкой ей быть незачем.
 const MIST: (u32, u32) = (96, 54);
 
@@ -112,7 +114,12 @@ impl Load {
             let end = say.clone();
             if let Err(e) = card.and_then(|card| work(&card, &own, spot, say, free)) {
                 crate::log::note(format!("свои обои не открылись, код {:08X}", e.code().0));
-                let _ = end.send(Word::Fail(why(&e)));
+                // такие файлы Windows открывает всегда: значит, дело в самом файле
+                let plain = ["jpg", "jpeg", "jfif", "png", "bmp", "gif", "tif", "avi"].contains(&ext(&own.file).as_str()) || e.code() == MF_E_UNSUPPORTED_BYTESTREAM_TYPE && !["mkv", "webm"].contains(&ext(&own.file).as_str());
+                let _ = end.send(Word::Fail(match why(&e) {
+                    Why::Codec if plain => Why::Bad,
+                    w => w,
+                }));
             }
         });
         Load { want, from: Some(from), back, open: None }
@@ -254,6 +261,16 @@ impl Own {
         }
     }
 
+    /// Уменьшенная копия того, что сейчас на экране: для карточки в настройках и чтобы взять с неё цвет.
+    pub fn small(&self, p: &Paint) -> Option<Vec<u8>> {
+        let mut px = None;
+        match &self.kind {
+            Kind::Pic(all) => px = all.first().and_then(|b| shrink(p, b).ok()),
+            Kind::Reel(r) => r.with(None, |b| px = shrink(p, b).ok()),
+        }
+        px
+    }
+
     /// Не двигается никогда, даже за курсором.
     pub fn stands(&self) -> bool {
         self.whole || self.calm
@@ -287,6 +304,10 @@ impl View {
         }
         match &own.kind {
             Kind::Pic(all) => {
+                // у рисунка бывает прозрачный фон, под ним чёрное, а не прежние обои
+                if own.mist.is_none() {
+                    p.fill(crate::paint::r(0.0, 0.0, self.wide, TALL), 0.0, 0x000000ff);
+                }
                 // та, что готовили для этого экрана
                 let size = |b: &ID2D1Bitmap1| unsafe { b.GetPixelSize() };
                 let far = |b: &&ID2D1Bitmap1| {
@@ -327,6 +348,51 @@ impl View {
     }
 }
 
+/// Картинка на лист для карточки, точки BGRA.
+fn shrink(p: &Paint, b: &ID2D1Bitmap1) -> Result<Vec<u8>> {
+    unsafe {
+        let dc = p.dc.GetDevice()?.CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)?;
+        let how = |o| D2D1_BITMAP_PROPERTIES1 { pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED }, dpiX: 96.0, dpiY: 96.0, bitmapOptions: o, ..Default::default() };
+        let size = D2D_SIZE_U { width: CARD.0, height: CARD.1 };
+        let sheet = dc.CreateBitmap(size, None, 0, &how(D2D1_BITMAP_OPTIONS_TARGET))?;
+        let own = b.GetPixelSize();
+        dc.SetTarget(&sheet);
+        dc.BeginDraw();
+        dc.Clear(Some(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }));
+        dc.DrawBitmap(b, Some(&lay((own.width as f32, own.height as f32), (CARD.0 as f32, CARD.1 as f32), false)), 1.0, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, None, None);
+        dc.EndDraw(None, None)?;
+        let copy = dc.CreateBitmap(size, None, 0, &how(D2D1_BITMAP_OPTIONS_CPU_READ | D2D1_BITMAP_OPTIONS_CANNOT_DRAW))?;
+        copy.CopyFromBitmap(None, &sheet, None)?;
+        let m = copy.Map(D2D1_MAP_OPTIONS_READ)?;
+        let line = CARD.0 as usize * 4;
+        let px = (0..CARD.1 as usize).flat_map(|y| std::slice::from_raw_parts(m.bits.add(y * m.pitch as usize), line)).copied().collect();
+        copy.Unmap()?;
+        Ok(px)
+    }
+}
+
+/// Почти чёрный кадр: так начинается половина роликов, для карточки он не годится.
+pub fn dark(px: &[u8]) -> bool {
+    px.chunks_exact(4).map(|c| *c[..3].iter().max().unwrap_or(&0) as u64).sum::<u64>() < px.len() as u64 / 4 * 28
+}
+
+fn card() -> std::path::PathBuf {
+    crate::sys::data_dir().join("wall.pic")
+}
+
+/// Копия для карточки лежит на диске: обои рисует другой процесс, да и после перезапуска она нужна сразу.
+pub fn keep(px: &[u8]) {
+    let (path, new) = (card(), card().with_extension("new"));
+    if std::fs::write(&new, px).and_then(|_| std::fs::rename(&new, &path)).is_err() {
+        let _ = std::fs::remove_file(new);
+    }
+}
+
+pub fn kept() -> Option<crate::bar::Pic> {
+    let px = std::fs::read(card()).ok()?;
+    (px.len() == (CARD.0 * CARD.1 * 4) as usize).then(|| std::sync::Arc::new((px, CARD.0, CARD.1)))
+}
+
 /// Маленькая размытая копия на весь экран.
 fn blur(p: &Paint, b: &ID2D1Bitmap1) -> Result<ID2D1Bitmap1> {
     unsafe {
@@ -358,6 +424,7 @@ fn blur(p: &Paint, b: &ID2D1Bitmap1) -> Result<ID2D1Bitmap1> {
 mod tests {
     use super::super::reel::tests::{shoot, SOFT};
     use super::*;
+    use windows_numerics::Matrix3x2;
     use std::time::{Duration, Instant};
 
     const SCREEN: (u32, u32) = (960, 540);
@@ -511,6 +578,8 @@ mod tests {
             let own = open(&p, &path("a.bmp"), whole, 0.0).unwrap();
             assert!(own.borrow_mut().reel().is_none() && own.borrow().stands() == whole);
             draw(&mut p, &own, if whole { "картинка-целиком" } else { "картинка" });
+            let px = own.borrow().small(&p).unwrap();
+            assert!(px.len() == (CARD.0 * CARD.1 * 4) as usize && !dark(&px) && px[2] == 255 && px[CARD.0 as usize * 4 - 4] == 255, "копия для карточки: слева красное, справа синее");
             assert!(red(dot(&p, 300, 20)) && blue(dot(&p, 660, 520)));
             let edge = dot(&p, 5, 270);
             assert_eq!(red(edge), !whole, "по краям подложка темнее: {edge:?}");
@@ -519,9 +588,10 @@ mod tests {
         // чего нет и что испорчено
         assert_eq!(open(&p, &path("нет.jpg"), false, 0.0).err(), Some(Why::Gone));
         assert_eq!(open(&p, &path("нет.mp4"), false, 0.0).err(), Some(Why::Gone));
-        for n in ["b.jpg", "b.mp4"] {
+        // испорченному не хватает не кодека: советовать его ставить не надо
+        for (n, why) in [("b.jpg", Why::Bad), ("b.mp4", Why::Bad), ("b.heic", Why::Codec), ("b.webm", Why::Codec)] {
             std::fs::write(path(n), "это не картинка").unwrap();
-            println!("{n}: {:?}", open(&p, &path(n), false, 0.0).err());
+            assert_eq!(open(&p, &path(n), false, 0.0).err(), Some(why), "{n}");
         }
         let _ = std::fs::remove_dir_all(dir);
     }

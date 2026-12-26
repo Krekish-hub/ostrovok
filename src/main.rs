@@ -30,6 +30,7 @@ mod media;
 mod mixer;
 mod paint;
 mod parts;
+mod pick;
 mod piles;
 mod played;
 mod pose;
@@ -290,6 +291,9 @@ fn main() {
     if std::env::args().nth(1).is_some_and(|a| a == "--wall") {
         wall::serve();
         return;
+    }
+    if std::env::args().nth(1).is_some_and(|a| a == "--pick") {
+        return pick::serve();
     }
     if std::env::args().nth(1).is_some_and(|a| a == "--tasks") {
         std::process::exit(!manage::serve() as i32);
@@ -756,6 +760,9 @@ fn main() {
                     let _ = updater.send(if v["do"] == "install" { update::Cmd::Install } else { update::Cmd::Check });
                 }
                 "wall" => wall::Wall::hang(&mut wall, &v),
+                // свои обои: выбрать файл или прислать картинку для карточки
+                "own" if v["do"] == "pick" => pick::ask(),
+                "own" => drop(std::thread::spawn(wall::picture)),
                 "sing" => wall::Wall::sing(&mut wall, &v),
                 "zoom" => {
                     set_zoom(v["k"].as_f64().unwrap_or(1.0));

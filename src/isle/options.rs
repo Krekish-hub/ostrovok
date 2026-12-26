@@ -3,6 +3,8 @@ use super::ui::{fade, gauge_name, say, Key, Kind, Part, Skin, PLAIN};
 use super::*;
 use crate::paint::{mix, r, Align, R, S, TEXT};
 use crate::lang::L;
+use super::own::PIC;
+use crate::wall::own::ID;
 use crate::wall::sun::{ALL, COVER, DAY};
 
 const SMALL: S = TEXT.size(120);
@@ -19,7 +21,7 @@ pub(super) const UPDATES: L = L("Обновления", "Updates");
 
 /// Живые обои: имя для программы, подпись и рисунок в клетке 120 на 64. Толщина 0: заливка.
 pub(super) type Art = &'static [(&'static str, C, f32)];
-pub(super) const WALLS: [(&str, L, Art); 9] = [
+pub(super) const WALLS: [(&str, L, Art); 10] = [
     ("none", L("Обои Windows", "Windows wallpaper"), &[
         ("M0 0H120V64H0Z", 0x2a5bd7ff, 0.0),
         ("M20 64C30 20 60 10 74 30C88 50 66 60 74 64Z", 0x4d86ffff, 0.0),
@@ -77,7 +79,18 @@ pub(super) const WALLS: [(&str, L, Art); 9] = [
         ("O47 44 1.9O55 44 1.9", 0xfff1d6ff, 0.0),
         ("M10 24L8 34M60 4L58 16M94 40L92 52M66 48L64 58M26 2L24 10M112 26L110 36", 0xbfd0ff66, 0.8),
     ]),
+    // пока файла нет или показываем чужую тему; у выбранного на карточке его уменьшенная копия
+    ("own", L("Своё", "Your own"), &[
+        ("M0 0H120V64H0Z", 0x26396fff, 0.0),
+        ("O86 19 8", 0xdfe8ffcc, 0.0),
+        ("M0 64V50L34 22 62 46 80 32 120 60V64z", 0x4d6cc0ff, 0.0),
+        ("M0 64V58L34 32 66 60 80 48 104 64z", 0x7f9cf0ff, 0.0),
+    ]),
 ];
+/// Высота карточки обоев. Ниже четырёх рядов выглядывает следующая строка: видно, что страница листается.
+const CARD: f32 = 57.0;
+/// Номер своих обоев в `WALLS`.
+pub(super) const OWN: usize = WALLS.len() - 1;
 pub(super) const TONES: [C; 5] = [0x3f64c8ff, 0x8455c9ff, 0x2f9478ff, 0xc2584fff, 0x7a8194ff];
 
 /// Главный цвет живых обоев. None: стоят обычные обои Windows.
@@ -93,6 +106,8 @@ pub(super) fn wall_color(wall: &Value, sky: C, hue: Option<C>) -> Option<C> {
         "aurora" => 0x37a08fff,
         "deep" => 0x3f74c4ff,
         "rain" => 0x4a62b4ff,
+        // у своих цвет один: тот, что на картинке
+        ID => return wall["dye"].as_u64().map(|c| c as C),
         _ => return None,
     };
     Some(match (tone, hue) {
@@ -265,10 +280,14 @@ impl Isle {
             _ if k.1.starts_with("set") || k.1.starts_with("dusk") => self.looks_click(k),
             "wall" => {
                 let id = WALLS[n.min(WALLS.len() - 1)].0;
-                if self.whole("wall")["id"] != id {
+                if id == ID && self.own_file().is_none() {
+                    self.own_ask();
+                } else if self.whole("wall")["id"] != id {
                     self.rehang("id", json!(id));
                 }
             }
+            "wall.pick" => self.own_ask(),
+            "fit" => self.rehang("fit", json!(n)),
             "tone" => self.rehang("tone", json!(n)),
             "calm" => self.rehang("calm", json!(n == 0)),
             "beat" => {
@@ -357,15 +376,24 @@ impl Isle {
 
     pub(super) fn hang(&mut self, wall: Value) {
         self.store("wall", wall.clone());
-        self.ask(json!({"t": "wall", "id": wall["id"], "tone": wall["tone"], "calm": wall["calm"]}));
+        self.wall_ask(&wall);
         self.wall_sing();
         self.repaint();
+    }
+
+    /// Попросить программу повесить обои. Путь к своим лежит отдельно от остального: ни в отчёт, ни в файл с видом он не попадёт.
+    pub(super) fn wall_ask(&self, wall: &Value) {
+        let mut v = json!({"t": "wall", "id": wall["id"], "tone": wall["tone"], "calm": wall["calm"]});
+        if wall["id"] == ID {
+            (v["file"], v["fit"]) = (json!(self.own_file()), wall["fit"].clone());
+        }
+        self.ask(v);
     }
 
     /// Живым обоям: играет ли музыка и какого цвета её обложка. Говорим, только когда что-то сменилось.
     pub(super) fn wall_sing(&mut self) {
         let wall = self.whole("wall");
-        let play = self.playing && !self.still && wall["id"] != "none" && wall["calm"] != true && wall["beat"] != false;
+        let play = self.playing && !self.still && wall["id"] != "none" && wall["id"] != ID && wall["calm"] != true && wall["beat"] != false;
         let now = (play, self.hue);
         if self.sung != now {
             self.sung = now;
@@ -454,9 +482,12 @@ impl Isle {
         let tone = Isle::chosen(&self.whole("wall"), "tone", ALL, 0);
         let (at, one) = (self.wall_at(), (a.w - 14.0) / 3.0);
         for n in 0..WALLS.len() {
-            let b = r(a.x + (one + 7.0) * (n % 3) as f32, a.y + 71.0 * (n / 3) as f32, one, 64.0);
+            let b = r(a.x + (one + 7.0) * (n % 3) as f32, a.y + (CARD + 7.0) * (n / 3) as f32, one, CARD);
             self.wall_card(p, b, n, tone, n == at);
         }
+        // рядом со своими: что это и кнопка
+        let b = r(a.x + one + 7.0, a.y + (CARD + 7.0) * (OWN / 3) as f32, a.w - one - 7.0, CARD);
+        self.own_side(p, r(b.x + 9.0, b.y, b.w - 9.0, b.h));
     }
 
     fn wall_card(&mut self, p: &mut Paint, a: R, n: usize, tone: usize, on: bool) {
@@ -489,13 +520,17 @@ impl Isle {
             }
             p.pop();
         });
-        let shade = p.sketch(("shade", 0), size, |p| drop(p.fade(r(0.0, 35.7, size.0, 28.3), 0x00000000, 0x000000aa, 28.3)));
-        pic.iter().for_each(|b| p.crop(b, a, 14.0, 1.0 + 0.07 * zoom));
+        let own = if id == ID { self.pics.at(p, PIC, 0.0) } else { None };
+        let shade = p.sketch(("shade", 0), size, |p| drop(p.fade(r(0.0, CARD - 28.3, size.0, 28.3), 0x00000000, 0x000000aa, 28.3)));
+        match own {
+            Some(b) => p.photo(&b, a, 14.0, 1.0 + 0.07 * zoom),
+            None => pic.iter().for_each(|b| p.crop(b, a, 14.0, 1.0 + 0.07 * zoom)),
+        }
         shade.iter().for_each(|b| p.crop(b, a, 14.0, 1.0));
         if ring > 0.0 {
             p.border(a.grow(2.0 * ring), 14.0 + 2.0 * ring, 2.0 * ring, fade(self.look.main, ring));
         }
-        say(p, &name, TEXT.size(110).mid(), r(a.x, a.y + 45.7, a.w, 14.3), INK);
+        say(p, &name, TEXT.size(110).mid(), r(a.x, a.y + CARD - 18.3, a.w, 14.3), INK);
         p.pop();
     }
 

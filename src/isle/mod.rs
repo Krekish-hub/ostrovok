@@ -40,6 +40,7 @@ mod launch;
 mod looks;
 mod loud;
 mod options;
+mod own;
 pub mod pet;
 mod pops;
 mod rest;
@@ -591,6 +592,7 @@ pub struct Isle {
     launch: launch::Launch,
     shelf: shelf::Shelf,
     opts: options::Options,
+    own: own::Own,
     knobs: knobs::Knobs,
     yard: yard::Yard,
     sky: sky::Sky,
@@ -635,7 +637,7 @@ impl Isle {
             ui: Ui::default(), pics: Default::default(), grab: None, glow: (0, Tw::at(0.0)), sensing: (false, false), keep: keep.clone(), lite: false, strain: Default::default(), hover: false, press: Tw::at(1.0), down: None, lit: Tw::at(0.0), veil: Tw::at(1.0), mouse: (0.0, 0.0),
             clock: Roll::default(), left: Roll::default(), date: String::new(), feast: None, vals: Vec::new(), charging: Vec::new(), names: HashMap::new(), rings: None, sys: Value::Null, ring: (Tw::at(0.0), GOOD), timer: None, hand: Tw::at(100.0),
             media: false, playing: false, alive: false, cover: None, hue: None, sung: (false, None), bars: [0.2; 4], peak: 1.0, hearing: false,
-            pops: Default::default(), tune: Default::default(), house: Default::default(), loud: Default::default(), launch: Default::default(), shelf: Default::default(), opts: Default::default(), knobs: Default::default(), yard: Default::default(), events: Default::default(), sky: Default::default(), games: Default::default(), hours: Default::default(), mods: Default::default(), focus: Default::default(), clip: Default::default(), jot: Default::default(), meet: Default::default(), mixer: Default::default(), code: Default::default(), words: Default::default(), looks: Default::default(), wids: Default::default(), shot: Default::default(),
+            pops: Default::default(), tune: Default::default(), house: Default::default(), loud: Default::default(), launch: Default::default(), shelf: Default::default(), opts: Default::default(), own: Default::default(), knobs: Default::default(), yard: Default::default(), events: Default::default(), sky: Default::default(), games: Default::default(), hours: Default::default(), mods: Default::default(), focus: Default::default(), clip: Default::default(), jot: Default::default(), meet: Default::default(), mixer: Default::default(), code: Default::default(), words: Default::default(), looks: Default::default(), wids: Default::default(), shot: Default::default(),
             pet: Pet::new("cloud", "none"), pet_on: true, out: false, love: Map::new(), stroked: (0.0, 0.0), played: -9.0, tapped: -9.0, luck: 0x9e3779b9 ^ std::process::id(),
             #[cfg(any(debug_assertions, test))]
             fixed: None,
@@ -1025,7 +1027,7 @@ impl Isle {
         self.ask(json!({"t": "ready"}));
         let wall = self.whole("wall");
         if wall["id"] != "none" {
-            self.ask(json!({"t": "wall", "id": wall["id"], "tone": wall["tone"], "calm": wall["calm"]}));
+            self.wall_ask(&wall);
         }
         if self.sky_on() {
             self.sky_ask(false);
@@ -1816,6 +1818,7 @@ impl Isle {
                 self.ask(json!({"t": "style", "open": v["paths"][0]}));
             }
             "style" => self.style_heard(v),
+            "own" => self.own_heard(v),
             "mixer" => self.mixer_heard(v),
             "rates" => self.rates_heard(v),
             "words" => self.words_heard(v),

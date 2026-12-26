@@ -228,6 +228,7 @@ enum Act {
     Reopen,
     Pin(String),
     Dock(String),
+    Wall(String),
     Outside(String),
     OutsidePick(String),
     Info(String),
@@ -1037,6 +1038,7 @@ impl View {
                 self.save();
             }
             Act::Dock(p) => crate::folders::dock(&p),
+            Act::Wall(p) => crate::folders::wall(&p),
             Act::Outside(p) => self.native(json!({"do": "windows", "path": p})),
             Act::OutsidePick(p) => self.native(json!({"do": "windows", "path": p, "select": true})),
             Act::Info(p) => self.native(json!({"do": "info", "path": p})),
@@ -1282,6 +1284,7 @@ impl View {
         self.show_menu(x, y, vec![
             row(t!("Открыть", "Open"), "Enter", Act::Open), when(arc, row(t!("Посмотреть, что внутри", "Look inside"), "", Act::Go(p.clone()))), when(arc, row(t!("Извлечь в папку рядом", "Extract to a folder here"), "", Act::Unzip(Some(p.clone())))),
             when(one && it.dir, row(t!("Открыть в новой вкладке", "Open in a new tab"), "", Act::Fresh(p.clone()))), when(file && RUN.contains(&e.as_str()), row(t!("Запуск от имени администратора", "Run as administrator"), "", Act::Admin(p.clone()))), when(file, row(t!("Открыть с помощью…", "Open with…"), "", Act::With(p.clone()))),
+            when(file && crate::wall::own::fits(&p), row(t!("Поставить обоями", "Set as wallpaper"), "", Act::Wall(p.clone()))),
             when(one, row(t!("Быстрый просмотр", "Quick look"), t!("Пробел", "Space"), Act::Look)), when(self.page.seek && one, row(t!("Перейти к файлу", "Go to the file"), "", Act::GoPick(above(&p), p.clone()))), line(),
             row(t!("Копировать", "Copy"), "Ctrl + C", Act::Copy), row(t!("Вырезать", "Cut"), "Ctrl + X", Act::Cut), when(one, row(t!("Переименовать", "Rename"), "F2", Act::Rename)), row(t!("Скопировать путь", "Copy path"), "", Act::CopyPath), line(),
             when(one && it.dir, row(if self.keep.pins.contains(&p) { t!("Убрать сбоку", "Unpin from the side") } else { t!("Закрепить сбоку", "Pin to the side") }, "", Act::Pin(p.clone()))), when(one && it.dir && crate::folders::docked(), row(t!("Поставить в док", "Put in the dock"), "", Act::Dock(p.clone()))), row(t!("Показать в Проводнике Windows", "Show in File Explorer"), "", Act::OutsidePick(p.clone())), when(one, row(t!("Свойства", "Properties"), "", Act::Info(p))),

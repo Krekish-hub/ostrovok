@@ -784,6 +784,20 @@ impl Paint {
         }
     }
 
+    /// Любая картинка на всю рамку: лишнее срезано, `k` увеличивает её от середины.
+    pub fn photo(&self, b: &ID2D1Bitmap1, a: R, round: f32, k: f32) {
+        unsafe {
+            let how = D2D1_BITMAP_BRUSH_PROPERTIES1 { extendModeX: D2D1_EXTEND_MODE_CLAMP, extendModeY: D2D1_EXTEND_MODE_CLAMP, interpolationMode: D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC };
+            let Ok(brush) = self.dc.CreateBitmapBrush(b, Some(&how), None) else { return };
+            let brush: ID2D1BitmapBrush1 = brush;
+            let (own, (x, y)) = (b.GetSize(), a.mid());
+            let k = (a.w / own.width).max(a.h / own.height) * k;
+            brush.SetOpacity(self.alpha);
+            brush.SetTransform(&Matrix3x2 { M11: k, M12: 0.0, M21: 0.0, M22: k, M31: x - own.width * k / 2.0, M32: y - own.height * k / 2.0 });
+            self.dc.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: a.d2d(), radiusX: round, radiusY: round }, &brush);
+        }
+    }
+
     /// Кладёт цвет под всё, что уже нарисовано. Нужно только снимкам: Windows отдаёт их без прозрачности.
     #[cfg(debug_assertions)]
     pub fn under(&self, c: C) {
