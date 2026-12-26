@@ -245,7 +245,7 @@ struct Apps {
 
 fn load() -> Apps {
     let mut a = Apps { items: HashMap::new(), by: HashMap::new() };
-    for start::App { id, name, item, exe } in start::apps().unwrap_or_default() {
+    for start::App { id, name, item, exe, .. } in start::apps().unwrap_or_default() {
         a.by.insert(id.to_lowercase(), id.clone());
         if let Some(exe) = exe {
             // один exe бывает у нескольких ярлыков, берём с самым коротким именем: «CPU-Z», а не «Edit CPU-Z…»

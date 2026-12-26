@@ -128,6 +128,15 @@ pub struct App {
     pub item: IShellItem,
     /// Какой exe она запускает, маленькими буквами.
     pub exe: Option<String>,
+    /// Нашли мы сами, в списке Windows её нет.
+    found: bool,
+}
+
+impl App {
+    /// По этому адресу другой процесс найдёт ту же строку списка. У ссылки в списке Windows свой значок, не как у файла.
+    fn way(&self) -> String {
+        if self.found { self.id.clone() } else { format!("shell:AppsFolder\\{}", self.id) }
+    }
 }
 
 fn property(item: &IShellItem, key: &PROPERTYKEY) -> Option<String> {
@@ -185,7 +194,7 @@ pub fn apps() -> Result<Vec<App>> {
                 break;
             };
             if let (Some(name), Some(id)) = (take(item.GetDisplayName(SIGDN_NORMALDISPLAY)), take(item.GetDisplayName(SIGDN_PARENTRELATIVEPARSING))) {
-                out.push(App { exe: target(&item), id, name, item });
+                out.push(App { exe: target(&item), id, name, item, found: false });
             }
         }
     }
@@ -206,12 +215,12 @@ pub fn apps() -> Result<Vec<App>> {
             known.insert(exe.clone());
         }
         names.insert(name.to_lowercase());
-        out.push(App { id: path, name, item, exe });
+        out.push(App { id: path, name, item, exe, found: true });
     }
     for path in own() {
         let low = path.to_lowercase();
         if let Some(item) = (!known.contains(&low)).then(|| by_path(&path)).flatten() {
-            out.push(App { name: tasks::describe(&path).unwrap_or_else(|| stem(&path)), item, exe: Some(low), id: path });
+            out.push(App { name: tasks::describe(&path).unwrap_or_else(|| stem(&path)), item, exe: Some(low), id: path, found: true });
         }
     }
     Ok(out)
@@ -509,7 +518,7 @@ pub fn watch(p: EventLoopProxy<Msg>, commands: Receiver<Cmd>) {
                     let mut list = Vec::new();
                     for a in &fresh[from..at] {
                         // помощник не смог или пропал: рисуем сами
-                        let far = painter.as_mut().and_then(|p| p.draw(&address(&a.id)).inspect_err(|_| lost = true).ok()?);
+                        let far = painter.as_mut().and_then(|p| p.draw(&a.way()).inspect_err(|_| lost = true).ok()?);
                         if std::mem::take(&mut lost) {
                             painter = None;
                         }
@@ -776,7 +785,7 @@ mod tests {
         let mut p = draw::Painter::new(std::path::Path::new(&exe), false).unwrap();
         let mut far = Vec::new();
         for a in &all {
-            far.push(p.draw(&address(&a.id)).unwrap());
+            far.push(p.draw(&a.way()).unwrap());
             if far.len() == 1 {
                 println!("первый значок через {} мс", t.elapsed().as_millis());
             }
@@ -790,8 +799,8 @@ mod tests {
             let near = pixels(&a.item, &[SIDE]).pop();
             if near != *f {
                 let far = near.iter().zip(f).flat_map(|(a, b)| a.0.iter().zip(&b.0)).map(|(a, b)| a.abs_diff(*b)).max();
-                let again = by_path(&address(&a.id)).map(|i| pixels(&i, &[SIDE]).pop() == near);
-                other.push(format!("{}: сами {:?}, помощник {:?}, разница {far:?}, сами по адресу так же {again:?}", address(&a.id), near.map(|p| p.1), f.as_ref().map(|p| p.1)));
+                let again = by_path(&a.way()).map(|i| pixels(&i, &[SIDE]).pop() == near);
+                other.push(format!("{}: сами {:?}, помощник {:?}, разница {far:?}, сами по адресу так же {again:?}", a.way(), near.map(|p| p.1), f.as_ref().map(|p| p.1)));
             }
         }
         println!("сами: {} мс, прибавилось уже {:.1} МБ", t.elapsed().as_millis(), weight().0 - was);
@@ -802,7 +811,7 @@ mod tests {
     fn pinned_come_first() {
         let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
         let item = by_path(&std::env::var("SystemRoot").unwrap()).unwrap();
-        let all: Vec<_> = ["а", "б", "в", "г", "д"].map(|id| App { id: id.into(), name: id.into(), item: item.clone(), exe: None }).into();
+        let all: Vec<_> = ["а", "б", "в", "г", "д"].map(|id| App { id: id.into(), name: id.into(), item: item.clone(), exe: None, found: false }).into();
         let order = |pins: Value, used: Value| {
             let mut l: Vec<_> = all.iter().collect();
             sooner(&mut l, &pins, &used);
