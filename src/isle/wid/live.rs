@@ -354,7 +354,7 @@ impl Face {
         let at = (a.mid().0, a.y + 58.0);
         let one = (a.w - 20.0) / list.len() as f32;
         for (i, (n, name, v, tone)) in list.iter().enumerate() {
-            let part = self.ui.tw(key("load", *n), 0, v / 100.0, 0.8, OUT) * pour;
+            let part = self.ui.tw(key("load", *n), 0, v / 100.0, 0.6, OUT) * pour;
             c.ring(at, 42.0 - 11.0 * i as f32, 8.0, part, *tone);
             let x = a.x + 10.0 + one * i as f32;
             c.after(went, 0.1 + 0.05 * i as f32, |c| {
@@ -371,7 +371,7 @@ impl Face {
         let one = (a.w - 16.0) / list.len() as f32;
         for (i, (n, name, v, tone)) in list.iter().enumerate() {
             let at = (a.x + 8.0 + one * (i as f32 + 0.5), a.y + 64.0);
-            let part = self.ui.tw(key("load", *n), 0, v / 100.0, 0.8, OUT) * pour;
+            let part = self.ui.tw(key("load", *n), 0, v / 100.0, 0.6, OUT) * pour;
             c.ring(at, 38.0, 8.0, part, *tone);
             let text = format!("{}", v.round());
             let s = BIG.size(250);

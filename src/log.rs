@@ -147,6 +147,7 @@ pub fn name(h: HWND) -> &'static str {
         "OstrovokManager" => "диспетчер",
         "OstrovokWall" => "обои",
         "OstrovokPal" => "питомец",
+        "OstrovokWid" => "виджеты",
         _ => "другое",
     }
 }
@@ -237,8 +238,8 @@ fn threads() -> Vec<(u32, String, u64)> {
 }
 
 /// Первые слова имён наших потоков. Чужие программы заводят у нас и свои, а их названиям в отчёте не место.
-const OURS: [&str; 35] = [
-    "audio", "bar", "bright", "cells", "clips", "dock", "drag", "events", "find", "folders", "game", "hours", "instead", "isle", "jot", "log", "media", "mixer", "pal", "piles", "played", "rescue", "sensors", "shelf", "shots", "start", "startup", "sys", "taskbar", "tint", "update", "вопрос", "курсы", "погода", "тексты",
+const OURS: [&str; 36] = [
+    "audio", "bar", "bright", "cells", "clips", "dock", "drag", "events", "find", "folders", "game", "hours", "instead", "isle", "jot", "log", "media", "mixer", "pal", "piles", "played", "rescue", "sensors", "shelf", "shots", "start", "startup", "sys", "taskbar", "tint", "update", "wid", "вопрос", "курсы", "погода", "тексты",
 ];
 
 /// Кто был занят: первые три потока за `long` мс между двумя списками.

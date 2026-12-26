@@ -383,7 +383,7 @@ impl Isle {
     }
 
     /// Галочка. Строка сначала зачёркивается на глазах, а потом уже едет к сделанным.
-    fn jot_tick(&mut self, id: usize) {
+    pub(super) fn jot_tick(&mut self, id: usize) {
         let (now, still) = (self.now, self.still);
         let Some(n) = self.jot_at(id) else { return };
         if let Some(a) = self.jot.list[n].note.again {
@@ -475,7 +475,7 @@ impl Isle {
         self.jot.held && self.focused(true)
     }
 
-    fn jot_take(&mut self) {
+    pub(super) fn jot_take(&mut self) {
         if !self.jot.held {
             self.jot.held = true;
             self.focus(true, false);
@@ -1289,6 +1289,11 @@ impl Isle {
     }
 
     #[cfg(debug_assertions)]
+    /// Первые `most` дел для карточки на рабочем столе.
+    pub(super) fn jot_brief(&self, most: usize) -> Value {
+        self.jot.list.iter().filter(|r| !r.gone).take(most).map(|r| json!({"id": r.id, "text": r.note.text.chars().take(160).collect::<String>(), "done": r.note.done})).collect()
+    }
+
     pub(super) fn jot_report(&self) -> Value {
         let (j, now) = (&self.jot, self.time());
         json!({"on": self.jot_on(), "ready": j.ready, "held": j.held, "text": j.new.string(), "edit": [j.on.0, j.edit.string()], "hint": self.jot_hint(&j.new).map(|t| (spell(t.at, t.again, &now), t.text)), "scroll": j.roll.x(),

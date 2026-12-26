@@ -26,7 +26,7 @@ struct Mod {
     icon: &'static str,
 }
 
-const MODS: [Mod; 18] = [
+const MODS: [Mod; 19] = [
     Mod { id: "dock", name: L("Док", "Dock"), hint: L("Своя панель внизу вместо панели Windows", "Our own bar instead of the Windows taskbar"), away: L("Вернётся панель Windows", "The Windows taskbar will be back"), also: "панель внизу|панель задач|taskbar|bar", icon: "Q3 8.5 18 8 4M7.500 12.500h.01M12 12.500h.01M16.500 12.500h.01" },
     Mod { id: "files", name: L("Проводник", "Files"), hint: L("Папки и файлы в окне островка", "Folders and files in our own window"), away: L("Папки будет открывать Windows", "Windows will open folders"), also: "папки|файлы|folders|explorer", icon: "M3.5 7.5A2 2 0 0 1 5.5 5.5h4l2 2.5h7a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z" },
     Mod { id: "tasks", name: L("Диспетчер задач", "Task manager"), hint: L("Кто грузит компьютер, и автозагрузка", "What loads the computer, and startup apps"), away: L("Останется диспетчер Windows", "The Windows one will stay"), also: "процессы|автозагрузка|processes|startup", icon: "M3.5 12.5h4l2.5-7 4 13 2.5-6h4" },
@@ -45,6 +45,7 @@ const MODS: [Mod; 18] = [
     Mod { id: "clip", name: L("Буфер обмена", "Clipboard"), hint: L("Всё, что вы копировали, под рукой", "Everything you copied, at hand"), away: L("Журнал сотрётся, закреплённое останется", "History is erased, pinned items stay"), also: "скопированное|журнал буфера|copied|clipboard history", icon: super::clip::BOARD },
     Mod { id: "shot", name: L("Скриншоты", "Screenshots"), hint: L("Снимок экрана прилетает на островок", "A screenshot lands on the island"), away: L("Останутся «Ножницы» Windows", "Windows Snipping Tool will stay"), also: "снимок экрана|ножницы|print screen|snipping", icon: super::shot::FRAME },
     Mod { id: "cells", name: L("Заряд устройств", "Device battery"), hint: L("Мышь, клавиатура и наушники", "Mouse, keyboard and headphones"), away: L("Устройства опрашивать перестанем", "We’ll stop asking the devices"), also: "мышь|наушники|клавиатура|батарея|mouse|headphones|keyboard", icon: "Q3 8 15 8 2M21 11v2M6 11v2M9 11v2" },
+    Mod { id: "wid", name: L("Виджеты", "Widgets"), hint: L("Карточки на рабочем столе", "Cards on your desktop"), away: L("Карточки вернутся на свои места", "Cards will return to their places"), also: "карточки|рабочий стол|часы на столе|календарь на столе|cards|gadgets|desktop clock|calendar", icon: super::wid::ICON },
 ];
 
 #[derive(Default)]
@@ -97,6 +98,7 @@ impl Isle {
             "events" => self.flag("events", true),
             "rates" => self.flag("rates", false),
             "words" => self.flag("words", false),
+            "wid" => self.wid_on(),
             _ => parts::PARTS.iter().find(|p| p.key()[5..] == *id).is_none_or(|p| self.flag(p.key(), true)),
         }
     }
@@ -181,6 +183,7 @@ impl Isle {
                 self.store("words", json!(on));
                 if on { self.words_song() } else { self.words_drop() }
             }
+            "wid" => self.wid_turn(on),
             "shot" => {
                 self.store("shot", json!(on));
                 if !on {
@@ -220,6 +223,7 @@ impl Isle {
             "clip" => Tab::Clip,
             "jot" => Tab::Jot,
             "words" => Tab::Words,
+            "wid" => Tab::Wid,
             "notes" | "events" => Tab::Alerts,
             "shelf" => Tab::Shelf,
             "cells" => Tab::Rings,
@@ -394,7 +398,7 @@ mod tests {
     fn turning() {
         let (mut i, log) = isle(json!({"bar": "dock"}));
         i.show(Tab::Mods);
-        assert!(["dock", "files", "tasks", "pet", "events", "notes", "shelf", "cells"].iter().all(|m| i.has(m)) && ["wall", "sky", "rates", "games", "hours", "focus", "clip", "jot", "shot"].iter().all(|m| !i.has(m)));
+        assert!(["dock", "files", "tasks", "pet", "events", "notes", "shelf", "cells"].iter().all(|m| i.has(m)) && ["wall", "sky", "rates", "games", "hours", "focus", "clip", "jot", "shot", "wid"].iter().all(|m| !i.has(m)));
         // служба узнаёт об этом из той же просьбы, которой пишется настройка
         for id in ["files", "tasks", "notes", "shelf", "cells"] {
             let key = format!("part.{id}");

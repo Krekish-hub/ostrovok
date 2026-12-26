@@ -1,6 +1,307 @@
-//! заглушка
-use super::super::ui::Key;
-use super::*;
+//! Страница «Виджеты» и всё, что связывает карточки с островком: он хранит их список, рассказывает им о заметках
+//! и таймере, исполняет их просьбы. Сами карточки живут в `desk.rs`.
+use super::super::ui::{fade, say, Key, Kind as Hit, Part, Skin, PLAIN};
+use super::super::*;
+use super::cards::{key, Face, Pen};
+use super::feed::Feed;
+use super::grid::{Size, CELL};
+use super::{over, Kind, Slot, Tone, KINDS};
+use crate::paint::{mix, r, Align, Paint, R, S, TEXT};
+
+pub(in super::super) const ICON: &str = "Q3.500 3.500 7.500 7.500 2.200Q13 3.500 7.500 7.500 2.200Q3.500 13 7.500 7.500 2.200M16.750 13.500v6.500M13.500 16.750H20";
+/// Сторона маленькой карточки и расстояние между рядами.
+const MINI: f32 = 86.0;
+const ROW: f32 = 112.0;
+const TALL: f32 = 24.0 + ROW * 2.0 + 36.0;
+/// Сколько секунд вместо «+» видна галочка: легла.
+const LAID: f64 = 1.1;
+/// Сколько дел отдаём карточкам: на самой большой помещается меньше.
+const NOTES: usize = 12;
+
+#[derive(Default)]
+pub struct Wids {
+    list: Vec<Slot>,
+    /// Что карточкам уже рассказали.
+    told: Map<String, Value>,
+    edit: bool,
+    /// Когда стол оказался полон и когда положили каждую из карточек.
+    full: f64,
+    laid: [f64; KINDS.len()],
+}
+
 impl Isle {
-    pub(in super::super) fn wid_click(&mut self, _k: Key) {}
+    pub(in super::super) fn wid_on(&self) -> bool {
+        self.flag("wid", false)
+    }
+
+    /// Островок открылся: карточки ложатся на свои места.
+    pub(in super::super) fn wid_hello(&mut self) {
+        self.wids.list = Slot::list(self.pref("wid.list"));
+        if self.wid_on() {
+            self.wid_ask(None);
+        }
+    }
+
+    /// Включить модуль или заново рассказать о нём окну. `add`: что положить ещё.
+    fn wid_ask(&mut self, add: Option<Vec<Kind>>) {
+        self.wids.told.clear();
+        let mut v = json!({"t": "wid", "on": true, "skin": self.wid_skin(), "list": self.wids.list.iter().map(Slot::json).collect::<Vec<_>>()});
+        if let Some(all) = self.wid_news() {
+            all.into_iter().for_each(|(k, n)| v[k] = n);
+        }
+        if let Some(add) = add {
+            v["add"] = add.into_iter().map(Kind::id).collect();
+        }
+        self.ask(v);
+    }
+
+    pub(in super::super) fn wid_turn(&mut self, on: bool) {
+        self.store("wid", json!(on));
+        if !on {
+            self.wids.edit = false;
+            return self.ask(json!({"t": "wid", "on": false}));
+        }
+        // в первый раз стол не должен остаться пустым
+        let first = self.pref("wid.list").is_null();
+        let more = if self.has("sky") { Kind::Sky } else { Kind::Pc };
+        self.wid_ask(first.then(|| vec![Kind::Clock, Kind::Month, more]));
+    }
+
+    fn wid_skin(&self) -> usize {
+        self.pref("wid.skin").as_u64().unwrap_or(0).min(2) as usize
+    }
+
+    /// То из заметок, таймера и настроек, чего карточки ещё не знают.
+    fn wid_news(&mut self) -> Option<Map<String, Value>> {
+        let mut all = Map::new();
+        all.insert("off".into(), ["sky", "jot", "focus", "cells"].into_iter().filter(|m| !self.has(m)).collect());
+        all.insert("lite".into(), json!(self.lite));
+        all.insert("en".into(), json!(crate::lang::en()));
+        all.insert("work".into(), json!(self.focus_long().0));
+        all.insert("timer".into(), self.timer.map_or(Value::Null, |_| self.pref("timer").clone()));
+        // без карточки с делами их слова не покидают островок
+        if self.wids.list.iter().any(|s| s.kind == Kind::Note) {
+            all.insert("notes".into(), self.jot_brief(NOTES));
+        }
+        all.retain(|k, v| self.wids.told.get(k) != Some(v));
+        self.wids.told.extend(all.clone());
+        (!all.is_empty()).then_some(all)
+    }
+
+    /// Зовётся в конце `go`: сменилось то, что показывают карточки.
+    pub(in super::super) fn wid_scene(&mut self) {
+        if self.wid_on() {
+            if let Some(mut all) = self.wid_news() {
+                all.insert("t".into(), json!("wid"));
+                self.ask(Value::Object(all));
+            }
+        }
+    }
+
+    /// Просьбы карточек.
+    pub(in super::super) fn wid_heard(&mut self, v: &Value) {
+        if v["list"].is_array() {
+            self.wids.list = Slot::list(&v["list"]);
+            self.store("wid.list", v["list"].clone());
+            self.wid_scene();
+        }
+        if let Some(on) = v["edit"].as_bool() {
+            self.wids.edit = on;
+        }
+        if v["full"] == true {
+            self.wids.full = self.now + 3.0;
+            self.wids.laid = [0.0; KINDS.len()];
+        }
+        let open = |me: &mut Isle, t: Tab| {
+            me.show(t);
+            // курсор ещё на карточке: ждём, пока до островка доведут мышь
+            me.later(Due::Forget, 12.0);
+        };
+        match v["do"].as_str().unwrap_or("") {
+            "tick" => self.jot_tick(v["n"].as_u64().unwrap_or(0) as usize),
+            "focus" => {
+                if let Some(name) = ["start", "pause", "end"].into_iter().find(|n| v["name"] == *n) {
+                    self.focus_click(Key(Part::Focus, name, 0));
+                }
+            }
+            "turn" => {
+                if let Some(id) = ["sky", "jot", "focus", "cells"].into_iter().find(|m| v["id"] == *m && !self.has(m)) {
+                    self.mod_turn(id);
+                    // погода сначала спросит о месте
+                    if self.open {
+                        self.later(Due::Forget, 12.0);
+                    }
+                }
+            }
+            "open" => match v["tab"].as_str().unwrap_or("") {
+                "sky" => open(self, Tab::Sky),
+                "tune" if self.media => open(self, Tab::Music),
+                "focus" => open(self, Tab::Focus),
+                "jot" => {
+                    open(self, Tab::Jot);
+                    if v["new"] == true {
+                        self.jot_take();
+                    }
+                }
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+
+    pub(in super::super) fn wid_click(&mut self, k: Key) {
+        match k.1 {
+            "add" => {
+                let Some(kind) = KINDS.get(k.2).copied() else { return };
+                (self.wids.laid[k.2], self.wids.full) = (self.now, 0.0);
+                if self.wid_on() {
+                    return self.ask(json!({"t": "wid", "add": [kind.id()]}));
+                }
+                // первая карточка сама включает модуль
+                self.store("wid", json!(true));
+                self.wid_ask(Some(vec![kind]));
+            }
+            "edit" => self.ask(json!({"t": "wid", "edit": !self.wids.edit})),
+            "skin" => {
+                self.store("wid.skin", json!(k.2.min(2)));
+                self.ask(json!({"t": "wid", "skin": k.2.min(2)}));
+            }
+            _ => {}
+        }
+    }
+
+    pub(in super::super) fn wid_about(&self, name: &str, n: usize) -> Option<&'static str> {
+        Some(match (name, n) {
+            ("edit", _) if !self.wids.edit => t!("Или правой кнопкой по самой карточке", "Or right-click a card"),
+            ("skin", 0) => t!("Цвета островка", "The island’s colors"),
+            ("skin", 2) => t!("Светлые или тёмные вместе с Windows", "Light or dark, following Windows"),
+            _ => return None,
+        })
+    }
+
+    pub(in super::super) fn wid_step(&self) -> bool {
+        let w = &self.wids;
+        // галочка сменяется плюсом, а просьба потесниться уходит сама
+        self.scene == Open && self.tab == Tab::Wid && (self.now < w.full || w.laid.iter().any(|t| self.now - t < LAID && self.now >= *t) || !self.still && self.went(Tab::Wid) < 0.9)
+    }
+
+    pub(in super::super) fn wid_tall(&self) -> f32 {
+        TALL
+    }
+
+    pub(in super::super) fn wid_report(&self) -> Value {
+        json!({"on": self.wid_on(), "list": self.wids.list.iter().map(Slot::json).collect::<Vec<_>>(), "edit": self.wids.edit, "full": self.now < self.wids.full, "skin": self.wid_skin()})
+    }
+
+    pub(in super::super) fn wid_page(&mut self, p: &mut Paint, a: R) {
+        let (now, full) = (self.now, self.now < self.wids.full);
+        let k = self.ui.tw(key("hint", 0), 0, full as u8 as f32, 0.25, EASE);
+        for (seen, t, c) in [(1.0 - k, t!("Нажмите, и карточка ляжет на рабочий стол", "Click a card to put it on the desktop"), DIM), (k, t!("На столе больше нет места", "There is no more room on the desktop"), AMBER)] {
+            if seen > 0.0 {
+                say(p, t, TEXT, r(a.x, a.y - 2.0, a.w, 17.0), fade(c, seen));
+            }
+        }
+        // светлая она или тёмная, видно и здесь: такой и ляжет
+        let light = match self.wid_skin() {
+            1 => true,
+            2 => !crate::bar::night(),
+            _ => false,
+        };
+        let tone = Tone::new(&self.look, light);
+        let (went, gap, was) = (self.went(Tab::Wid), (a.w - MINI * 4.0) / 3.0, p.alpha);
+        for (n, kind) in KINDS.into_iter().enumerate() {
+            let b = r(a.x + (n % 4) as f32 * (MINI + gap), a.y + 24.0 + (n / 4) as f32 * ROW, MINI, MINI);
+            let (seen, by) = self.rise(went, 0.03 + 0.035 * (n % 4 + n / 4) as f32, 0.5);
+            p.alpha = was * seen;
+            p.push((0.0, 0.0), (1.0, 1.0), (0.0, by));
+            self.wid_mini(p, b, n, kind, &tone, now);
+            p.pop();
+        }
+        let (seen, by) = self.rise(went, 0.2, 0.5);
+        p.alpha = was * seen;
+        p.push((0.0, 0.0), (1.0, 1.0), (0.0, by));
+        let y = a.y + 24.0 + ROW * 2.0 + 13.0;
+        if self.wid_on() && !self.wids.list.is_empty() {
+            let on = self.wids.edit;
+            let text = if on { t!("Готово", "Done") } else { t!("Двигать и менять", "Move and resize") };
+            let main = self.look.main;
+            let how = if on { Skin { bg: main, hot: mix(main, 0xffffffff, 0.16), ink: over(main), s: TEXT.bold() } } else { PLAIN };
+            let wide = p.exact(text, how.s) + 28.0;
+            let wide = self.ui.tw(key("edit", 0), 5, wide, 0.35, OUT);
+            self.pill(p, key("edit", 0), r(a.x, y - 13.0, wide, 26.0), text, how);
+        }
+        self.seg(p, key("skin", 0), (a.right(), y), &[t!("Островок", "Island"), t!("Светлые", "Light"), "Windows"], self.wid_skin());
+        p.pop();
+        p.alpha = was;
+    }
+
+    /// Маленькая карточка: сама она рисуется один раз, а поднимается и сжимается готовой картинкой.
+    fn wid_mini(&mut self, p: &mut Paint, b: R, n: usize, kind: Kind, tone: &Tone, now: f64) {
+        let k = key("add", n);
+        self.ui.hit(r(b.x, b.y, b.w, b.h + 20.0), k, Hit::Push);
+        let (hot, sink) = (self.ui.warm(k), self.ui.sink(k, 0.93));
+        let laid = self.wids.laid[n];
+        let just = laid > 0.0 && now - laid < LAID;
+        let s = sink * (1.0 + 0.045 * hot);
+        p.push(b.mid(), (s, s), (0.0, -2.0 * hot));
+        let round = tone.round * MINI / CELL;
+        if let Some(pic) = mini(p, kind, tone) {
+            p.crop(&pic, b, round, 1.0);
+        }
+        // на тёмном островке тёмную карточку видно только по кайме
+        p.border(b.grow(-0.5), round - 0.5, 1.0, fade(0xffffffff, 0.1 + 0.16 * hot));
+        // «+» приходит под курсор, а когда карточка легла, на миг становится галочкой
+        let on = self.ui.tw(k, 3, (hot > 0.0 || just) as u8 as f32, 0.28, OUT);
+        if on > 0.0 {
+            let c = r(b.right() - 24.0, b.y - 4.0, 28.0, 28.0);
+            let was = p.alpha;
+            p.alpha = was * on;
+            p.push(c.mid(), (0.6 + 0.4 * on, 0.6 + 0.4 * on), (0.0, 0.0));
+            // просвет цветом островка отделяет кружок от карточки
+            p.fill(c, 14.0, self.look.bg | 255);
+            p.fill(c.grow(-2.5), 11.5, self.look.main);
+            let done = self.ui.tw(k, 4, just as u8 as f32, 0.25, EASE);
+            let ink = over(self.look.main);
+            for (seen, shape) in [(1.0 - done, "M12 6v12M6 12h12"), (done, "M6 12.500l4 4 8-9")] {
+                if seen > 0.0 {
+                    p.icon(shape, r(c.x + 6.5, c.y + 6.5, 15.0, 15.0), fade(ink, seen), 2.8);
+                }
+            }
+            p.pop();
+            p.alpha = was;
+        }
+        p.pop();
+        let many = self.wids.list.iter().filter(|s| s.kind == kind).count() * self.wid_on() as usize;
+        let line = r(b.x - 4.0, b.bottom() + 5.0, b.w + 8.0, 16.0);
+        const NAME: S = TEXT.size(120);
+        let wide = p.exact(kind.name(), NAME);
+        // точка у имени: такая на столе уже есть
+        let there = self.ui.tw(k, 5, (many > 0) as u8 as f32, 0.35, OUT);
+        let at = line.mid().0 - wide / 2.0 + 5.0 * there;
+        say(p, kind.name(), NAME, r(at, line.y, wide + 4.0, line.h), mix(DIM, INK, hot.max(there)));
+        if there > 0.0 {
+            let c = (at - 8.0, line.mid().1);
+            if many > 1 {
+                p.text(&many.to_string(), S { align: Align::Mid, ..TEXT.size(100).bold() }, r(c.0 - 9.0, line.y - 0.5, 14.0, line.h), fade(self.look.main, there));
+            } else {
+                p.fill(r(c.0 - 2.5, c.1 - 2.5, 5.0, 5.0), 2.5, fade(self.look.main, there));
+            }
+        }
+    }
+}
+
+/// Картинка маленькой карточки. Имя у неё из всего, от чего зависит вид: сменился цвет или язык, рисуем другую.
+fn mini(p: &mut Paint, kind: Kind, tone: &Tone) -> Option<windows::Win32::Graphics::Direct2D::ID2D1Bitmap1> {
+    let mut id = kind as usize + 8 * crate::lang::en() as usize;
+    for v in [tone.bg, tone.main, tone.round.to_bits(), tone.light as u32] {
+        id = id.wrapping_mul(0x0100_0193) ^ v as usize;
+    }
+    p.sketch(("wid", id), (MINI, MINI), |p| {
+        let (k, a) = (MINI / CELL, r(0.0, 0.0, CELL, CELL));
+        let plain = std::mem::replace(&mut p.plain, true);
+        p.push((0.0, 0.0), (k, k), (0.0, 0.0));
+        Face::default().draw(&mut Pen { p, f: &mut Feed::sample(), t: *tone, now: 0.0, still: true, size: Size::S, face: 0, a, shell: a }, kind);
+        p.pop();
+        p.plain = plain;
+    })
 }

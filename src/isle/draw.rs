@@ -384,6 +384,7 @@ impl Isle {
                 Tab::Loud => self.mixer_page(p, a),
                 Tab::Code => self.code_page(p, a),
                 Tab::Words => self.words_page(p, a),
+                Tab::Wid => self.wid_page(p, a),
                 Tab::Meet => self.meet_page(p, a),
             });
             p.pop();

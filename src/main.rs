@@ -282,6 +282,10 @@ fn main() {
     if std::env::args().nth(1).is_some_and(|a| a == "--pal") {
         return isle::roam::serve();
     }
+    #[cfg(debug_assertions)]
+    if std::env::args().nth(1).is_some_and(|a| a == "--wid") {
+        return isle::wid::serve();
+    }
     if std::env::args().nth(1).is_some_and(|a| a == "--wall") {
         wall::serve();
         return;
@@ -347,6 +351,9 @@ fn main() {
     let mut wall: Option<wall::Wall> = None;
     let main_proxy = proxy.clone();
     let mut pal: Option<isle::roam::Host> = None;
+    let mut wid: Option<isle::wid::Host> = None;
+    let mut hear = false; // полоски музыки видно на карточке рабочего стола
+    let mut sense = [false; 3]; // датчики нужны островку, вместе с видеокартой, нужны карточке
     let mut meter = false; // островок показывает полоски музыки
     let mut beat = false; // под неё танцует питомец
     let mut fullscreen = false;
@@ -378,6 +385,7 @@ fn main() {
             jot::flush();
             close(&mut dock);
             pal = None;
+            wid = None;
             wall = None;
             taskbar::restore();
             bright::restore();
@@ -404,6 +412,7 @@ fn main() {
                     isle::roam::music(v["playing"] == true);
                 }
                 bar::feel(&v);
+                isle::wid::feel(&v);
                 if let Some(n) = ["vol", "bright"].iter().position(|t| v["t"] == *t) {
                     levels[n] = v.clone();
                     if quick {
@@ -413,7 +422,10 @@ fn main() {
                 }
                 to_ui(v)
             }
-            Msg::Art(c) => isle::art(c),
+            Msg::Art(c) => {
+                isle::wid::art(c.as_ref());
+                isle::art(c)
+            }
             Msg::Hover(on) => to_ui(json!({"t": "hover", "on": on})),
             Msg::Near { catch, hint } => to_ui(json!({"t": "near", "on": hint, "catch": catch})),
             Msg::Game(at) => {
@@ -427,8 +439,9 @@ fn main() {
                 let on = HIDDEN.load(Ordering::Relaxed);
                 if on != fullscreen {
                     fullscreen = on;
-                    sys::METER.set((meter || beat) && !on);
+                    sys::METER.set((meter || beat || hear) && !on);
                 }
+                wid.iter().for_each(|w| w.cover(on));
                 if let (Some(p), Some(s)) = (&pal, spot(&window)) {
                     p.place(s, at.x);
                 }
@@ -540,7 +553,7 @@ fn main() {
                 },
                 "meter" | "beat" => {
                     *(if v["t"] == "beat" { &mut beat } else { &mut meter }) = v["on"] == true;
-                    sys::METER.set((meter || beat) && !fullscreen);
+                    sys::METER.set((meter || beat || hear) && !fullscreen);
                 }
                 // питомец на рабочем столе: просьбы островка ему и его новости островку
                 "roam" => {
@@ -548,9 +561,21 @@ fn main() {
                     isle::roam::Host::hang(&mut pal, &v, spot(&window).map(|s| (s, at.x)), move |v| drop(ask.send_event(Msg::Ipc(v))));
                 }
                 "pal" => to_ui(v),
-                "sense" => {
-                    sensors::VIDEO.store(v["video"] == true, Ordering::Relaxed);
-                    sensors::WANTED.set(v["on"] == true);
+                // карточки на рабочем столе: просьбы островка им, а их просьбы островку и сторожам
+                "wid" => {
+                    let ask = main_proxy.clone();
+                    isle::wid::Host::hang(&mut wid, &v, fullscreen, move |v| drop(ask.send_event(Msg::Ipc(v))));
+                }
+                "cards" if v["hear"].is_null() => to_ui(v),
+                "sense" | "cards" => {
+                    if v["t"] == "sense" {
+                        (sense[0], sense[1]) = (v["on"] == true, v["video"] == true);
+                    } else {
+                        (hear, sense[2]) = (v["hear"] == true, v["sense"] == true);
+                        sys::METER.set((meter || beat || hear) && !fullscreen);
+                    }
+                    sensors::VIDEO.store(sense[1] || sense[2], Ordering::Relaxed);
+                    sensors::WANTED.set(sense[0] || sense[2]);
                 }
                 "tint" => tint::WANTED.set(true),
                 "mute" => sys::set_mute(v["on"].as_bool().unwrap_or(false)),
@@ -561,6 +586,7 @@ fn main() {
                 "keep" => {
                     keep = v;
                     bar::tell(keep.clone());
+                    isle::wid::feel(&keep);
                 }
                 "taskbar" => {
                     if v["do"] == "peek" {

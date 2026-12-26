@@ -242,7 +242,7 @@ unsafe fn is_desk(h: HWND, desk: HWND) -> bool {
 
 /// Окно рабочего стола. Питомец гуляет по нему и столом тоже считается: иначе обои под ним замирали бы.
 pub fn on_desk(h: HWND) -> bool {
-    !h.is_invalid() && matches!(class_of(unsafe { GetAncestor(h, GA_ROOT) }).as_str(), "Progman" | "WorkerW" | "OstrovokPal")
+    !h.is_invalid() && matches!(class_of(unsafe { GetAncestor(h, GA_ROOT) }).as_str(), "Progman" | "WorkerW" | "OstrovokPal" | "OstrovokWid")
 }
 
 /// Один экран со своей сценой. Прежняя тает поверх новой.

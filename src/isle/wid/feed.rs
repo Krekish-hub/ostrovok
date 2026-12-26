@@ -123,10 +123,11 @@ impl Feed {
             }
             "sys" => {
                 (self.load[0], self.load[1]) = (n("cpu"), n("ram"));
+                let was = self.things.clone();
                 // на настольном компьютере батареи нет
                 self.thing("batt", n("batt"), v["ac"] == true, "");
                 self.mark(now);
-                bit(Kind::Pc) | bit(Kind::Cells)
+                bit(Kind::Pc) | (was != self.things) as u16 * bit(Kind::Cells)
             }
             "sense" if v["part"] != true => {
                 (self.load[2], self.temp) = (n("gpu"), n("temp"));
@@ -134,8 +135,9 @@ impl Feed {
             }
             "mouse" | "keys" | "phones" if v["asleep"] != true => {
                 let Some(id) = CELLS.into_iter().find(|id| v["t"] == *id) else { return 0 };
+                let was = self.things.clone();
                 self.thing(id, n("v"), v["charging"] == true, v["name"].as_str().unwrap_or(""));
-                bit(Kind::Cells)
+                (was != self.things) as u16 * bit(Kind::Cells)
             }
             "wid" => self.told(v),
             _ => 0,
@@ -167,10 +169,14 @@ impl Feed {
         }
         if let Some(t) = v.get("timer") {
             self.timer = Timer::read(t);
-            self.work = v["work"].as_u64().unwrap_or(25).clamp(1, 600) as u32;
             new |= bit(Kind::Focus);
         }
-        new
+        if let Some(n) = v["work"].as_u64() {
+            self.work = n.clamp(1, 600) as u32;
+            new |= bit(Kind::Focus);
+        }
+        // сменился язык: все слова новые
+        if v["en"].is_boolean() { !0 } else { new }
     }
 
     fn thing(&mut self, id: &'static str, v: Option<f32>, charging: bool, name: &str) {

@@ -18,7 +18,8 @@ mod time;
 #[cfg(debug_assertions)]
 pub use desk::serve;
 pub use desk::{art, feel, Host};
-//pub use page::Wids;
+pub use page::Wids;
+pub(super) use page::ICON;
 
 /// Больше на столе не держим.
 const MANY: usize = 16;

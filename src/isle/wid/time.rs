@@ -325,7 +325,8 @@ impl Face {
         let tone = t.data(if rest { GOOD } else { AMBER });
         let secs = left.map_or(c.f.work as u64 * 60, |l| (l / 1000.0).ceil() as u64);
         let text = format!("{}:{:02}", secs / 60, secs % 60);
-        let part = timer.zip(left).map_or(1.0, |(t, l)| (l / t.total) as f32);
+        // доля по целым секундам: иначе цель перехода уходила бы каждый кадр и он бы не кончался
+        let part = timer.map_or(1.0, |t| (secs as f64 * 1000.0 / t.total).min(1.0) as f32);
         let (at, far, bold, s) = match c.size {
             Size::S => (a.mid(), 56.0, 8.0, BIG.size(if text.len() > 5 { 240 } else { 290 })),
             Size::M => ((a.x + 76.0, a.mid().1), 54.0, 8.0, BIG.size(if text.len() > 5 { 240 } else { 280 })),

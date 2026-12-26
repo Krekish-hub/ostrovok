@@ -187,7 +187,7 @@ unsafe fn make(covered: bool, act: Box<dyn Fn(Value) + Send>) -> Result<()> {
     let mut feed = Feed::default();
     feed.cover = ART.lock().unwrap().as_ref().map(Cover::twin);
     let mut desk = Desk {
-        h, act, on: false, covered, asleep: false, born: Instant::now(), now: 0.0, last: 0.0, moving: false, tiles: Vec::new(), carry: None, edit: None, screens: Vec::new(), root: (0, 0), pace: 1,
+        h, act, on: false, covered, asleep: true, born: Instant::now(), now: 0.0, last: 0.0, moving: false, tiles: Vec::new(), carry: None, edit: None, screens: Vec::new(), root: (0, 0), pace: 1,
         gear: None, failed: -9.0, look: Look::read(&Value::Null, tint::GRAY), skin: 0, light: false, lite: false, still: still(), looks: VecDeque::new(), looked: -9.0, top: false, wants: (false, false), loaded: -9.0, hidden: None,
         feed: Feed::default(), hooks: Vec::new(), blind: Vec::new(), stiff: false, #[cfg(debug_assertions)] sent: Vec::new(), #[cfg(debug_assertions)] count: [0; 4],
     };
@@ -579,14 +579,15 @@ impl Desk {
             self.sleep();
             return Next::Sleep(u32::MAX);
         }
-        if std::mem::take(&mut self.asleep) || self.screens.is_empty() {
+        if std::mem::take(&mut self.asleep) {
             self.rise();
         }
         while let Some(e) = EVENTS.with(|q| q.borrow_mut().pop_front()) {
             self.event(e);
         }
-        let hidden = self.tiles.iter().any(|t| !t.shown);
-        if self.looks.front().is_some_and(|t| self.now >= *t) || hidden && self.now - self.looked >= PEEK {
+        // о закрытых карточках узнаём, не открылись ли, а перед рисунком, не закрыли ли его
+        let doubt = self.wants.0 || self.tiles.iter().any(|t| !t.shown || t.dirty);
+        if self.looks.iter().any(|t| self.now >= *t) || doubt && self.now - self.looked >= PEEK {
             let now = self.now;
             self.looks.retain(|t| *t > now);
             self.look();
@@ -666,9 +667,9 @@ impl Desk {
         }
         let song = self.feed.song.as_ref().map(|s| (s.title.clone(), s.artist.clone()));
         let mut new = self.feed.heard(v, at);
-        if v["t"] == "sys" {
+        if v["t"] == "sys" || v["t"] == "sense" {
             if self.now - self.loaded < LOAD {
-                new = 0;
+                new &= !(1 << Kind::Pc as u16);
             } else {
                 self.loaded = self.now;
             }
@@ -844,6 +845,9 @@ impl Desk {
             busy.push((s.name.clone(), r(at.0, at.1, w, h)));
             self.seat(n, s, at);
         }
+        if !self.asleep {
+            self.stack();
+        }
     }
 
     /// Карточка `n` едет на экран `s` в `at`; ловушка для мыши встаёт туда сразу.
@@ -953,8 +957,8 @@ impl Desk {
         self.screens();
         self.top = false;
         unsafe {
-            let _ = SetWindowPos(self.h, Some(HWND_BOTTOM), 0, 0, 0, 0, KEEP);
-            let _ = ShowWindow(self.h, SW_SHOWNOACTIVATE);
+            // показываем уже внизу: ни на миг поверх чужих окон
+            let _ = SetWindowPos(self.h, Some(HWND_BOTTOM), 0, 0, 0, 0, KEEP | SWP_SHOWWINDOW);
         }
         self.stack();
         let long = if self.still { 0.0 } else { 0.35 };
@@ -1056,7 +1060,7 @@ impl Desk {
             let stamp = match t.slot.kind {
                 Kind::Clock => Stamp(now.number() as i64, (now.hour * 60 + now.min) as i64),
                 Kind::Month => Stamp(now.number() as i64, 0),
-                Kind::Sky => Stamp(self.feed.sky().is_some() as i64, 0),
+                Kind::Sky => Stamp(self.feed.sky().is_some() as i64, now.hour as i64),
                 Kind::Tune if t.slot.size != Size::S => Stamp(self.feed.song.as_ref().map_or(0, |s| s.place(unix) as i64), 0),
                 Kind::Focus => Stamp(self.feed.timer.map_or(-1, |w| secs(w.left(unix).max(0.0))), 0),
                 _ => t.stamp,
@@ -1114,8 +1118,8 @@ impl Desk {
             }
             glides |= t.seen.busy(now);
             let hurry = now < t.brisk;
-            // рядом может ехать другая карточка, и тогда сюда приходят чаще, чем нужно
-            if t.dirty || t.rolls && (hurry || now - t.painted >= 0.026) {
+            // сама карточка едет с частотой экрана, а содержимому внутри столько не нужно
+            if t.dirty || t.rolls && now - t.painted >= if hurry { 0.011 } else { 0.026 } {
                 self.paint(n)?;
                 fresh = true;
             }
@@ -1610,7 +1614,7 @@ impl Desk {
             }
             "lvl" => crate::sys::LEVEL.store(n("v") as i32, Ordering::Relaxed),
             "screens" => {
-                let all = v["list"].as_array().map(|l| l.as_slice()).unwrap_or_default();
+                let all = v["all"].as_array().map(|l| l.as_slice()).unwrap_or_default();
                 let i = |s: &Value, k: &str| s[k].as_i64().unwrap_or(0) as i32;
                 self.stand(all.iter().map(|s| Screen { name: s["name"].as_str().unwrap_or("").into(), x: i(s, "x"), y: i(s, "y"), w: i(s, "w"), h: i(s, "h"), scale: s["scale"].as_f64().unwrap_or(1.0) as f32 }).collect());
             }
@@ -1644,6 +1648,21 @@ impl Desk {
                 self.up(at);
             }
             "right" => self.edit(self.edit.is_none()),
+            // снимкам: одноцветный лист под карточками вместо рабочего стола
+            "back" => {
+                if let Some(g) = &mut self.gear {
+                    let _ = (|| -> Result<()> {
+                        let p = g.paint(1.0, (8, 8))?;
+                        p.begin();
+                        p.fill(r(0.0, 0.0, 8.0, 8.0), 0.0, v["c"].as_u64().unwrap_or(0) as C);
+                        p.end()?;
+                        let mut s = g.sheet((8, 8), 1.0, false)?;
+                        g.lay(1.0, &s.face, (8, 8))?;
+                        s.put((0.0, 0.0), 0.0, (0.0, 0.0), 1000.0, 0.0, 1.0)?;
+                        unsafe { g.stage.Commit() }
+                    })();
+                }
+            }
             "wheel" => {
                 if let Some(i) = tile {
                     self.wheel(i, n("by"));
@@ -1672,6 +1691,7 @@ impl Desk {
             one["sheet"] = json!(t.sheet.as_ref().map(|s| [s.size.0, s.size.1]));
             one["by"] = json!(t.face.by);
             one["bars"] = json!(t.face.bars);
+            one["busy"] = json!([t.rolls, t.face.ui.busy(), t.face.edit.busy(self.now), t.face.rolls.iter().any(|r| r.busy(self.now)), t.face.went(self.now), t.tone.2.busy(self.now)]);
             one["hits"] = t.face.ui.hits.iter().map(|h| json!([h.1 .1, h.1 .2])).collect();
             one
         }).collect();

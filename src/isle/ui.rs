@@ -306,6 +306,7 @@ impl Isle {
             (Part::Focus, "quiet", _) => t!("Откроется «Не беспокоить» в Windows", "Opens Do Not Disturb in Windows"),
             (Part::Jot, "drop", _) => t!("Убрать", "Remove"),
             (Part::Words, "open", _) => t!("Слова песни", "Lyrics"),
+            (Part::Wid, name, n) => self.wid_about(name, n)?,
             _ => return None,
         })
     }
