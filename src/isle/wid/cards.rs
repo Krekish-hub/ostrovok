@@ -100,6 +100,10 @@ pub struct Face {
     pub by: i32,
     /// Какая заметка на малой карточке.
     pub note: usize,
+    /// Выбранный день и программа на карточке о времени и с каких пор каждая строка на виду.
+    pub day: Option<i32>,
+    pub app: Option<String>,
+    pub rows: Vec<(usize, f64)>,
     /// Когда сменилась обложка, какой она была и когда сменилась песня.
     pub turn: f64,
     pub old: Option<Cover>,
@@ -110,7 +114,7 @@ pub struct Face {
 
 impl Default for Face {
     fn default() -> Face {
-        Face { ui: Ui::default(), rolls: Default::default(), since: -99.0, bars: [0.2; 4], peak: 0.0, apart: false, strip: None, by: 0, note: 0, turn: -99.0, old: None, sung: -99.0, edit: Tw::at(0.0) }
+        Face { ui: Ui::default(), rolls: Default::default(), since: -99.0, bars: [0.2; 4], peak: 0.0, apart: false, strip: None, by: 0, note: 0, day: None, app: None, rows: Vec::new(), turn: -99.0, old: None, sung: -99.0, edit: Tw::at(0.0) }
     }
 }
 
@@ -178,6 +182,7 @@ impl Face {
             Kind::Note => self.note(c),
             Kind::Focus => self.focus(c),
             Kind::Cells => self.cells(c),
+            Kind::Games | Kind::Hours => self.spent(c, kind),
         }
         c.p.pop();
         c.p.alpha = was;

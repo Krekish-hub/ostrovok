@@ -3,7 +3,9 @@ use super::super::cells::CELLS;
 use super::super::cover::Cover;
 use super::super::sky::{Now, STALE};
 use super::super::tune::Song;
+use super::super::ui::Pics;
 use super::super::{unix, Timer};
+use super::spent::{self, Spent};
 use super::Kind;
 use crate::bar::when::Moment;
 use serde_json::{json, Value};
@@ -56,11 +58,15 @@ pub struct Feed {
     pub timer: Option<Timer>,
     /// Длина круга работы, минуты.
     pub work: u32,
+    /// Последний месяц игр и программ. Читает их сам стол, и только пока их карточки на виду.
+    pub spent: [Vec<Spent>; 2],
+    /// Значки игр и программ, по пути к ним.
+    pub icons: Pics,
     /// Время для проверок и для карточек на странице настроек.
     pub fixed: Option<Moment>,
 }
 
-const fn bit(k: Kind) -> u16 {
+pub const fn bit(k: Kind) -> u16 {
     1 << k as u16
 }
 
@@ -88,6 +94,8 @@ impl Feed {
             Kind::Note => self.has("jot") as u8 * (1 + !self.notes.is_empty() as u8),
             Kind::Focus => self.has("focus") as u8,
             Kind::Cells => if self.things.is_empty() { self.has("cells") as u8 } else { 9 },
+            Kind::Games => self.has("games") as u8 * (1 + !self.spent[0].is_empty() as u8),
+            Kind::Hours => self.has("hours") as u8 * (1 + !self.spent[1].is_empty() as u8),
         }
     }
 
@@ -151,7 +159,7 @@ impl Feed {
             let off: Vec<String> = l.iter().filter_map(|m| Some(m.as_str()?.to_string())).collect();
             if off != self.off {
                 self.off = off;
-                new |= bit(Kind::Sky) | bit(Kind::Note) | bit(Kind::Focus) | bit(Kind::Cells);
+                new |= bit(Kind::Sky) | bit(Kind::Note) | bit(Kind::Focus) | bit(Kind::Cells) | bit(Kind::Games) | bit(Kind::Hours);
             }
             if !self.has("sky") {
                 (self.sky, self.air) = (None, Air::Off);
@@ -214,6 +222,7 @@ impl Feed {
             f.load[2] = Some(wave(7.0, 3.1, 30.0) as f32);
             f.heard(&json!({"t": "sys", "cpu": wave(5.0, 2.3, 44.0), "ram": wave(19.0, 9.0, 66.0)}), n as f64);
         }
+        f.spent = spent::sample(f.time().number());
         f.heard(&json!({"t": "mouse", "v": 82}), 0.0);
         f.heard(&json!({"t": "phones", "v": 54}), 0.0);
         f

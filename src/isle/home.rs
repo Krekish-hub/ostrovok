@@ -16,6 +16,10 @@ const BIG: S = TEXT.size(460).bold().num().show();
 const READY: [(u32, L); 5] = [(1, L("1 мин", "1 min")), (5, L("5 мин", "5 min")), (15, L("15 мин", "15 min")), (25, L("25 мин", "25 min")), (60, L("1 час", "1 hour"))];
 /// Часы вместе с датой.
 const LEFT: f32 = 68.9;
+/// Модули, у которых есть что посмотреть: их страницы открываются прямо из «Обзора». Второе имя короче, для тесного ряда.
+const DOORS: [(&str, Tab, L); 4] = [("games", Tab::Games, L("Игры", "Games")), ("hours", Tab::Hours, L("Время", "Time")), ("focus", Tab::Focus, L("Фокус", "Focus")), ("jot", Tab::Jot, L("Заметки", "Notes"))];
+/// Высота их ряда вместе с просветом над ним.
+const DOOR: f32 = 44.0;
 
 #[derive(Default)]
 pub struct House {
@@ -72,6 +76,11 @@ pub(super) fn halves(p: &mut Paint, at: (f32, f32), k: f32, down: (f32, C), up: 
         p.arc(at, 15.5 * k, long * part.clamp(0.002, 1.0), c, bold * k);
         p.pop();
     }
+}
+
+/// Что за дверью: имя в ряду бывает коротким.
+pub(super) fn about(n: usize) -> Option<&'static str> {
+    DOORS.get(n).map(|d| mods::card(d.0).1.t())
 }
 
 /// Сторона кружка, просвет, размер подписи и высота вместе с ней, когда кружков `n`.
@@ -137,6 +146,7 @@ impl Isle {
     pub(super) fn home_click(&mut self, k: Key) {
         match k.1 {
             "rings" | "cell" => self.show(Tab::Rings),
+            "door" => self.show(DOORS.get(k.2).map_or(Tab::Mods, |d| d.1)),
             "step" => {
                 let n = (self.mins() + k.2 as u32 * 2).saturating_sub(1).clamp(1, 600);
                 self.store("mins", json!(n));
@@ -300,6 +310,49 @@ impl Isle {
             let (y, side) = if self.loud.bright.is_some() { (45.0, 32.0) } else { (27.0, 30.0) };
             self.clip_door(p, (a.right() - side / 2.0, a.y + row + y), side);
         }
+        let down = if self.loud.bright.is_some() { 74.0 } else { 38.0 };
+        self.doors_row(p, r(a.x, a.y + row + down + DOOR - 30.0, a.w, 30.0), went);
+    }
+
+    /// Какие из дверей показать: по номеру в `DOORS`.
+    fn doors(&self) -> Vec<usize> {
+        (0..DOORS.len()).filter(|n| self.has(DOORS[*n].0)).collect()
+    }
+
+    /// Сколько места внизу «Обзора» занимают двери к модулям.
+    pub(super) fn home_foot(&self) -> f32 {
+        if self.doors().is_empty() { 0.0 } else { DOOR }
+    }
+
+    /// Двери к модулям: история игр и остальное открываются одним щелчком, без похода в настройки.
+    fn doors_row(&mut self, p: &mut Paint, a: R, went: f32) {
+        let list = self.doors();
+        let wide = (a.w - 8.0 * (list.len() as f32 - 1.0)) / list.len().max(1) as f32;
+        const ICON: f32 = 16.0;
+        const GAP: f32 = 7.0;
+        let room = wide - ICON - GAP - 20.0;
+        // полные имена, только если помещаются все: вперемешку с короткими ряд пестрит
+        let full = list.iter().all(|n| p.exact(mods::card(DOORS[*n].0).0.t(), TEXT) <= room);
+        let was = p.alpha;
+        for (at, n) in list.into_iter().enumerate() {
+            let (id, _, short) = DOORS[n];
+            let (name, _, icon) = mods::card(id);
+            let name = if full { name.t() } else { short.t() };
+            let (k, by) = self.rise(went, 0.16 + at as f32 * 0.05, 0.55);
+            let b = r(a.x + (wide + 8.0) * at as f32, a.y, wide, a.h);
+            let key = Key(Part::Home, "door", n);
+            self.ui.hit(b, key, Kind::Push);
+            let (hot, sink) = (self.ui.warm(key), self.ui.sink(key, 0.96));
+            p.alpha = was * k;
+            p.push(b.mid(), (sink, sink), (0.0, by));
+            p.fill(b, 15.0, mix(FILL, 0xffffff2e, hot));
+            let long = p.exact(name, TEXT);
+            let x = b.mid().0 - (ICON + GAP + long) / 2.0;
+            p.icon(icon, r(x, b.mid().1 - ICON / 2.0, ICON, ICON), mix(DIM, self.look.main, hot), 1.9);
+            ui::say(p, name, TEXT, r(x + ICON + GAP, b.y, long + 2.0, b.h), INK);
+            p.pop();
+        }
+        p.alpha = was;
     }
 
     /// Страница таймера: `a` шириной 368.
@@ -437,6 +490,28 @@ mod tests {
         i.home_click(Key(Part::Home, "sound", 0));
         i.rang();
         assert_eq!(i.house.rung, 5);
+    }
+
+    /// Дверь есть, пока стоит модуль, и «назад» ведёт в «Обзор».
+    #[test]
+    fn doors() {
+        let mut i = isle(json!({}));
+        i.show(Tab::Home);
+        let low = i.page_tall();
+        assert!(i.doors().is_empty() && i.home_foot() == 0.0);
+        for (id, ..) in DOORS {
+            i.mod_turn(id);
+        }
+        assert_eq!((i.doors(), i.page_tall()), (vec![0, 1, 2, 3], low + DOOR));
+        for (n, (_, tab, _)) in DOORS.into_iter().enumerate() {
+            i.show(Tab::Home);
+            i.home_click(Key(Part::Home, "door", n));
+            assert!(i.tab == tab && i.from == Tab::Home, "{:?}", tab.name());
+        }
+        i.mod_turn("games");
+        i.mod_turn("hours");
+        crate::played::turn(false);
+        assert_eq!(i.doors(), [2, 3]);
     }
 
     #[test]

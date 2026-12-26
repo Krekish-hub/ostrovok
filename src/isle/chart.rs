@@ -117,15 +117,16 @@ pub fn days(today: i32, many: i32) -> Vec<(i32, String)> {
 }
 
 /// Значки программ Windows достаёт небыстро, поэтому в своём потоке `who`. Программу могли удалить: тогда первая буква.
-fn icons(who: &str, pic: &'static str, list: Vec<String>) {
+/// Готовые, со стороной `side`, по одному уходят в `give` вместе с путём.
+pub fn icons(who: &str, side: u32, list: Vec<String>, give: impl Fn(String, crate::bar::Pic) + Send + 'static) {
     use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
     let _ = std::thread::Builder::new().name(who.into()).spawn(move || {
         let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
         for path in list {
             // «#files» и «#tasks»: окна самого островка
             let own = path.starts_with('#').then(|| std::env::current_exe().ok()).flatten().map(|p| p.to_string_lossy().into_owned());
-            if let Some(px) = crate::start::by_path(own.as_ref().unwrap_or(&path)).and_then(|i| crate::start::pixels(&i, &[96]).pop()) {
-                super::pics(vec![(format!("{pic}{path}"), px)]);
+            if let Some(px) = crate::start::by_path(own.as_ref().unwrap_or(&path)).and_then(|i| crate::start::pixels(&i, &[side]).pop()) {
+                give(path, px);
             }
         }
     });
@@ -136,7 +137,7 @@ impl Isle {
     pub(super) fn chart_icons(&self, who: &str, pic: &'static str, paths: impl Iterator<Item = String>) {
         let want: Vec<String> = paths.take(40).filter(|p| !self.pics.has(&format!("{pic}{p}"))).collect();
         if !want.is_empty() && !cfg!(test) {
-            icons(who, pic, want);
+            icons(who, 96, want, move |path, px| super::pics(vec![(format!("{pic}{path}"), px)]));
         }
     }
 

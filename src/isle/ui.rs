@@ -290,6 +290,7 @@ impl Isle {
             (Part::Loud, "one", n) => return self.mixer_about(n),
             (Part::Loud, "mute", _) => if self.loud.mute { t!("Включить звук", "Unmute") } else { t!("Выключить звук", "Mute") },
             (Part::Home, "rings" | "cell", _) => t!("Выбрать, что показывать", "Choose what to show"),
+            (Part::Home, "door", n) => home::about(n)?,
             (Part::Launch, "power", _) => t!("Выключить или перезагрузить", "Shut down or restart"),
             (Part::Launch, "peek", _) => t!("Показать панель Windows", "Show the Windows taskbar"),
             (Part::Options, "bar", n) => [t!("Обычная панель задач", "The usual taskbar"), t!("Внизу пусто", "Nothing at the bottom"), t!("Своя панель с крупными значками", "Our own bar with large icons")].get(n)?,

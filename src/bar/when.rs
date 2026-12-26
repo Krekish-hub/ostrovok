@@ -30,7 +30,7 @@ fn days(y: i32, m: i32, d: i32) -> i32 {
 }
 
 /// День недели, 0 это понедельник.
-fn week(day: i32) -> usize {
+pub fn week(day: i32) -> usize {
     (day + 3).rem_euclid(7) as usize
 }
 

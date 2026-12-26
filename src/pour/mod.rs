@@ -14,7 +14,7 @@ use crate::{bar, dock, log};
 use lens::Lens;
 use mesh::{Mesh, Spot};
 pub use veil::holds;
-use veil::{cloaked, Hidden, Veil};
+use veil::{Hidden, Veil};
 use std::cell::Cell;
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -960,9 +960,9 @@ mod tests {
         let eye = std::thread::spawn(move || {
             let (h, from, mut seen) = (HWND(raw as _), Instant::now(), Vec::new());
             while !end.load(Ordering::Relaxed) {
-                let hid = cloaked(h);
+                let hid = veil::cloaked(h);
                 let now = (iconic(h), hid);
-                assert!(!hid || holds(h) || { std::thread::sleep(Duration::from_millis(3)); !cloaked(h) }, "из списка окон не пропадёт");
+                assert!(!hid || holds(h) || { std::thread::sleep(Duration::from_millis(3)); !veil::cloaked(h) }, "из списка окон не пропадёт");
                 if seen.last().is_none_or(|l: &(u128, (bool, bool))| l.1 != now) {
                     seen.push((from.elapsed().as_millis(), now));
                 }

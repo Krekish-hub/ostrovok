@@ -9,9 +9,10 @@ use super::{over, Kind, Slot, Tone, KINDS};
 use crate::paint::{mix, r, Align, Paint, R, S, TEXT};
 
 pub(in super::super) const ICON: &str = "Q3.500 3.500 7.500 7.500 2.200Q13 3.500 7.500 7.500 2.200Q3.500 13 7.500 7.500 2.200M16.750 13.500v6.500M13.500 16.750H20";
-/// Сторона маленькой карточки и расстояние между рядами.
-const MINI: f32 = 76.0;
-const ROW: f32 = 100.0;
+/// Сторона маленькой карточки, сколько их в ряду и расстояние между рядами.
+const MINI: f32 = 62.0;
+const SIDE: usize = 5;
+const ROW: f32 = 87.0;
 /// Подсказка сверху и строка с кнопками снизу. Выше 260 островок раскрываться не умеет.
 const HEAD: f32 = 23.0;
 const FOOT: f32 = 37.0;
@@ -19,6 +20,9 @@ const FOOT: f32 = 37.0;
 const LAID: f64 = 1.1;
 /// Сколько дел отдаём карточкам: на самой большой помещается меньше.
 const NOTES: usize = 12;
+
+/// Модули, о которых карточки спрашивают, стоят ли они: убранный можно вернуть с самой карточки.
+const OWN: [&str; 6] = ["sky", "jot", "focus", "cells", "games", "hours"];
 
 #[derive(Default)]
 pub struct Wids {
@@ -76,7 +80,7 @@ impl Isle {
     /// То из заметок, таймера и настроек, чего карточки ещё не знают.
     fn wid_news(&mut self) -> Option<Map<String, Value>> {
         let mut all = Map::new();
-        all.insert("off".into(), ["sky", "jot", "focus", "cells"].into_iter().filter(|m| !self.has(m)).collect());
+        all.insert("off".into(), OWN.into_iter().filter(|m| !self.has(m)).collect());
         all.insert("lite".into(), json!(self.lite));
         all.insert("en".into(), json!(crate::lang::en()));
         all.insert("work".into(), json!(self.focus_long().0));
@@ -127,7 +131,7 @@ impl Isle {
                 }
             }
             "turn" => {
-                if let Some(id) = ["sky", "jot", "focus", "cells"].into_iter().find(|m| v["id"] == *m && !self.has(m)) {
+                if let Some(id) = OWN.into_iter().find(|m| v["id"] == *m && !self.has(m)) {
                     self.mod_turn(id);
                     // погода сначала спросит о месте
                     if self.open {
@@ -139,6 +143,8 @@ impl Isle {
                 "sky" => open(self, Tab::Sky),
                 "tune" if self.media => open(self, Tab::Music),
                 "focus" => open(self, Tab::Focus),
+                "games" => open(self, Tab::Games),
+                "hours" => open(self, Tab::Hours),
                 "jot" => {
                     open(self, Tab::Jot);
                     if v["new"] == true {
@@ -211,10 +217,10 @@ impl Isle {
             _ => false,
         };
         let tone = Tone::new(&self.look, light);
-        let (went, gap, was) = (self.went(Tab::Wid), (a.w - MINI * 4.0) / 3.0, p.alpha);
+        let (went, gap, was) = (self.went(Tab::Wid), (a.w - MINI * SIDE as f32) / (SIDE - 1) as f32, p.alpha);
         for (n, kind) in KINDS.into_iter().enumerate() {
-            let b = r(a.x + (n % 4) as f32 * (MINI + gap), a.y + HEAD + (n / 4) as f32 * ROW, MINI, MINI);
-            let (seen, by) = self.rise(went, 0.03 + 0.035 * (n % 4 + n / 4) as f32, 0.5);
+            let b = r(a.x + (n % SIDE) as f32 * (MINI + gap), a.y + HEAD + (n / SIDE) as f32 * ROW, MINI, MINI);
+            let (seen, by) = self.rise(went, 0.03 + 0.035 * (n % SIDE + n / SIDE) as f32, 0.5);
             p.alpha = was * seen;
             p.push((0.0, 0.0), (1.0, 1.0), (0.0, by));
             self.wid_mini(p, b, n, kind, &tone, now);
@@ -275,8 +281,8 @@ impl Isle {
         }
         p.pop();
         let many = self.wids.list.iter().filter(|s| s.kind == kind).count() * self.wid_on() as usize;
-        let line = r(b.x - 4.0, b.bottom() + 3.0, b.w + 8.0, 16.0);
-        const NAME: S = TEXT.size(120);
+        let line = r(b.x - 7.0, b.bottom() + 3.0, b.w + 14.0, 16.0);
+        const NAME: S = TEXT.size(110);
         let wide = p.exact(kind.name(), NAME);
         // точка у имени: такая на столе уже есть
         let there = self.ui.tw(k, 5, (many > 0) as u8 as f32, 0.35, OUT);
@@ -295,7 +301,7 @@ impl Isle {
 
 /// Картинка маленькой карточки. Имя у неё из всего, от чего зависит вид: сменился цвет или язык, рисуем другую.
 fn mini(p: &mut Paint, kind: Kind, tone: &Tone) -> Option<windows::Win32::Graphics::Direct2D::ID2D1Bitmap1> {
-    let mut id = kind as usize + 8 * crate::lang::en() as usize;
+    let mut id = kind as usize + 16 * crate::lang::en() as usize;
     for v in [tone.bg, tone.main, tone.round.to_bits(), tone.light as u32] {
         id = id.wrapping_mul(0x0100_0193) ^ v as usize;
     }
@@ -342,7 +348,7 @@ mod tests {
         i.wid_turn(true);
         let all = asked(&log);
         assert_eq!((all.len(), &all[0]["on"], &all[0]["add"]), (1, &json!(true), &json!(["clock", "month", "pc"])));
-        assert_eq!(all[0]["off"], json!(["sky", "jot", "focus"]));
+        assert_eq!(all[0]["off"], json!(["sky", "jot", "focus", "games", "hours"]));
         i.heard(&json!({"t": "cards", "list": [slot(1, "clock"), {"id": 2, "kind": "bank"}]}));
         assert!(i.pref("wid.list").as_array().is_some_and(|l| l.len() == 2) && i.wids.list.len() == 1);
         i.go();
@@ -393,9 +399,13 @@ mod tests {
         assert!(i.open && i.tab == Tab::Jot && i.jot_held(), "плюс сразу зовёт писать");
         // просьба включить модуль с самой карточки
         i.heard(&json!({"t": "cards", "do": "turn", "id": "focus"}));
-        assert!(i.focus_on() && asked(&log).iter().any(|v| v["off"] == json!(["sky"])));
+        assert!(i.focus_on() && asked(&log).iter().any(|v| v["off"] == json!(["sky", "games", "hours"])));
         i.heard(&json!({"t": "cards", "do": "focus", "name": "start"}));
         assert!(i.timer.is_some() && asked(&log).iter().any(|v| v["timer"]["lap"] == "work"));
+        // с карточки времени на его страницу, а оттуда назад в «Обзор»: там дверь к нему же
+        i.heard(&json!({"t": "cards", "do": "turn", "id": "hours"}));
+        i.heard(&json!({"t": "cards", "do": "open", "tab": "hours"}));
+        assert!(i.has("hours") && i.tab == Tab::Hours && i.from == Tab::Home);
         // чужое и лишнее
         i.heard(&json!({"t": "cards", "do": "turn", "id": "wall"}));
         i.heard(&json!({"t": "cards", "do": "open", "tab": "?"}));

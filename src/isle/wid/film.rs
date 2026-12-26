@@ -38,12 +38,13 @@ pub fn feed() -> Feed {
     f.heard(&json!({"t": "media", "title": t!("Ночной город", "Night city"), "artist": t!("Фонари", "The Lanterns"), "playing": true, "pos": 81, "at": unix(), "dur": 214, "seek": true, "next": true, "prev": true}), 0.0);
     f.cover = cover();
     f.temp = Some(61.0);
+    f.spent = super::spent::sample(f.time().number());
     f
 }
 
 type Set = (&'static str, Kind, u8, bool, fn(&mut Feed));
 
-fn band(p: &mut Paint, top: f32, (kind, face, edit): (Kind, u8, bool), change: fn(&mut Feed)) {
+fn band(p: &mut Paint, name: &str, top: f32, (kind, face, edit): (Kind, u8, bool), change: fn(&mut Feed)) {
     let (x2, x3, x4) = (AIR + 152.0 + AIR, 562.0, 562.0 + 350.0);
     for (n, light) in [false, true].into_iter().enumerate() {
         let look = Look::read(&json!({}), tint::GRAY);
@@ -58,6 +59,10 @@ fn band(p: &mut Paint, top: f32, (kind, face, edit): (Kind, u8, bool), change: f
             let (w, h) = size.wh();
             let mut own = Face::default();
             (own.bars, own.edit) = ([0.5, 0.95, 0.7, 0.4], Tw::at(edit as u8 as f32));
+            if name.ends_with("pick") {
+                own.choose("day", f.time().number() as usize - 2, &[]);
+                own.choose("app", 0, &f.spent[super::spent::place(kind).unwrap()]);
+            }
             // первый кадр заводит переходы, второй их застаёт законченными
             for now in [100.0, 200.0] {
                 let was = p.alpha;
@@ -77,7 +82,7 @@ fn sets(all: &[Set]) {
         let Some(mut p) = Paint::off((BAND.0, BAND.1 * 2.0), SCALE) else { return };
         p.begin();
         for (n, cut) in cut.iter_mut().enumerate() {
-            let mut draw = || band(&mut p, BAND.1 * n as f32, (*kind, *face, *edit), *change);
+            let mut draw = || band(&mut p, name, BAND.1 * n as f32, (*kind, *face, *edit), *change);
             if n == 0 { draw() } else { lang::english(draw) }
             // длинным именам положено не помещаться
             if !name.ends_with("long") {
@@ -123,6 +128,15 @@ fn live_fits() {
         ("pc0", Kind::Pc, 0, false, same), ("pc1", Kind::Pc, 1, false, same),
         ("pc-full", Kind::Pc, 0, false, |f| { f.load = [Some(100.0), Some(97.0), None]; f.temp = None; }),
         ("pc-wait", Kind::Pc, 0, false, |f| f.load = [None; 3]),
+        ("games", Kind::Games, 0, false, same), ("games-month", Kind::Games, 1, false, same),
+        ("games-pick", Kind::Games, 0, false, same), ("hours-pick", Kind::Hours, 0, false, same),
+        ("games-one", Kind::Games, 0, false, |f| f.spent[0].truncate(1)),
+        ("games-long", Kind::Games, 0, false, |f| f.spent[0].iter_mut().for_each(|s| { s.name = format!("{}: очень длинное название игры с подзаголовком", s.name); s.days.iter_mut().for_each(|d| d.1 *= 9.0) })),
+        ("games-none", Kind::Games, 0, false, |f| f.spent[0].clear()),
+        ("games-off", Kind::Games, 0, false, |f| { f.heard(&json!({"t": "wid", "off": ["games"]}), 0.0); }),
+        ("hours", Kind::Hours, 0, false, same), ("hours-month", Kind::Hours, 1, false, same),
+        ("hours-none", Kind::Hours, 0, false, |f| f.spent[1].clear()),
+        ("hours-off", Kind::Hours, 0, false, |f| { f.heard(&json!({"t": "wid", "off": ["hours"]}), 0.0); }),
         ("note", Kind::Note, 0, false, same),
         ("note-long", Kind::Note, 0, false, |f| f.notes = (0..12).map(|n| Note { id: n + 1, text: format!("{n}. Забрать посылку на почте до вечера и не забыть паспорт, а потом ещё зайти за хлебом"), done: n == 11 }).collect()),
         ("note-done", Kind::Note, 0, false, |f| f.notes.iter_mut().for_each(|n| n.done = true)),

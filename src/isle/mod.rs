@@ -63,8 +63,8 @@ pub use window::{art, pics, share, tell, Host};
 
 /// Отступ от верха экрана.
 pub const TOP: f32 = 8.0;
-/// Сцена: островок в ней висит посередине верхнего края.
-const STAGE: (f32, f32) = (480.0, 340.0);
+/// Сцена: островок в ней висит посередине верхнего края. Самому высокому, «Обзору» со всеми рядами, под ним ещё нужно место на тень.
+const STAGE: (f32, f32) = (480.0, 360.0);
 
 const INK: C = 0xf5f5f7ff;
 const DIM: C = 0x98989fff;
@@ -873,7 +873,7 @@ impl Isle {
                 0 => 104.0,
                 n => n as f32 * 86.0 + 50.0,
             },
-            Tab::Home => (if self.loud.bright.is_none() { 128.0 } else { 164.0 }) + self.home_rows(),
+            Tab::Home => (if self.loud.bright.is_none() { 128.0 } else { 164.0 }) + self.home_rows() + self.home_foot(),
             Tab::Sky => self.sky_tall(),
             Tab::Games => self.games_tall(),
             Tab::Hours => self.hours_tall(),
@@ -1066,12 +1066,15 @@ impl Isle {
                 // разделы лежат рядом, друг в друга не вложены
                 Tab::Mods => self.trail = vec![Tab::Settings],
                 _ if self.open && (matches!(here, Tab::Settings | Tab::Mods) || here == Tab::Look && matches!(tab, Tab::Rings | Tab::Sets)) => self.trail.push(here),
-                Tab::Focus | Tab::Jot => self.trail = vec![Tab::Timer],
+                Tab::Focus | Tab::Jot => self.trail = vec![if self.open && here == Tab::Home { Tab::Home } else { Tab::Timer }],
                 Tab::Clip => self.trail = vec![if self.open && here == Tab::Shelf { Tab::Shelf } else { Tab::Home }],
                 Tab::Loud => self.trail = vec![if self.open && here == Tab::Music { Tab::Music } else { Tab::Home }],
                 Tab::Words if self.media => self.trail = vec![Tab::Music],
                 Tab::Code if self.open && here == Tab::Clip => self.trail.push(Tab::Clip),
                 Tab::Code => self.trail = vec![Tab::Home],
+                // пока модуль стоит, дверь к нему в «Обзоре»
+                Tab::Games if self.games_on() => self.trail = vec![Tab::Home],
+                Tab::Hours if self.hours_on() => self.trail = vec![Tab::Home],
                 _ if self.open && here == Tab::Home => self.trail = vec![Tab::Home],
                 Tab::Rings | Tab::Sets => self.trail = vec![Tab::Settings, Tab::Look],
                 _ => self.trail = vec![Tab::Settings],

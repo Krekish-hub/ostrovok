@@ -13,6 +13,7 @@ mod film;
 mod grid;
 mod live;
 mod page;
+mod spent;
 mod time;
 
 #[cfg(debug_assertions)]
@@ -34,13 +35,15 @@ pub enum Kind {
     Note,
     Focus,
     Cells,
+    Games,
+    Hours,
 }
 
-const KINDS: [Kind; 8] = [Kind::Clock, Kind::Month, Kind::Sky, Kind::Tune, Kind::Pc, Kind::Note, Kind::Focus, Kind::Cells];
+const KINDS: [Kind; 10] = [Kind::Clock, Kind::Month, Kind::Sky, Kind::Tune, Kind::Pc, Kind::Note, Kind::Focus, Kind::Cells, Kind::Games, Kind::Hours];
 
 impl Kind {
     fn id(self) -> &'static str {
-        ["clock", "month", "sky", "tune", "pc", "note", "focus", "cells"][self as usize]
+        ["clock", "month", "sky", "tune", "pc", "note", "focus", "cells", "games", "hours"][self as usize]
     }
 
     fn name(self) -> &'static str {
@@ -53,6 +56,8 @@ impl Kind {
             Kind::Note => t!("Заметки", "Notes"),
             Kind::Focus => t!("Фокус", "Focus"),
             Kind::Cells => t!("Заряд", "Batteries"),
+            Kind::Games => t!("Игры", "Games"),
+            Kind::Hours => t!("За экраном", "Screen time"),
         }
     }
 
@@ -60,7 +65,8 @@ impl Kind {
     fn faces(self) -> u8 {
         match self {
             Kind::Clock => 3,
-            Kind::Pc => 2,
+            // неделя и месяц
+            Kind::Pc | Kind::Games | Kind::Hours => 2,
             _ => 1,
         }
     }
@@ -68,7 +74,7 @@ impl Kind {
     /// Каким размером ложится новая.
     fn own(self) -> Size {
         match self {
-            Kind::Sky | Kind::Tune | Kind::Note => Size::M,
+            Kind::Sky | Kind::Tune | Kind::Note | Kind::Games | Kind::Hours => Size::M,
             _ => Size::S,
         }
     }

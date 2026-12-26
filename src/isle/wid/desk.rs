@@ -3,15 +3,16 @@
 //! рисуя заново, только когда сменилось содержимое. Мышь это окно не ловит. Для неё под каждой карточкой
 //! лежит невидимая ловушка точно по её форме, поэтому щелчок мимо достаётся рабочему столу.
 use super::cards::{nest, strip, Face, Pen, Strip, AIR};
-use super::feed::Feed;
+use super::super::chart::icons;
+use super::feed::{bit, Feed};
 use super::grid::{first, land, Place, Screen, Size, EDGE};
-use super::*;
+use super::{spent, *};
 use crate::bar::night;
 use crate::paint::{Card, R};
 use crate::view::window::{calm, quiet, still};
 use crate::wall::on_desk;
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::mpsc::channel;
 use std::sync::Mutex;
@@ -44,6 +45,9 @@ const PEEK: f64 = 2.0;
 const LONG: f64 = 300.0;
 /// Чаще этого карточка компьютера не меняется: датчики шлют раз в секунду, а глазу хватает половины.
 const LOAD: f64 = 1.9;
+/// Как часто перечитываем записи об играх и программах, пока их карточка на виду.
+const AGAIN: f64 = 60.0;
+const NEVER: f64 = -1e9;
 /// Пружина карточки, которую несут: почти без отскока и сразу за курсором.
 const CARRY: (f32, f32) = (900.0, 50.0);
 
@@ -62,6 +66,8 @@ enum In {
     Art(Option<Cover>),
     /// Впереди игра на весь экран.
     Covered(bool),
+    /// Значок игры или программы, по пути к ней.
+    Icon(String, crate::bar::Pic),
     Close,
 }
 
@@ -207,7 +213,7 @@ unsafe fn make(covered: bool, act: Box<dyn Fn(Value) + Send>) -> Result<()> {
     feed.cover = ART.lock().unwrap().as_ref().map(Cover::twin);
     let mut desk = Desk {
         h, act, on: false, covered, asleep: true, born: Instant::now(), now: 0.0, last: 0.0, moving: false, tiles: Vec::new(), carry: None, edit: None, screens: Vec::new(), root: (0, 0), pace: 1,
-        gear: None, failed: -9.0, look: Look::read(&Value::Null, tint::GRAY), skin: 0, light: false, lite: false, still: still(), looks: VecDeque::new(), looked: -9.0, top: false, wants: (false, false), loaded: -9.0, hidden: None,
+        gear: None, failed: -9.0, look: Look::read(&Value::Null, tint::GRAY), skin: 0, light: false, lite: false, still: still(), looks: VecDeque::new(), looked: -9.0, top: false, wants: (false, false), loaded: -9.0, read: [NEVER; 2], asked: HashMap::new(), hidden: None,
         feed: Feed::default(), hooks: Vec::new(), blind: Vec::new(), stiff: false, #[cfg(debug_assertions)] sent: Vec::new(), #[cfg(debug_assertions)] count: [0; 4],
     };
     for v in LAST.lock().unwrap().values() {
@@ -585,6 +591,9 @@ struct Desk {
     /// О чём попросили: уровень звука, датчики.
     wants: (bool, bool),
     loaded: f64,
+    /// Когда прочитаны записи об играх и о программах и сколько раз спрашивали чей значок.
+    read: [f64; 2],
+    asked: HashMap<String, u8>,
     /// С какого времени ни одной карточки не видно.
     hidden: Option<f64>,
     feed: Feed,
@@ -616,6 +625,10 @@ impl Desk {
                     self.covered = on;
                     self.looks.push_back(self.now);
                 }
+                In::Icon(path, pic) => {
+                    self.feed.icons.put(path, pic);
+                    self.soil(bit(Kind::Games) | bit(Kind::Hours), false);
+                }
                 In::Close => {
                     self.tell();
                     return Next::Close;
@@ -644,6 +657,7 @@ impl Desk {
             self.edit(false);
         }
         self.clock();
+        self.records();
         // после покоя первый шаг короткий: иначе движение началось бы со скачка
         let dt = if self.moving { (self.now - self.last) as f32 } else { 0.004 }.clamp(0.0, 0.05);
         self.last = self.now;
@@ -975,6 +989,7 @@ impl Desk {
         if let Some(c) = &mut self.feed.cover {
             c.fresh();
         }
+        self.feed.icons.fresh();
         self.gear = None;
     }
 
@@ -1121,12 +1136,52 @@ impl Desk {
             }
             if t.back.is_some_and(|b| self.now >= b) {
                 t.back = None;
-                t.face.by = 0;
+                (t.face.by, t.face.day, t.face.app) = (0, None, None);
                 (t.face.turn, t.dirty) = (self.now, true);
             }
             if t.face.old.is_some() && self.now > t.face.turn + 0.7 {
                 t.face.old = None;
             }
+        }
+    }
+
+    /// Записи об играх и программах: читаем, пока их карточка на виду, а нет карточки, и в памяти их нет.
+    fn records(&mut self) {
+        let mut want = Vec::new();
+        for (n, kind) in [Kind::Games, Kind::Hours].into_iter().enumerate() {
+            let own = |t: &&Tile| t.slot.kind == kind && !t.gone;
+            if !self.tiles.iter().any(|t| own(&t)) {
+                if self.read[n] > NEVER {
+                    self.read[n] = NEVER;
+                    self.feed.spent[n].clear();
+                    let left = &self.feed.spent[1 - n];
+                    self.feed.icons.keep(|p| left.iter().any(|s| s.path == p));
+                    self.asked.retain(|p, _| left.iter().any(|s| s.path == *p));
+                }
+                continue;
+            }
+            if self.now - self.read[n] < AGAIN || !self.feed.has(kind.id()) || !self.tiles.iter().any(|t| own(&t) && t.shown) {
+                continue;
+            }
+            self.read[n] = self.now;
+            let (new, same) = spent::renew(&self.feed.spent[n], spent::read(kind, self.feed.time().number()));
+            if new != self.feed.spent[n] {
+                self.feed.spent[n] = new;
+                if !same {
+                    // номера строк теперь другие
+                    self.tiles.iter_mut().filter(|t| t.slot.kind == kind).for_each(|t| t.face.rows.clear());
+                }
+                self.soil(bit(kind), false);
+            }
+            want.extend(spent::bare(&self.feed, n));
+        }
+        // за всеми сразу одним потоком: двум рядом Windows отвечает отказом. Программу могли и удалить, поэтому спрашиваем трижды и отстаём
+        want.sort();
+        want.dedup();
+        want.retain(|p| self.asked.get(p).is_none_or(|n| *n < 3));
+        if !want.is_empty() {
+            want.iter().for_each(|p| *self.asked.entry(p.clone()).or_default() += 1);
+            icons("card icons", 64, want, |path, pic| hand(In::Icon(path, pic), true));
         }
     }
 
@@ -1237,6 +1292,7 @@ impl Desk {
                 Kind::Clock | Kind::Month | Kind::Sky => by((60_000.0 - unix.rem_euclid(60_000.0)) / 1000.0 + 0.01),
                 Kind::Tune if t.slot.size != Size::S => self.feed.song.iter().filter(|s| s.playing && s.place(unix) < s.dur).for_each(|s| by(1.005 - s.place(unix).fract())),
                 Kind::Focus => self.feed.timer.iter().filter(|t| t.paused.is_none() && t.left(unix) > 0.0).for_each(|t| by((t.left(unix) / 1000.0).fract() + 0.005)),
+                Kind::Games | Kind::Hours if self.feed.has(t.slot.kind.id()) => by(self.read[spent::place(t.slot.kind).unwrap_or(0)] + AGAIN - now),
                 _ => {}
             }
         }
@@ -1587,6 +1643,18 @@ impl Desk {
                 (t.face.turn, t.dirty, t.brisk) = (now, true, now + 0.7);
                 t.back = (t.face.by != 0).then_some(now + 25.0);
             }
+            ("day" | "app", _) => {
+                let Some(which) = spent::place(kind) else { return };
+                t.face.choose(name, num, &self.feed.spent[which]);
+                (t.face.turn, t.dirty, t.brisk) = (now, true, now + 0.7);
+                // на минуту: потом снова общее число
+                t.back = (t.face.day.is_some() || t.face.app.is_some()).then_some(now + 60.0);
+            }
+            ("span", _) => {
+                t.slot.face = num.min(1) as u8;
+                (t.face.day, t.face.turn, t.dirty, t.brisk) = (None, now, true, now + 0.7);
+                self.save();
+            }
             ("next", Kind::Note) => {
                 t.face.note = (t.face.note + 1) % self.feed.notes.len().max(1);
                 t.face.turn = now;
@@ -1744,6 +1812,8 @@ impl Desk {
                 "wh": [t.w.x, t.h.x], "big": t.big.x, "seen": t.seen.x(self.now), "shown": t.shown, "gone": t.gone, "trap": rect(t.trap), "catch": under((a.left + a.right) / 2, (a.top + a.bottom) / 2) == t.trap, "corner": under(a.left + 1, a.top + 1) == t.trap});
             one["sheet"] = json!(t.sheet.as_ref().map(|s| [s.size.0, s.size.1]));
             one["by"] = json!(t.face.by);
+            one["pick"] = json!([t.face.day, t.face.app]);
+            one["icons"] = json!(spent::place(t.slot.kind).map(|n| spent::bare(&self.feed, n).len()));
             one["bars"] = json!(t.face.bars);
             // обои и питомец должны принимать карточку за рабочий стол
             one["desk"] = json!(on_desk(under((a.left + a.right) / 2, (a.top + a.bottom) / 2)));
@@ -1775,6 +1845,8 @@ fn page(k: Kind) -> Option<&'static str> {
         Kind::Tune => "tune",
         Kind::Note => "jot",
         Kind::Focus => "focus",
+        Kind::Games => "games",
+        Kind::Hours => "hours",
         _ => return None,
     })
 }
