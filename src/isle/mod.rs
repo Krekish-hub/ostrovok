@@ -5,7 +5,7 @@ use crate::bar::when::Moment;
 use crate::days;
 use crate::lang::L;
 use crate::paint::{mix, Glide, Paint, C};
-use crate::wall::sun::{self, DAY};
+use crate::wall::sun::{self, ALL, COVER, DAY};
 use crate::tint::{self, Tint};
 use anim::*;
 use pet::Pet;
@@ -567,6 +567,9 @@ pub struct Isle {
     playing: bool,
     alive: bool,
     cover: Option<Cover>,
+    /// Цвет последней обложки и что про музыку уже сказано живым обоям.
+    hue: Option<C>,
+    sung: (bool, Option<C>),
     bars: [f32; 4],
     peak: f32,
     hearing: bool,
@@ -619,7 +622,7 @@ impl Isle {
             scene: Idle, tab: Tab::Home, from: Tab::Settings, trail: Vec::new(), open: false, pop: None, near: false, over: false, views: SCENES.map(|s| View::new(s == Idle)), pages: TABS.map(|t| Page::new(t == Tab::Home)),
             ui: Ui::default(), pics: Default::default(), grab: None, glow: (0, Tw::at(0.0)), sensing: (false, false), keep: keep.clone(), lite: false, strain: Default::default(), hover: false, press: Tw::at(1.0), down: None, lit: Tw::at(0.0), veil: Tw::at(1.0), mouse: (0.0, 0.0),
             clock: Roll::default(), left: Roll::default(), date: String::new(), feast: None, vals: Vec::new(), charging: Vec::new(), names: HashMap::new(), rings: None, sys: Value::Null, ring: (Tw::at(0.0), GOOD), timer: None, hand: Tw::at(100.0),
-            media: false, playing: false, alive: false, cover: None, bars: [0.2; 4], peak: 1.0, hearing: false,
+            media: false, playing: false, alive: false, cover: None, hue: None, sung: (false, None), bars: [0.2; 4], peak: 1.0, hearing: false,
             pops: Default::default(), tune: Default::default(), house: Default::default(), loud: Default::default(), launch: Default::default(), shelf: Default::default(), opts: Default::default(), knobs: Default::default(), yard: Default::default(), events: Default::default(), sky: Default::default(), games: Default::default(), hours: Default::default(), mods: Default::default(), focus: Default::default(), clip: Default::default(), jot: Default::default(), meet: Default::default(), mixer: Default::default(), code: Default::default(), words: Default::default(), shot: Default::default(),
             pet: Pet::new("cloud", "none"), pet_on: true, out: false, love: Map::new(), stroked: (0.0, 0.0), played: -9.0, tapped: -9.0, luck: 0x9e3779b9 ^ std::process::id(),
             #[cfg(any(debug_assertions, test))]
@@ -942,7 +945,7 @@ impl Isle {
     /// Краски от того, что сейчас на столе: от живых обоев или от картинки Windows.
     fn paints(&self) -> Tint {
         let wall = self.whole("wall");
-        options::wall_color(&wall, self.sky()).map_or(self.tint, Tint::of)
+        options::wall_color(&wall, self.sky(), self.hue).map_or(self.tint, Tint::of)
     }
 
     /// Главный цвет неба, когда обои идут по часам.
@@ -1896,6 +1899,7 @@ impl Isle {
         if !self.playing {
             self.bars = [0.2; 4];
         }
+        self.wall_sing();
         self.go();
     }
 

@@ -67,7 +67,7 @@ fn clean(v: &Value) -> Option<Value> {
         }
     }
     if let Some(id) = one(&v["wall"]["id"], &WALLS.map(|w| w.0)) {
-        new["wall"] = json!({"id": id, "tone": v["wall"]["tone"].as_u64().filter(|n| *n <= DAY as u64).unwrap_or(0), "calm": v["wall"]["calm"] == true});
+        new["wall"] = json!({"id": id, "tone": v["wall"]["tone"].as_u64().filter(|n| *n < ALL as u64).unwrap_or(0), "calm": v["wall"]["calm"] == true});
     }
     new.as_object().is_some_and(|m| !m.is_empty()).then_some(new)
 }

@@ -728,6 +728,7 @@ fn main() {
                     let _ = updater.send(if v["do"] == "install" { update::Cmd::Install } else { update::Cmd::Check });
                 }
                 "wall" => wall::Wall::hang(&mut wall, &v),
+                "sing" => wall::Wall::sing(&mut wall, &v),
                 "zoom" => {
                     set_zoom(v["k"].as_f64().unwrap_or(1.0));
                     move_to(&mut at);

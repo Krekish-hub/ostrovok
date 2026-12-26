@@ -3,7 +3,7 @@ use super::ui::{fade, gauge_name, say, Key, Kind, Part, Skin, PLAIN};
 use super::*;
 use crate::paint::{mix, r, Align, R, S, TEXT};
 use crate::lang::L;
-use crate::wall::sun::DAY;
+use crate::wall::sun::{ALL, COVER, DAY};
 
 const SMALL: S = TEXT.size(120);
 /// Фон выбранного: такой же, как у движка в `seg`.
@@ -17,7 +17,7 @@ pub(super) const UPDATES: L = L("Обновления", "Updates");
 
 /// Живые обои: имя для программы, подпись и рисунок в клетке 120 на 64. Толщина 0: заливка.
 pub(super) type Art = &'static [(&'static str, C, f32)];
-pub(super) const WALLS: [(&str, L, Art); 6] = [
+pub(super) const WALLS: [(&str, L, Art); 9] = [
     ("none", L("Обои Windows", "Windows wallpaper"), &[
         ("M0 0H120V64H0Z", 0x2a5bd7ff, 0.0),
         ("M20 64C30 20 60 10 74 30C88 50 66 60 74 64Z", 0x4d86ffff, 0.0),
@@ -52,21 +52,52 @@ pub(super) const WALLS: [(&str, L, Art); 6] = [
         ("M0 49C20 39 40 56 60 50C80 44 100 39 120 51", 0x7d63e3ff, 1.3),
         ("M0 56C20 46 40 62 60 57C80 52 100 46 120 58", 0x9d7de8ff, 1.3),
     ]),
+    ("aurora", L("Сияние", "Aurora"), &[
+        ("M0 34V6C14 14 20 2 34 8C50 14 56 0 72 6C90 12 100 2 120 10V30C104 22 92 32 74 26C56 20 46 34 30 30C18 27 10 34 0 34z", 0x3b2f8f55, 0.0),
+        ("M0 36V20C14 26 20 14 34 20C50 26 56 12 72 18C90 24 100 14 120 22V33C104 25 92 35 74 29C56 23 46 37 30 33C18 30 10 37 0 36z", 0x3fae9c77, 0.0),
+        ("M0 36C10 37 18 30 30 33C46 37 56 23 74 29C92 35 104 25 120 33", 0x6fe0bfff, 1.6),
+        ("M0 45L8 42 16 45 26 41 36 44 48 42 60 45 74 42 86 44 98 40 110 44 120 41V50H0z", 0x0a1127ff, 0.0),
+        ("M10 55H34M52 58H84M92 54H112", 0x4f9fb088, 1.2),
+    ]),
+    ("deep", L("Глубина", "The deep"), &[
+        ("M0 0H120V30C80 40 40 22 0 34z", 0x2c4a9e66, 0.0),
+        ("M34 33C34 12 62 12 62 33C58 31 55 35 52 33C49 31 46 35 43 33C40 31 37 35 34 33z", 0x4fb4b8cc, 0.0),
+        ("M38 34C36 42 41 46 38 56M45 35C44 44 49 48 46 60M52 35C53 43 48 48 52 58M58 34C60 42 55 46 59 54", 0x4fb4b8aa, 1.1),
+        ("M80 27C80 14 98 14 98 27C95 25 92 29 89 27C86 25 83 29 80 27z", 0x9a5fe0bb, 0.0),
+        ("M83 28C82 33 85 36 83 42M89 29C89 35 91 38 89 45M95 28C96 33 93 36 95 41", 0x9a5fe099, 1.0),
+        ("O16 44 1.2O24 22 0.9O72 50 1.1O108 40 1.3O104 12 0.8O12 14 0.9", 0xbfd8ffaa, 0.0),
+    ]),
+    ("rain", L("Дождь", "Rain"), &[
+        ("M0 0L52 37 0 40zM120 0L68 37 120 40z", 0x0a1024cc, 0.0),
+        ("O16 14 6O32 24 3.6O42 30 2.2O49 34 1.4O104 14 6O88 24 3.6O78 30 2.2O71 34 1.4", 0xffb25acc, 0.0),
+        ("M16 46V62M32 42V52M42 40V46M104 46V62M88 42V52M78 40V46", 0xffb25a44, 3.0),
+        ("O65 41 1.6O72 41 1.6", 0xff5a4aff, 0.0),
+        ("O47 44 1.9O55 44 1.9", 0xfff1d6ff, 0.0),
+        ("M10 24L8 34M60 4L58 16M94 40L92 52M66 48L64 58M26 2L24 10M112 26L110 36", 0xbfd0ff66, 0.8),
+    ]),
 ];
 pub(super) const TONES: [C; 5] = [0x3f64c8ff, 0x8455c9ff, 0x2f9478ff, 0xc2584fff, 0x7a8194ff];
 
 /// Главный цвет живых обоев. None: стоят обычные обои Windows.
-pub(super) fn wall_color(wall: &Value, sky: C) -> Option<C> {
-    let tone = Isle::chosen(wall, "tone", DAY + 1, 0);
+/// `sky`: цвет неба в этот час, `hue`: цвет обложки, если хоть одна уже была.
+pub(super) fn wall_color(wall: &Value, sky: C, hue: Option<C>) -> Option<C> {
+    let tone = Isle::chosen(wall, "tone", ALL, 0);
     let c = match wall["id"].as_str()? {
         "peaks" => 0x35539fff,
         "forest" => 0x2f4f9eff,
         "city" => 0x33509fff,
         "stars" => 0x7f9cf0ff,
         "waves" => 0x5849dfff,
+        "aurora" => 0x37a08fff,
+        "deep" => 0x3f74c4ff,
+        "rain" => 0x4a62b4ff,
         _ => return None,
     };
-    Some(if tone == DAY { sky } else { tinted(c, tone) })
+    Some(match (tone, hue) {
+        (DAY, _) => sky,
+        (COVER, Some(hue)) => hue,
+        _ => tinted(c, tone),
+    })
 }
 
 /// Тот же цвет в другом оттенке обоев, как hue-rotate и saturate в CSS.
@@ -233,6 +264,10 @@ impl Isle {
             }
             "tone" => self.rehang("tone", json!(n)),
             "calm" => self.rehang("calm", json!(n == 0)),
+            "beat" => {
+                let on = self.whole("wall")["beat"] != false;
+                self.rehang("beat", json!(!on));
+            }
             "hide" => self.redock("hide", |on| json!(on != true)),
             "live" | "snow" => self.redock(k.1, |on| json!(on == false)),
             "tall" => self.redock("size", |_| json!(n)),
@@ -308,7 +343,32 @@ impl Isle {
     pub(super) fn hang(&mut self, wall: Value) {
         self.store("wall", wall.clone());
         self.ask(json!({"t": "wall", "id": wall["id"], "tone": wall["tone"], "calm": wall["calm"]}));
+        self.wall_sing();
         self.repaint();
+    }
+
+    /// Живым обоям: играет ли музыка и какого цвета её обложка. Говорим, только когда что-то сменилось.
+    pub(super) fn wall_sing(&mut self) {
+        let wall = self.whole("wall");
+        let play = self.playing && !self.still && wall["id"] != "none" && wall["calm"] != true && wall["beat"] != false;
+        let now = (play, self.hue);
+        if self.sung != now {
+            self.sung = now;
+            self.ask(json!({"t": "sing", "play": play, "hue": self.hue.unwrap_or(0)}));
+        }
+    }
+
+    /// Пришла обложка: обои и цвета, взятые от них, перекрашиваются вслед за ней.
+    pub(super) fn wall_dress(&mut self, c: C) {
+        if self.hue == Some(c) {
+            return;
+        }
+        self.hue = Some(c);
+        self.wall_sing();
+        let wall = self.whole("wall");
+        if wall["tone"] == COVER && wall["id"] != "none" {
+            self.repaint();
+        }
     }
 
     /// Поменять настройку дока: `f` получает прежнее значение.
@@ -370,7 +430,7 @@ impl Isle {
     }
 
     pub(super) fn wall_cards(&mut self, p: &mut Paint, a: R) {
-        let tone = Isle::chosen(&self.whole("wall"), "tone", DAY + 1, 0);
+        let tone = Isle::chosen(&self.whole("wall"), "tone", ALL, 0);
         let (at, one) = (self.wall_at(), (a.w - 14.0) / 3.0);
         for n in 0..WALLS.len() {
             let b = r(a.x + (one + 7.0) * (n % 3) as f32, a.y + 71.0 * (n / 3) as f32, one, 64.0);
@@ -390,8 +450,13 @@ impl Isle {
         let size = (a.w, a.h);
         let day = tone == DAY;
         // по часам: показываем днём
-        let paint = |c: C| if day { mix(c, 0xc4def2ff, 0.55) } else { tinted(c, tone) };
-        let pic = p.sketch(("wall", n * (DAY + 1) + tone), size, |p| {
+        let hue = self.hue.filter(|_| tone == COVER);
+        let paint = |c: C| match hue {
+            Some(hue) => mix(tinted(c, 4), hue & !255 | c & 255, 0.42),
+            _ if day => mix(c, 0xc4def2ff & !255 | c & 255, 0.55),
+            _ => tinted(c, tone),
+        };
+        let pic = p.sketch(("wall", n * ALL + tone + hue.map_or(0, |c| (c >> 8) as usize * 100)), size, |p| {
             p.fill(r(0.0, 0.0, size.0, size.1), 0.0, if day { 0x4682bfff } else { 0x0a0d18ff });
             p.push((0.0, 0.0), (1.0, 1.0), (size.0 / 2.0 - 60.0, 0.0));
             for (d, c, bold) in art {
@@ -536,6 +601,35 @@ mod tests {
         i.keep.remove("wall");
         tap(&mut i, &log, "move", 2);
         assert!(i.w.v > 0.0 && i.force == (300.0, 17.0));
+    }
+
+    #[test]
+    fn sings() {
+        let (mut i, log) = isle(json!({"wall": {"id": "waves", "tone": COVER}, "look": {"acc": AUTO}}));
+        let said = |log: &Log| std::mem::take(&mut *log.lock().unwrap()).into_iter().filter(|v| v["t"] == "sing").collect::<Vec<_>>();
+        let song = |on: bool| json!({"t": "media", "title": "Проба", "artist": "Проба", "playing": on, "pos": 1.0, "dur": 100.0, "at": 0});
+        i.heard(&song(true));
+        assert_eq!(said(&log), [json!({"t": "sing", "play": true, "hue": 0})]);
+        i.heard(&song(true));
+        assert!(said(&log).is_empty(), "одно и то же не повторяем");
+        // пришла обложка: обоям её цвет, а от них он достаётся и кнопкам островка
+        let before = i.paints().acc;
+        i.wall_dress(0xd23a2cff);
+        assert_eq!(said(&log), [json!({"t": "sing", "play": true, "hue": 0xd23a2cffu32})]);
+        assert_ne!(i.paints().acc, before);
+        i.heard(&song(false));
+        assert_eq!(said(&log)[0]["play"], false);
+        i.heard(&song(true));
+        said(&log);
+        // выключили «Под музыку», «Тихо» или сами обои: слушать незачем
+        for (name, back) in [("beat", "beat"), ("calm", "calm")] {
+            tap(&mut i, &log, name, 0);
+            assert!(!i.sung.0, "{name}");
+            tap(&mut i, &log, back, 1);
+            assert!(i.sung.0, "{name}");
+        }
+        tap(&mut i, &log, "wall", 0);
+        assert!(!i.sung.0 && i.whole("wall")["id"] == "none");
     }
 
     #[test]
