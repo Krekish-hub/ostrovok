@@ -835,7 +835,7 @@ impl View {
             }
             let (run, front, small) = (self.wins(k).next().is_some(), self.wins(k).any(|w| w.h == self.front), self.wins(k).all(|w| w.small));
             let name = self.names.get(k).cloned().or_else(|| self.wins(k).next().map(|w| w.name.clone())).or_else(|| self.aside.iter().find(|a| a.1 == *k).map(|a| a.2.clone())).unwrap_or_default();
-            let back = !run && (self.alive.contains(k) || self.beside(k).is_some());
+            let back = !run && (self.alive.contains(k) || self.aside.iter().any(|a| a.1 == *k));
             let Some(i) = self.item_mut(k) else { continue };
             i.at = n as f32;
             (i.run, i.front, i.small) = (run, front, small);

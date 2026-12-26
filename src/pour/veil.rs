@@ -88,8 +88,12 @@ impl Veil {
     }
 }
 
+/// Каким покровом: тем, что у виртуальных столов. Обычный (1) проводник снимает сам, как только окно стало активным,
+/// а становится оно им, едва проснётся.
+const DESK: u32 = 2;
+
 fn draw(v: &View, on: bool) -> Result<()> {
-    unsafe { v.cloak(1, if on { 2 } else { 0 }).ok() }
+    unsafe { v.cloak(DESK, if on { 2 } else { 0 }).ok() }
 }
 
 pub fn cloaked(h: HWND) -> bool {
@@ -148,6 +152,35 @@ mod tests {
         }
     }
 
+    /// Настоящая программа просыпается спрятанной и остаётся такой, даже став активной. OSTROVOK_CLASS: класс её окна.
+    #[test]
+    #[ignore = "окно на экране, запускать руками"]
+    fn wakes() {
+        let Ok(class) = std::env::var("OSTROVOK_CLASS") else { return };
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            let h = FindWindowW(&windows::core::HSTRING::from(class), None).unwrap();
+            let v = Veil::new().unwrap();
+            for big in [false, true] {
+                for how in [if big { SW_MAXIMIZE } else { SW_RESTORE }, SW_MINIMIZE] {
+                    let _ = ShowWindowAsync(h, how);
+                    std::thread::sleep(Duration::from_millis(700));
+                }
+                let own = v.hide(h).unwrap();
+                let _ = ShowWindowAsync(h, SW_RESTORE);
+                let from = Instant::now();
+                while from.elapsed() < Duration::from_millis(700) {
+                    assert!(cloaked(h), "показалось через {} мс", from.elapsed().as_millis());
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                assert!(!IsIconic(h).as_bool() && IsZoomed(h).as_bool() == big);
+                drop(own);
+                assert!(!cloaked(h));
+            }
+            let _ = ShowWindowAsync(h, SW_RESTORE);
+        }
+    }
+
     #[test]
     #[ignore = "окно второго процесса за краем экрана"]
     fn veils() {
@@ -163,7 +196,14 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(10));
             };
             let v = Veil::new().unwrap();
-            let own = v.hide(h).unwrap();
+            // оболочка узнаёт о новом окне не сразу
+            let own = loop {
+                match v.hide(h) {
+                    Ok(own) => break own,
+                    Err(e) => assert!(from.elapsed() < Duration::from_secs(5), "{e}"),
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            };
             assert!(cloaked(h) && holds(h));
             drop(own);
             assert!(!cloaked(h) && !holds(h));

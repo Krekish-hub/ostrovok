@@ -428,7 +428,8 @@ impl Pour {
 
     /// Спрятать окно, пока вместо него движется картинка. Не вышло: вернётся, когда она долетит.
     fn cloak(&mut self, h: HWND) -> Option<Hidden> {
-        if self.slipped {
+        // уже спрятано не нами: окно с другого рабочего стола
+        if self.slipped || veil::cloaked(h) {
             return None;
         }
         if self.veil.is_none() {

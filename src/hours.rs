@@ -142,7 +142,17 @@ pub fn read() -> Store {
     let fresh = FRESH.lock().unwrap();
     let mut all = load().unwrap_or_default();
     fresh.sure.iter().chain(&fresh.wait).for_each(|b| put(&mut all, b));
+    call(&mut all, &crate::played::read());
     all
+}
+
+/// Игра в свойствах файла часто зовётся как сам файл («cs2»), а история игр знает её настоящее имя.
+fn call(all: &mut Store, games: &[crate::played::Game]) {
+    for a in &mut all.apps {
+        if let Some(g) = games.iter().find(|g| g.path.eq_ignore_ascii_case(&a.path) && !g.name.is_empty()) {
+            a.name = g.name.clone();
+        }
+    }
 }
 
 /// Дописать насчитанное: программу закрывают.
@@ -517,6 +527,15 @@ mod tests {
         put(&mut all, &bit("C:\\D\\app-1.0.9031\\D.exe", 1000, 11, 10.0));
         assert_eq!((all.apps.len(), all.apps[2].path.as_str(), all.apps[2].days[0].1), (3, "C:\\D\\app-1.0.9031\\D.exe", 20.0));
         assert!(root("D:\\Half-Life 2\\hl2.exe") != root("D:\\Half-Life 3\\hl2.exe") && root("Е\\7.exe") == "е\\7.exe");
+    }
+
+    #[test]
+    fn games_by_name() {
+        let app = |path: &str, name: &str| App { path: path.into(), name: name.into(), days: vec![(1, 60.0)] };
+        let mut all = Store { apps: vec![app("D:\\Games\\cs2.exe", "cs2"), app("C:\\b.exe", "Word")], ..Default::default() };
+        let game = |path: &str, name: &str| crate::played::Game { path: path.into(), name: name.into(), days: Vec::new() };
+        call(&mut all, &[game("d:\\games\\CS2.exe", "Counter-Strike 2"), game("C:\\b.exe", "")]);
+        assert_eq!([&all.apps[0].name[..], &all.apps[1].name[..]], ["Counter-Strike 2", "Word"]);
     }
 
     #[test]

@@ -49,17 +49,18 @@ fn dock_fits() {
 fn marks() {
     for (n, scale) in [(0, 1.0), (1, 1.0), (2, 1.5)] {
         let spot = Spot { x: 0, y: 0, w: 1920, h: 1080, scale, covered: false };
-        let mut v = View::new(HWND::default(), spot, json!({"t": "keep", "pins": ["a", "b", "c", "d", "e"], "look": {}, "dock": {"tools": true, "size": n}, "tint": null}), Box::new(|_| {}), true);
+        let mut v = View::new(HWND::default(), spot, json!({"t": "keep", "pins": ["a", "b", "c", "d", "e", "f"], "look": {}, "dock": {"tools": true, "size": n}, "tint": null}), Box::new(|_| {}), true);
         let (k, px) = (v.unit(), v.size());
         v.p = Paint::off((px.0 as f32 / k, px.1 as f32 / k), k);
         v.fixed = Moment::of("2026-12-25T14:05:00");
-        v.heard(json!({"t": "names", "map": {"a": "Paint", "b": "Word", "c": "Notes", "d": "Steam", "e": "Mail"}}));
+        v.heard(json!({"t": "names", "map": {"a": "Paint", "b": "Word", "c": "Notes", "d": "Steam", "e": "Mail", "f": "Chat"}}));
         let win = |h: i64, key: &str, min: bool| json!({"h": h, "title": key, "key": key, "name": key, "min": min});
-        v.heard(json!({"t": "run", "list": [win(1, "a", false), win(2, "b", false), win(3, "c", true), win(4, "b", true)], "alive": ["a", "b", "c", "d"], "ours": ["a", "b", "c", "d"], "tray": [{"id": 7, "key": "c", "name": "Notes"}], "front": 1, "lang": "EN"}));
+        v.heard(json!({"t": "run", "list": [win(1, "a", false), win(2, "b", false), win(3, "c", true), win(4, "b", true)], "alive": ["a", "b", "c", "d"], "ours": ["a", "b", "c", "d", "f"], "tray": [{"id": 7, "key": "c", "name": "Notes"}, {"id": 8, "key": "f", "name": "Chat"}], "front": 1, "lang": "EN"}));
         let long = |v: &View, k: &str| v.item(k).map(|i| (i.long(), i.back, i.run)).unwrap();
         assert_eq!([long(&v, "a"), long(&v, "b"), long(&v, "c"), long(&v, "d"), long(&v, "e")], [(AHEAD, false, true), (OPEN, false, true), (SMALL, false, true), (SMALL, true, false), (SMALL, false, false)]);
+        assert_eq!(long(&v, "f"), (SMALL, true, false), "программа из магазина: работает, и видно это только по значку у часов");
         let quit = |v: &mut View, k: &str| v.menu(k).iter().any(|r| matches!(r.deed, Deed::Quit));
-        assert_eq!(["a", "b", "c", "d", "e"].map(|k| quit(&mut v, k)), [false, false, true, true, false], "крестика хватает; прячется у часов; без окон; не запущена");
+        assert_eq!(["a", "b", "c", "d", "e", "f"].map(|k| quit(&mut v, k)), [false, false, true, true, false, true], "крестика хватает; прячется у часов; без окон; не запущена; только у часов");
         // щелчок: свернуть переднее, показать остальные
         assert_eq!(["a", "b", "c", "d"].map(|k| v.aimed(k)), [Some((1, true)), Some((2, false)), Some((3, false)), None]);
         (v.up, v.slide) = (true, Glide::at(1.0));

@@ -22,7 +22,8 @@ pub enum Cmd {
 
 /// Нужно ли окно. Панель могли выключить раньше, чем оно успело появиться.
 pub static WANT: AtomicBool = AtomicBool::new(false);
-/// Чьи значки на виду: номер значка и окно программы. Пока список никому не нужен, здесь пусто.
+/// Чьи значки стоят у часов: номер значка и окно программы. Доку это нужно и тогда, когда сами значки за стрелкой:
+/// по ним видно, что программа без окон на самом деле работает.
 pub static OWNERS: Mutex<Vec<(u32, isize)>> = Mutex::new(Vec::new());
 static HOST: AtomicIsize = AtomicIsize::new(0);
 static QUEUE: Mutex<Vec<Cmd>> = Mutex::new(Vec::new());
@@ -192,6 +193,7 @@ impl State {
                 });
                 let i = &mut self.list[at];
                 let mut changed = new;
+                let was = (i.hwnd, i.call != 0, i.hidden);
                 if hwnd != 0 {
                     (i.hwnd, i.uid) = (hwnd, n.uid);
                 }
@@ -215,6 +217,9 @@ impl State {
                     i.hidden = n.state & 1 != 0;
                 }
                 let ok = i.call != 0;
+                if new || was != (i.hwnd, ok, i.hidden) {
+                    self.owners();
+                }
                 if changed {
                     self.later();
                 }
@@ -223,6 +228,7 @@ impl State {
             2 => {
                 if let Some(at) = at {
                     self.list.remove(at);
+                    self.owners();
                     self.later();
                 }
                 at.is_some()
@@ -237,6 +243,10 @@ impl State {
         }
     }
 
+    fn owners(&self) {
+        *OWNERS.lock().unwrap() = self.list.iter().filter(|i| !i.hidden && i.call != 0).map(|i| (i.id, i.hwnd)).collect();
+    }
+
     fn later(&mut self) {
         // значок с быстрой анимацией меняется чаще срока: заново его не отсчитываем, иначе он не наступит никогда
         if self.open && !std::mem::replace(&mut self.soon, true) {
@@ -247,7 +257,7 @@ impl State {
     fn say(&mut self) {
         // программа закрылась и не убрала за собой значок
         self.list.retain(|i| unsafe { IsWindow(Some(HWND(i.hwnd as _))) }.as_bool());
-        *OWNERS.lock().unwrap() = self.list.iter().filter(|i| !i.hidden && i.call != 0).map(|i| (i.id, i.hwnd)).collect();
+        self.owners();
         let list = self
             .list
             .iter_mut()
@@ -358,8 +368,6 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESU
                                 OPENED.store(on, Ordering::Relaxed);
                                 if on {
                                     s.say();
-                                } else {
-                                    OWNERS.lock().unwrap().clear();
                                 }
                             });
                         }
