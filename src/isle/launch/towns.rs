@@ -4,7 +4,9 @@ use super::units::fits;
 use super::when::{hours, secs, DAY};
 use crate::bar::when::Moment;
 use crate::lang::L;
-use windows::Win32::Foundation::{ERROR_SUCCESS, SYSTEMTIME};
+use windows::core::{w, HSTRING};
+use windows::Win32::Foundation::SYSTEMTIME;
+use windows::Win32::System::Registry::{RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_BINARY};
 use windows::Win32::System::SystemInformation::{GetLocalTime, GetSystemTime};
 use windows::Win32::System::Time::*;
 
@@ -190,30 +192,43 @@ fn named(q: &str) -> Option<(&'static Town, bool)> {
     TOWNS.iter().find(near).filter(|_| own.chars().count() > 2).map(|t| (t, false))
 }
 
-/// Время в поясе Windows с таким именем.
-fn there(zone: &str, utc: &SYSTEMTIME) -> Option<SYSTEMTIME> {
-    // «Central (Mexico)» у Windows «Central Standard Time (Mexico)», а у поздних поясов России слова «Standard» нет
-    let key = match zone.split_once(" (") {
+/// Запись о поясе в реестре, значение `TZI`: так она описана у `TIME_ZONE_INFORMATION`.
+#[repr(C)]
+#[derive(Default)]
+struct Tzi {
+    bias: i32,
+    standard: i32,
+    daylight: i32,
+    to_standard: SYSTEMTIME,
+    to_daylight: SYSTEMTIME,
+}
+
+/// «Central (Mexico)» у Windows «Central Standard Time (Mexico)», а у поздних поясов России слова «Standard» нет.
+fn full(zone: &str) -> String {
+    match zone.split_once(" (") {
         _ if zone.contains("Time Zone") => zone.to_string(),
         Some((a, b)) => format!("{a} Standard Time ({b}"),
         None => format!("{zone} Standard Time"),
-    };
-    let key: Vec<u16> = key.encode_utf16().collect();
-    let (mut one, mut n) = (DYNAMIC_TIME_ZONE_INFORMATION::default(), 0);
-    while unsafe { EnumDynamicTimeZoneInformation(n, &mut one) } == ERROR_SUCCESS.0 {
-        if one.TimeZoneKeyName.starts_with(&key) && one.TimeZoneKeyName[key.len()] == 0 {
-            let mut out = SYSTEMTIME::default();
-            let mut rule = TIME_ZONE_INFORMATION::default();
-            unsafe {
-                // правила перевода часов у каждого года свои
-                GetTimeZoneInformationForYear(utc.wYear, Some(&one), &mut rule).ok()?;
-                SystemTimeToTzSpecificLocalTime(Some(&rule), utc, &mut out).ok()?;
-            }
-            return Some(out);
-        }
-        n += 1;
     }
-    None
+}
+
+/// Время в поясе Windows с таким именем. Открываем сразу нужную запись: `EnumDynamicTimeZoneInformation` перебирает
+/// все полторы сотни с их переводами, это 50 мс на каждую набранную букву.
+fn there(zone: &str, utc: &SYSTEMTIME) -> Option<SYSTEMTIME> {
+    let key = full(zone);
+    let path = HSTRING::from(format!("SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Time Zones\\{key}"));
+    let (mut t, mut n) = (Tzi::default(), size_of::<Tzi>() as u32);
+    unsafe { RegGetValueW(HKEY_LOCAL_MACHINE, &path, w!("TZI"), RRF_RT_REG_BINARY, None, Some(&mut t as *mut _ as _), Some(&mut n)) }.ok().ok().filter(|_| n as usize == size_of::<Tzi>())?;
+    let mut one = DYNAMIC_TIME_ZONE_INFORMATION { Bias: t.bias, StandardBias: t.standard, DaylightBias: t.daylight, StandardDate: t.to_standard, DaylightDate: t.to_daylight, ..Default::default() };
+    one.TimeZoneKeyName.iter_mut().zip(key.encode_utf16().take(127)).for_each(|(a, b)| *a = b);
+    let mut out = SYSTEMTIME::default();
+    let mut rule = TIME_ZONE_INFORMATION::default();
+    unsafe {
+        // правила перевода часов у каждого года свои
+        GetTimeZoneInformationForYear(utc.wYear, Some(&one), &mut rule).ok()?;
+        SystemTimeToTzSpecificLocalTime(Some(&rule), utc, &mut out).ok()?;
+    }
+    Some(out)
 }
 
 fn moment(t: &SYSTEMTIME) -> Moment {
@@ -280,6 +295,32 @@ mod tests {
                 assert!(named(&format!("время {name}")).is_some_and(|(f, sure)| sure && std::ptr::eq(f, &TOWNS[n])), "{name}");
             }
         }
+    }
+
+    /// Каждый пояс, прочитанный нами, даёт то же, что и перечень самой Windows: зимой, летом и в прошлые годы.
+    #[test]
+    fn same() {
+        let mut rest: std::collections::BTreeSet<_> = TOWNS.iter().map(|t| t.zone).collect();
+        let (mut one, mut n) = (DYNAMIC_TIME_ZONE_INFORMATION::default(), 0);
+        while unsafe { EnumDynamicTimeZoneInformation(n, &mut one) } == 0 {
+            n += 1;
+            // за нулём там лежит хвост прежнего имени
+            let key = String::from_utf16_lossy(one.TimeZoneKeyName.split(|c| *c == 0).next().unwrap());
+            if let Some(zone) = rest.iter().copied().find(|z| full(z) == key) {
+                rest.remove(zone);
+                for (year, month) in [(2010, 1), (2010, 7), (2015, 4), (2020, 11), (2026, 1), (2026, 7), (2030, 10)] {
+                    let utc = SYSTEMTIME { wYear: year, wMonth: month, wDay: 15, wHour: 12, ..Default::default() };
+                    let (mut out, mut rule) = (SYSTEMTIME::default(), TIME_ZONE_INFORMATION::default());
+                    unsafe {
+                        GetTimeZoneInformationForYear(year, Some(&one), &mut rule).unwrap();
+                        SystemTimeToTzSpecificLocalTime(Some(&rule), &utc, &mut out).unwrap();
+                    }
+                    assert_eq!(there(zone, &utc), Some(out), "{zone}, {month}.{year}");
+                }
+            }
+        }
+        assert!(rest.is_empty(), "{rest:?}");
+        assert!(there("Нет такого", &SYSTEMTIME::default()).is_none());
     }
 
     /// Перевод часов: летом в Нью-Йорке на час больше, а в Токио его нет.

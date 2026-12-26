@@ -687,6 +687,7 @@ impl Isle {
             "hot": self.ui.over.map(|k| (k.1, k.2)), "keep": self.keep, "vol": self.loud.vol, "bright": self.loud.bright,
             "hits": self.ui.hits.iter().map(|(a, k, kind)| json!([k.1, k.2, a.x, a.y, a.w, a.h, format!("{kind:?}")])).collect::<Vec<_>>(),
         });
+        all["vals"] = self.vals.iter().map(|g| json!([g.0, g.1.v, g.1.net])).collect();
         all["launch"] = self.launch_report();
         all["tip"] = json!([self.ui.tip.text, self.ui.tip.seen.x(now)]);
         all["from"] = json!(format!("{:?}", self.from));
