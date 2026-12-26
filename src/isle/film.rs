@@ -293,6 +293,26 @@ fn pops(name: &'static str) -> Option<Vec<String>> {
     Some(cut)
 }
 
+/// Страница виджетов: какие уже на столе, правка, места нет, светлые.
+fn widgets(name: &'static str) -> Option<Vec<String>> {
+    let mut f = rich(name)?;
+    f.i.jot_away();
+    f.i.keep.insert("wid".into(), json!(true));
+    let slot = |id: u32, kind: &str| json!({"id": id, "kind": kind, "size": 0, "x": 20, "y": 20});
+    f.tell(json!({"t": "cards", "list": [slot(1, "clock"), slot(2, "clock"), slot(3, "tune"), slot(4, "cells")]}));
+    f.i.show(Tab::Wid);
+    f.shot("wid-page");
+    f.i.ui.over = Some(Key(Part::Wid, "add", 2));
+    f.shot("wid-on");
+    f.tell(json!({"t": "cards", "edit": true, "full": true}));
+    f.i.ui.over = Some(Key(Part::Wid, "edit", 0));
+    f.shot("wid-edit");
+    f.i.keep.insert("wid.skin".into(), json!(1));
+    f.i.ui.over = None;
+    f.shot("wid-light");
+    Some(f.cut)
+}
+
 /// Один и тот же набор на обоих языках.
 fn fits(all: fn(&'static str) -> Option<Vec<String>>) {
     crate::paint::judge(all("ru"), lang::english(|| all("en")));
@@ -306,6 +326,11 @@ fn lyrics_fit() {
 #[test]
 fn pages_fit() {
     fits(pages);
+}
+
+#[test]
+fn widgets_fit() {
+    fits(widgets);
 }
 
 #[test]

@@ -10,9 +10,11 @@ use crate::paint::{mix, r, Align, Paint, R, S, TEXT};
 
 pub(in super::super) const ICON: &str = "Q3.500 3.500 7.500 7.500 2.200Q13 3.500 7.500 7.500 2.200Q3.500 13 7.500 7.500 2.200M16.750 13.500v6.500M13.500 16.750H20";
 /// Сторона маленькой карточки и расстояние между рядами.
-const MINI: f32 = 86.0;
-const ROW: f32 = 112.0;
-const TALL: f32 = 24.0 + ROW * 2.0 + 36.0;
+const MINI: f32 = 76.0;
+const ROW: f32 = 100.0;
+/// Подсказка сверху и строка с кнопками снизу. Выше 260 островок раскрываться не умеет.
+const HEAD: f32 = 23.0;
+const FOOT: f32 = 37.0;
 /// Сколько секунд вместо «+» видна галочка: легла.
 const LAID: f64 = 1.1;
 /// Сколько дел отдаём карточкам: на самой большой помещается меньше.
@@ -186,7 +188,7 @@ impl Isle {
     }
 
     pub(in super::super) fn wid_tall(&self) -> f32 {
-        TALL
+        HEAD + ROW * 2.0 + FOOT
     }
 
     pub(in super::super) fn wid_report(&self) -> Value {
@@ -210,7 +212,7 @@ impl Isle {
         let tone = Tone::new(&self.look, light);
         let (went, gap, was) = (self.went(Tab::Wid), (a.w - MINI * 4.0) / 3.0, p.alpha);
         for (n, kind) in KINDS.into_iter().enumerate() {
-            let b = r(a.x + (n % 4) as f32 * (MINI + gap), a.y + 24.0 + (n / 4) as f32 * ROW, MINI, MINI);
+            let b = r(a.x + (n % 4) as f32 * (MINI + gap), a.y + HEAD + (n / 4) as f32 * ROW, MINI, MINI);
             let (seen, by) = self.rise(went, 0.03 + 0.035 * (n % 4 + n / 4) as f32, 0.5);
             p.alpha = was * seen;
             p.push((0.0, 0.0), (1.0, 1.0), (0.0, by));
@@ -220,7 +222,7 @@ impl Isle {
         let (seen, by) = self.rise(went, 0.2, 0.5);
         p.alpha = was * seen;
         p.push((0.0, 0.0), (1.0, 1.0), (0.0, by));
-        let y = a.y + 24.0 + ROW * 2.0 + 13.0;
+        let y = a.y + HEAD + ROW * 2.0 + 13.0;
         if self.wid_on() && !self.wids.list.is_empty() {
             let on = self.wids.edit;
             let text = if on { t!("Готово", "Done") } else { t!("Двигать и менять", "Move and resize") };
@@ -251,7 +253,7 @@ impl Isle {
         // на тёмном островке тёмную карточку видно только по кайме
         p.border(b.grow(-0.5), round - 0.5, 1.0, fade(0xffffffff, 0.1 + 0.16 * hot));
         // «+» приходит под курсор, а когда карточка легла, на миг становится галочкой
-        let on = self.ui.tw(k, 3, (hot > 0.0 || just) as u8 as f32, 0.28, OUT);
+        let on = self.ui.tw(k, 3, (self.ui.over == Some(k) || just) as u8 as f32, 0.28, OUT);
         if on > 0.0 {
             let c = r(b.right() - 24.0, b.y - 4.0, 28.0, 28.0);
             let was = p.alpha;
@@ -272,7 +274,7 @@ impl Isle {
         }
         p.pop();
         let many = self.wids.list.iter().filter(|s| s.kind == kind).count() * self.wid_on() as usize;
-        let line = r(b.x - 4.0, b.bottom() + 5.0, b.w + 8.0, 16.0);
+        let line = r(b.x - 4.0, b.bottom() + 3.0, b.w + 8.0, 16.0);
         const NAME: S = TEXT.size(120);
         let wide = p.exact(kind.name(), NAME);
         // точка у имени: такая на столе уже есть
@@ -304,4 +306,98 @@ fn mini(p: &mut Paint, kind: Kind, tone: &Tone) -> Option<windows::Win32::Graphi
         p.pop();
         p.plain = plain;
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{Arc, Mutex};
+
+    type Log = Arc<Mutex<Vec<Value>>>;
+
+    fn isle(keep: Value) -> (Isle, Log) {
+        let log: Log = Default::default();
+        let to = log.clone();
+        let i = Isle::new(HWND::default(), Spot { x: 0, y: 0, scale: 1.0, covered: false }, keep.as_object().unwrap(), Box::new(move |v| to.lock().unwrap().push(v)), false);
+        log.lock().unwrap().clear();
+        (i, log)
+    }
+
+    /// Что за это время попросили у карточек.
+    fn asked(log: &Log) -> Vec<Value> {
+        std::mem::take(&mut *log.lock().unwrap()).into_iter().filter(|v| v["t"] == "wid").collect()
+    }
+
+    fn slot(id: usize, kind: &str) -> Value {
+        json!({"id": id, "kind": kind, "size": 0, "screen": "A", "x": 20, "y": 20})
+    }
+
+    #[test]
+    fn turning() {
+        let (mut i, log) = isle(json!({}));
+        i.go();
+        assert!(asked(&log).is_empty(), "выключенный молчит");
+        // первый раз стол не остаётся пустым, а погода без спроса не включается
+        i.wid_turn(true);
+        let all = asked(&log);
+        assert_eq!((all.len(), &all[0]["on"], &all[0]["add"]), (1, &json!(true), &json!(["clock", "month", "pc"])));
+        assert_eq!(all[0]["off"], json!(["sky", "jot", "focus"]));
+        i.heard(&json!({"t": "cards", "list": [slot(1, "clock"), {"id": 2, "kind": "bank"}]}));
+        assert!(i.pref("wid.list").as_array().is_some_and(|l| l.len() == 2) && i.wids.list.len() == 1);
+        i.go();
+        assert!(asked(&log).is_empty(), "свой же список обратно не шлём");
+        i.wid_turn(false);
+        assert_eq!(asked(&log), [json!({"t": "wid", "on": false})]);
+        // вернули: лежит то же, нового не добавляем
+        i.wid_turn(true);
+        let all = asked(&log);
+        assert_eq!((all.len(), all[0]["list"].as_array().map(|l| l.len()), &all[0]["add"]), (1, Some(1), &Value::Null));
+    }
+
+    #[test]
+    fn adding() {
+        let (mut i, log) = isle(json!({}));
+        i.show(Tab::Wid);
+        i.wid_click(key("add", 3));
+        let all = asked(&log);
+        assert!(i.wid_on() && all[0]["on"] == true && all[0]["add"] == json!(["tune"]), "первая карточка сама включает модуль");
+        i.wid_click(key("add", 0));
+        assert_eq!(asked(&log), [json!({"t": "wid", "add": ["clock"]})]);
+        i.heard(&json!({"t": "cards", "full": true}));
+        assert!(i.wids.laid.iter().all(|t| *t == 0.0) && i.wid_step(), "не легла: вместо галочки просьба");
+        i.wid_click(key("edit", 0));
+        i.heard(&json!({"t": "cards", "edit": true}));
+        i.wid_click(key("edit", 0));
+        assert_eq!(asked(&log), [json!({"t": "wid", "edit": true}), json!({"t": "wid", "edit": false})]);
+        i.now += 9.0;
+        assert!(!i.wid_step());
+    }
+
+    /// Дела уходят к карточкам, только пока там есть карточка с делами, и только когда сменились.
+    #[test]
+    fn telling() {
+        let (mut i, log) = isle(json!({"wid": true, "jot": true, "wid.list": [slot(1, "clock")]}));
+        i.wid_hello();
+        assert_eq!(asked(&log)[0]["notes"], Value::Null);
+        i.jot_put(crate::jot::Note { text: "молоко".into(), ..Default::default() }, 0.0);
+        i.go();
+        assert!(asked(&log).is_empty());
+        i.heard(&json!({"t": "cards", "list": [slot(1, "clock"), slot(2, "note")]}));
+        let all = asked(&log);
+        assert_eq!((all.len(), &all[0]["notes"][0]["text"], &all[0]["off"]), (1, &json!("молоко"), &Value::Null));
+        let id = all[0]["notes"][0]["id"].clone();
+        i.heard(&json!({"t": "cards", "do": "tick", "n": id}));
+        assert_eq!(asked(&log)[0]["notes"][0]["done"], true);
+        i.heard(&json!({"t": "cards", "do": "open", "tab": "jot", "new": true}));
+        assert!(i.open && i.tab == Tab::Jot && i.jot_held(), "плюс сразу зовёт писать");
+        // просьба включить модуль с самой карточки
+        i.heard(&json!({"t": "cards", "do": "turn", "id": "focus"}));
+        assert!(i.focus_on() && asked(&log).iter().any(|v| v["off"] == json!(["sky"])));
+        i.heard(&json!({"t": "cards", "do": "focus", "name": "start"}));
+        assert!(i.timer.is_some() && asked(&log).iter().any(|v| v["timer"]["lap"] == "work"));
+        // чужое и лишнее
+        i.heard(&json!({"t": "cards", "do": "turn", "id": "wall"}));
+        i.heard(&json!({"t": "cards", "do": "open", "tab": "?"}));
+        assert!(!i.has("wall"));
+    }
 }
