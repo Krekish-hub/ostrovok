@@ -1,6 +1,7 @@
 //! Волны обоев для питомца. Обои рисует отдельный процесс, и на волне он устоит, только если знает её
 //! с точностью до кадра: поэтому обои пишут своё время и курсор в общую память, а высоту волны каждый
 //! считает сам по одной формуле. Чисел немного, и рваный кадр на глаз не виден: замок не нужен.
+use super::ear::{Bands, Song, BANDS};
 pub use super::scenes::ROWS;
 use super::scenes::{Mouse, Row, TALL};
 use std::sync::atomic::{AtomicI32, AtomicU32, Ordering::Relaxed};
@@ -28,6 +29,9 @@ struct Page {
     t: AtomicU32,
     /// Сколько экранов записано: остальные места пустые.
     many: AtomicU32,
+    /// Играет ли музыка и что от неё дошло до каждой волны.
+    song: AtomicU32,
+    heard: [[AtomicU32; BANDS]; ROWS],
     views: [Slot; VIEWS],
 }
 
@@ -35,6 +39,8 @@ struct Page {
 struct Slot {
     /// Угол экрана, по нему его и находят.
     corner: [AtomicI32; 2],
+    /// Ширина в единицах сцены.
+    wide: AtomicU32,
     /// Курсор: сглаженное место и насколько он над столом.
     hill: [AtomicU32; 3],
     taps: [[AtomicU32; 3]; TAPS],
@@ -50,6 +56,9 @@ pub struct Water {
     t: f32,
     hill: (f32, f32, f32),
     taps: Vec<(f32, f32, f32)>,
+    wide: f32,
+    /// Музыка на каждой волне. Пусто: тишина.
+    heard: Vec<Bands>,
 }
 
 fn clock() -> u32 {
@@ -95,10 +104,18 @@ impl Sea {
     }
 
     /// Обои нарисовали кадр с волнами.
-    pub fn tell(&self, t: f32, views: &mut dyn Iterator<Item = (&RECT, &Mouse)>) {
+    pub fn tell(&self, t: f32, song: &Song, views: &mut dyn Iterator<Item = (&RECT, f32, &Mouse)>) {
         let (p, mut many) = (self.page(), 0);
-        for (slot, (at, m)) in p.views.iter().zip(views) {
+        let on = song.on > 0.0;
+        if on {
+            for (n, row) in p.heard.iter().enumerate() {
+                song.reaches(n).iter().zip(row).for_each(|(v, to)| put(to, *v));
+            }
+        }
+        p.song.store(on as u32, Relaxed);
+        for (slot, (at, wide, m)) in p.views.iter().zip(views) {
             many += 1;
+            put(&slot.wide, wide);
             slot.corner[0].store(at.left, Relaxed);
             slot.corner[1].store(at.top, Relaxed);
             [m.sx.x, m.sy.x, m.here.x].iter().zip(&slot.hill).for_each(|(v, to)| put(to, *v));
@@ -126,7 +143,8 @@ impl Sea {
         let more = ago as f32 / 1000.0;
         let three = |a: &[AtomicU32; 3]| (get(&a[0]), get(&a[1]), get(&a[2]));
         let taps = slot.taps.iter().map(three).map(|(x, y, age)| (x, y, age + more)).filter(|t| (0.0..3.0).contains(&t.2)).collect();
-        Some(Water { t: get(&p.t) + more, hill: three(&slot.hill), taps })
+        let heard = if p.song.load(Relaxed) == 0 { Vec::new() } else { p.heard.iter().map(|row| std::array::from_fn(|n| get(&row[n]).clamp(0.0, 1.0))).collect() };
+        Some(Water { t: get(&p.t) + more, hill: three(&slot.hill), taps, wide: get(&slot.wide).max(1.0), heard })
     }
 }
 
@@ -142,8 +160,10 @@ impl Drop for Sea {
 impl Water {
     /// Высота волны `n` и её уклон над точкой `x`; `tall`: высота экрана в тех же точках.
     pub fn wave(&self, n: usize, x: f32, tall: f32) -> (f32, f32) {
-        let (k, row) = (tall / TALL, Row::new(n.min(ROWS - 1)));
-        let y = |x: f32| row.y(x / k, self.t, self.hill, &self.taps) * k;
+        let (k, n) = (tall / TALL, n.min(ROWS - 1));
+        let row = Row::new(n);
+        let up = |x: f32| self.heard.get(n).map_or(0.0, |b| row.lift(x / self.wide, b));
+        let y = |x: f32| (row.y(x / k, self.t, self.hill, &self.taps) - up(x / k)) * k;
         (y(x), (y(x + 6.0) - y(x - 6.0)) / 12.0)
     }
 
@@ -155,7 +175,7 @@ impl Water {
     /// Без обоев, для проверок.
     #[cfg(test)]
     pub fn at(t: f32) -> Water {
-        Water { t, hill: (0.0, 0.0, 0.0), taps: Vec::new() }
+        Water { t, hill: (0.0, 0.0, 0.0), taps: Vec::new(), wide: 1920.0, heard: Vec::new() }
     }
 }
 
@@ -176,13 +196,25 @@ mod tests {
         assert!(pet.look((1920, -40)).is_none(), "обои ещё не рисовали");
         let mut m = Mouse { taps: vec![(9.0, 9.0, 2.0), (500.0, 600.0, 0.5)], ..Default::default() };
         (m.sx.x, m.sy.x, m.here.x) = (700.0, 500.0, 1.0);
-        wall.tell(77.0, &mut std::iter::once((&at, &m)));
+        let mut song = Song::default();
+        wall.tell(77.0, &song, &mut std::iter::once((&at, 1920.0, &m)));
         let sea = pet.look((1920, -40)).unwrap();
         assert!((sea.t - 77.0).abs() < 0.3 && sea.hill == (700.0, 500.0, 1.0) && sea.taps.len() == 2, "{} {:?}", sea.t, sea.taps);
         assert!(pet.look((0, 0)).is_none(), "на другом экране волн не рисуют");
         // питомец считает ту же высоту, что и обои, и в точках своего экрана
         let taps: Vec<_> = sea.taps.clone();
         assert!((sea.wave(12, 640.0, 2160.0).0 - Row::new(12).y(320.0, sea.t, sea.hill, &taps) * 2.0).abs() < 0.01);
+        // музыка поднимает волну под питомцем так же, как на обоях
+        for n in 0..300 {
+            song.step(1.0 / 60.0, true, &super::super::ear::demo(n as f32 / 60.0));
+        }
+        wall.tell(77.0, &song, &mut std::iter::once((&at, 1920.0, &m)));
+        let loud = pet.look((1920, -40)).unwrap();
+        let up = |n: usize| Row::new(n).lift(0.5, &song.reaches(n));
+        assert!((0..ROWS).any(|n| up(n) > 25.0), "бас посередине");
+        for n in [3, 12, 20] {
+            assert!((loud.wave(n, 960.0, 1080.0).0 + up(n) - Row::new(n).y(960.0, loud.t, loud.hill, &loud.taps)).abs() < 0.01);
+        }
         // не число из памяти до питомца не доходит
         put(&wall.page().views[0].hill[0], f32::NAN);
         assert_eq!(pet.look((1920, -40)).unwrap().hill.0, 0.0);

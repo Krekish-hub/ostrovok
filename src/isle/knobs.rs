@@ -74,7 +74,7 @@ const APPS: &str = "Q4 4 6.500 6.500 2Q13.500 4 6.500 6.500 2Q4 13.500 6.500 6.5
 const FRESH: &str = "M19 12a7 7 0 1 1-2-4.900L19.500 9.500M19.500 5v4.500H15";
 pub(super) const NEXT: &str = "M9.500 6l6 6-6 6";
 
-static KNOBS: [Knob; 46] = [
+static KNOBS: [Knob; 47] = [
     // первая страница: разделы, а под ними то, что ни к какому разделу не относится
     knob("to", Tab::Settings, L("Вид", "Look"), NONE, "внешний вид|тема|оформление|цвет|appearance|theme|style", Go(Tab::Look, BRUSH, 0x6ea8ffff, |i| {
         let form = if i.look.notch { t!("Вырез", "Notch") } else { t!("Капсула", "Capsule") };
@@ -130,13 +130,14 @@ static KNOBS: [Knob; 46] = [
     })),
     knob("style", Tab::Look, L("Весь вид одним файлом", "The whole look in one file"), L("Цвета, форма, питомец и обои", "Colors, shape, pet and wallpaper"), "поделиться|отдать другу|экспорт|share|export|friend", Push(|_| (t!("Отдать другу", "Share").into(), false))),
     // «Обои»
-    knob("wall", Tab::Wall, L("Живые обои", "Live wallpaper"), NONE, "фон|заставка|горы|лес|город|созвездия|волны|background|mountains|forest|city|waves|stars", Own(144.0)),
-    Knob { seen: |i| i.wall_at() > 0, ..knob("tone", Tab::Wall, L("Оттенок обоев", "Wallpaper tint"), NONE, "цвет обоев|по часам|закат|ночь|color|sunset|night|colour", Dots(|i| {
-        // последняя точка: небо по часам
+    knob("wall", Tab::Wall, L("Живые обои", "Live wallpaper"), NONE, "фон|заставка|горы|лес|город|созвездия|волны|сияние|глубина|медузы|дождь|background|mountains|forest|city|waves|stars|aurora|jellyfish|rain", Own(215.0)),
+    Knob { seen: |i| i.wall_at() > 0, ..knob("tone", Tab::Wall, L("Оттенок обоев", "Wallpaper tint"), NONE, "цвет обоев|по часам|закат|ночь|обложка|color|sunset|night|colour|album cover", Dots(|i| {
+        // последние две точки: небо по часам и обложка песни
         let mut all = options::TONES.to_vec();
-        all.push(i.sky());
-        (all, Isle::chosen(&i.whole("wall"), "tone", DAY + 1, 0))
+        all.extend([i.sky(), i.hue.unwrap_or(0xe8a0c8ff)]);
+        (all, Isle::chosen(&i.whole("wall"), "tone", ALL, 0))
     })) },
+    Knob { seen: |i| i.wall_at() > 0 && i.whole("wall")["calm"] != true, ..knob("beat", Tab::Wall, L("Под музыку", "Move to music"), L("Звук не записывается", "Sound is never recorded"), "музыка|эквалайзер|визуализатор|ритм|бас|звук|music|visualizer|equalizer|beat|bass", Flip(|i| i.whole("wall")["beat"] != false)) },
     Knob { seen: |i| i.wall_at() > 0, ..knob("calm", Tab::Wall, L("Движение обоев", "Wallpaper motion"), L("Двигаются всегда", "They always move"), "анимация|остановить|тихо|animation|stop|still", Pick(&[L("Тихо", "Calm"), L("Живо", "Lively")], |i| (i.whole("wall")["calm"] != true) as usize)) },
     // «Панель внизу»
     knob("bar", Tab::Dock, L("Что внизу экрана", "At the bottom"), L("Обычная панель задач", "The usual taskbar"), "док|панель задач|убрать панель|dock|taskbar|hide taskbar", Pick(&BARS, |i| i.bar_at())),

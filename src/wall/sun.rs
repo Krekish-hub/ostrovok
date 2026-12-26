@@ -6,6 +6,10 @@ use windows::Win32::System::SystemInformation::GetLocalTime;
 
 /// Номер этого «оттенка» в настройках: он идёт следом за обычными.
 pub const DAY: usize = TONES.len();
+/// Краски от обложки песни, которая играет.
+pub const COVER: usize = DAY + 1;
+/// Сколько всего вариантов.
+pub const ALL: usize = COVER + 1;
 
 const NOON: f32 = 12.6;
 

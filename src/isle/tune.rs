@@ -341,6 +341,9 @@ impl Isle {
             }
         }
         self.tune.tint = Some(tint(self.tone()));
+        if let Some(c) = self.cover.as_ref().map(|c| c.tone) {
+            self.wall_dress(c);
+        }
         self.go();
     }
 

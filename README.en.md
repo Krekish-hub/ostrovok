@@ -15,7 +15,7 @@ Ostrovok (Russian “Островок”, “little island”) is a free, open s
 - Launcher: apps, open windows, files and Windows settings, a calculator, a unit converter (“10 km in miles”), timers (“timer 5 min”) and the time in another city (“time in Tokyo”), all offline, and amounts of money (“100 dollars”) at Bank of Russia rates if you allow it to ask for them
 - Optional dock instead of the taskbar, with window previews and a calendar that knows Russian public holidays
 - Optional file manager: tabs, search, thumbnails, quick look, archives
-- Optional task manager and live wallpapers
+- Optional task manager and live wallpapers that react to the cursor and move to your music (sound is never recorded)
 - Live events from your own scripts: `ostrovok.exe --live "Build" 40 "step 2 of 5"`, then `--live "Build" done` (or `fail`, `wait`, `on`, `off`)
 - A pet that lives in the capsule
 - Game history, off until you add it: how long and what you played by day, month and year. Full-screen games only, from five minutes
@@ -27,6 +27,8 @@ Ostrovok (Russian “Островок”, “little island”) is a free, open s
 - Modules (Settings → Modules): remove the parts you do not need. A removed part does not run at all, and its settings and records stay until you add it back
 
 Under a full-screen game everything hides and stops drawing.
+
+![Live wallpapers: northern lights, jellyfish, rain, city, mountains and forest](docs/walls.png)
 
 ## Install and uninstall
 Download `ostrovok-setup-….exe` from the [latest release](https://github.com/Krekish-hub/ostrovok/releases/latest) and run it. It installs for the current user and needs no administrator rights.

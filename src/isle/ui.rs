@@ -297,6 +297,7 @@ impl Isle {
             (Part::Options, "bg", GLASS) => if self.clear { t!("Прозрачный", "Transparent") } else { t!("Стекло: размывает то, что под ним", "Glass: blurs what is behind") },
             (Part::Options, "rest", n) => self.rest_about(n)?,
             (Part::Options, "tone", DAY) => t!("По часам: утро, день, закат и ночь", "By the clock: morning, day, sunset, night"),
+            (Part::Options, "tone", COVER) => t!("По обложке песни, которая играет", "From the cover of the song playing"),
             (Part::Yard, name, n) => yard::about(name, n)?,
             (Part::Sky, "where", _) => self.sky_about(),
             (Part::Games, "open", _) => t!("Сколько играли раньше", "How much you played before"),
@@ -420,7 +421,11 @@ impl Isle {
             }
             p.fill(a, 10.0, *c);
             p.border(a, 10.0, 1.0, 0xffffff40);
-            if key.1 == "tone" && n + 1 == list.len() {
+            if key.1 == "tone" && n == COVER {
+                // нота: краски от обложки
+                p.icon("M9.500 17V6.500l8-1.800v10.300M9.500 17a2.200 2.200 0 1 1-4.400 0a2.200 2.200 0 1 1 4.400 0M17.500 15a2.200 2.200 0 1 1-4.400 0a2.200 2.200 0 1 1 4.400 0", r(a.x + 3.0, a.y + 3.0, 14.0, 14.0), 0x000000b8, 2.2);
+            }
+            if key.1 == "tone" && n == DAY {
                 // солнце: небо по часам
                 p.icon("M12 8.200a3.800 3.800 0 1 0 0 7.600a3.800 3.800 0 1 0 0-7.600M12 2.800v1.700M12 19.500v1.700M2.800 12h1.700M19.500 12h1.700M5.500 5.500l1.200 1.200M17.300 17.300l1.200 1.200M18.500 5.500l-1.200 1.200M6.700 17.300l-1.200 1.200", r(a.x + 3.0, a.y + 3.0, 14.0, 14.0), 0xffffffe0, 2.2);
             }
@@ -428,7 +433,7 @@ impl Isle {
                 // блики на стекле
                 p.icon("M7.500 12.500 12.500 7.500M10 17 17 10", a, 0xffffff9c, 1.9);
             }
-            if n == AUTO {
+            if n == AUTO && key.1 != "tone" {
                 // картинка: цвет берём от обоев
                 let light = (c >> 24 & 255) + (c >> 16 & 255) + (c >> 8 & 255) > 330;
                 p.icon("M4.500 17.500 9.500 10l3.700 5 2.300-2.800 4 5.300zM16 7.500h.01", r(a.x + 3.0, a.y + 2.6, 14.0, 14.0), if light { 0x000000b8 } else { 0xffffffd0 }, 2.2);

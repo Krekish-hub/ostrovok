@@ -1,12 +1,16 @@
 //! Живые обои: своё окно между обоями Windows и значками рабочего стола. Настоящие обои не трогаем,
 //! поэтому выключить их значит просто закрыть окно. Рисует отдельный процесс `--wall`: видеодрайвер
 //! занимает память там, где его открыли, а сбой рисунка не заденет островок.
+mod deep;
+mod ear;
+mod rain;
 mod scenes;
 pub mod sea;
 pub mod sun;
 
 use crate::log;
 use crate::paint::{ease, Card, Paint};
+use ear::Song;
 use scenes::{Kit, Mouse, Scene, Tone, TALL, TONES};
 use sea::Sea;
 use serde_json::{json, Value};
@@ -15,6 +19,7 @@ use std::os::windows::process::CommandExt;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::sync::mpsc::{channel, Receiver, TryRecvError};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use windows::core::{w, Error, Result, BOOL, PCWSTR};
 use windows::Win32::Foundation::*;
@@ -30,6 +35,9 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows_numerics::Matrix3x2;
 
 // ---------- сторона островка ----------
+
+/// Музыка для обоев: играет ли она сейчас и главный цвет обложки. Помним и для новых обоев.
+static SONG: Mutex<Value> = Mutex::new(Value::Null);
 
 /// Процесс с обоями. Закрылся островок, оборвался ввод, и он выходит сам.
 pub struct Wall {
@@ -55,6 +63,15 @@ impl Wall {
         if v["id"] != "none" {
             *wall = Wall::start(&v);
         }
+    }
+
+    /// Музыка заиграла, встала или сменилась обложка.
+    pub fn sing(wall: &mut Option<Wall>, v: &Value) {
+        let v = json!({"play": v["play"], "hue": v["hue"]});
+        if let Some(w) = wall {
+            let _ = writeln!(w.to, "{v}");
+        }
+        *SONG.lock().unwrap() = v;
     }
 
     /// Раз в секунду: обои упали или замерли и вышли сами. Поднимаем, но не без конца.
@@ -83,6 +100,10 @@ impl Wall {
         let mut child = Command::new(std::env::current_exe().ok()?).arg("--wall").stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).creation_flags(NO_WINDOW).spawn().ok()?;
         let mut to = child.stdin.take()?;
         writeln!(to, "{v}").ok()?;
+        let song = SONG.lock().unwrap().clone();
+        if !song.is_null() {
+            writeln!(to, "{song}").ok()?;
+        }
         Some(Wall { child, to, v: v.clone(), since: Instant::now(), falls: 0 })
     }
 }
@@ -122,6 +143,7 @@ struct Leave;
 
 impl Drop for Leave {
     fn drop(&mut self) {
+        ear::WANTED.set(false);
         step(6);
     }
 }
@@ -270,6 +292,7 @@ struct Show {
     /// Краски на экране и за сколько секунд проявляется новая сцена.
     tone: Tone,
     slow: f32,
+    song: Song,
 }
 
 #[derive(Clone, PartialEq)]
@@ -277,10 +300,22 @@ struct Want {
     id: String,
     tone: usize,
     calm: bool,
+    /// Играет музыка, и обои должны под неё двигаться.
+    play: bool,
+    /// Главный цвет обложки. 0: ещё ни одной не было.
+    hue: u32,
 }
 
 impl Want {
+    /// От чего зависит сам рисунок: сменилось что-то из этого, и сцена тает в новую.
+    fn face(&self) -> (&str, usize, u32) {
+        (&self.id, self.tone, if self.tone == sun::COVER { self.hue } else { 0 })
+    }
+
     fn paints(&self) -> Tone {
+        if self.tone == sun::COVER && self.hue > 0 {
+            return scenes::cover(self.hue);
+        }
         if self.tone == sun::DAY {
             let (hour, day) = sun::now();
             return sun::at(hour, day).0;
@@ -304,7 +339,7 @@ impl Show {
             (mouse.sx.x, mouse.sy.x) = (mouse.x, mouse.y);
             views.push(View { at, screen: *a, k, wide, scene: Scene::new(&kit, &p, &want.id, tone, wide, k)?, old: None, mouse });
         }
-        Ok(Show { p, kit, views, since: Instant::now() - Duration::from_secs(9), shown: 0.0, bare: false, tone, slow: 0.8 })
+        Ok(Show { p, kit, views, since: Instant::now() - Duration::from_secs(9), shown: 0.0, bare: false, tone, slow: 0.8, song: Song::default() })
     }
 
     fn rest(&mut self) {
@@ -352,11 +387,11 @@ impl Show {
             for v in &mut self.views {
                 dc.SetTransform(&Matrix3x2 { M11: v.k, M12: 0.0, M21: 0.0, M22: v.k, M31: v.at.left as f32, M32: v.at.top as f32 });
                 dc.PushAxisAlignedClip(&D2D_RECT_F { left: 0.0, top: 0.0, right: v.wide, bottom: TALL }, D2D1_ANTIALIAS_MODE_ALIASED);
-                busy |= v.scene.draw(&self.kit, &self.p, t, dt, &v.mouse);
+                busy |= v.scene.draw(&self.kit, &self.p, t, dt, &v.mouse, &self.song);
                 if turn < 1.0 {
                     if let Some(old) = &mut v.old {
                         dc.PushLayer(&whole(1.0 - ease(turn)), None);
-                        old.draw(&self.kit, &self.p, t, dt, &v.mouse);
+                        old.draw(&self.kit, &self.p, t, dt, &v.mouse, &self.song);
                         dc.PopLayer();
                     }
                 } else {
@@ -381,6 +416,8 @@ fn read(v: &Value, want: &mut Want) {
     }
     want.tone = v["tone"].as_u64().unwrap_or(want.tone as u64) as usize;
     want.calm = v["calm"].as_bool().unwrap_or(want.calm);
+    want.play = v["play"].as_bool().unwrap_or(want.play);
+    want.hue = v["hue"].as_u64().map_or(want.hue, |c| c as u32);
 }
 
 pub fn serve() {
@@ -398,11 +435,12 @@ pub fn serve() {
         std::process::exit(0);
     });
     let Ok(first) = asks.recv() else { return };
-    let mut want = Want { id: "none".into(), tone: 0, calm: false };
+    let mut want = Want { id: "none".into(), tone: 0, calm: false, play: false, hue: 0 };
     read(&first, &mut want);
     log::open("обои", false);
     step(0);
     std::thread::spawn(guard);
+    std::thread::spawn(ear::listen);
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let module = GetModuleHandleW(None).unwrap_or_default();
@@ -470,6 +508,9 @@ unsafe fn run(h: HWND, desk: HWND, icons: Option<HWND>, whole: RECT, all: &[RECT
     let mut raised = false;
     let mut shut: Option<Instant> = None;
     let mut cover = false;
+    let (mut hears, mut quiet_since) = (false, None::<Instant>);
+    #[cfg(debug_assertions)]
+    let mut demo: Option<Instant> = None;
     let mut odd = None;
     let sea = Sea::make();
     let mut m = MSG::default();
@@ -511,12 +552,19 @@ unsafe fn run(h: HWND, desk: HWND, icons: Option<HWND>, whole: RECT, all: &[RECT
                         powered = None;
                         continue;
                     }
+                    // проверка: придуманная музыка вместо настоящего звука
+                    #[cfg(debug_assertions)]
+                    if v["demo"].is_boolean() {
+                        demo = (v["demo"] == true).then(Instant::now);
+                        continue;
+                    }
                     let mut new = want.clone();
                     read(&v, &mut new);
                     leaving = new.id == "none";
                     if !leaving {
-                        if (&new.id, new.tone) != (&want.id, want.tone) && !show.bare {
-                            show.change(&new, 0.8)?;
+                        if new.face() != want.face() && !show.bare {
+                            // новая песня перекрашивает стол не спеша
+                            show.change(&new, if new.hue != want.hue { 1.6 } else { 0.8 })?;
                         }
                         *want = new;
                     }
@@ -544,6 +592,12 @@ unsafe fn run(h: HWND, desk: HWND, icons: Option<HWND>, whole: RECT, all: &[RECT
             if settled(&mut odd, size == whole, open, now) {
                 return Err(Error::new(E_FAIL, OURS[2]));
             }
+        }
+        // слушаем, только пока это видно: в тихом режиме и от батареи обои под музыку не двигаются
+        let sings = want.play && open && !want.calm && !thrifty && !leaving && !quiet();
+        if sings != hears {
+            hears = sings;
+            ear::WANTED.set(sings);
         }
         if !open {
             // рабочий стол закрыт окнами или игрой: не рисуем и почти не просыпаемся
@@ -601,6 +655,18 @@ unsafe fn run(h: HWND, desk: HWND, icons: Option<HWND>, whole: RECT, all: &[RECT
         }
 
         let calm = want.calm || thrifty;
+        #[allow(unused_mut)]
+        let (mut sings, mut heard) = (sings, Song::heard());
+        #[cfg(debug_assertions)]
+        if let Some(from) = demo {
+            (sings, heard) = (want.play && !calm, ear::demo(from.elapsed().as_secs_f32()));
+        }
+        // плеер играет, а звука нет, например он выключен в самом плеере: обои живут как обычно
+        if sings && heard == [0.0; ear::BANDS] {
+            sings = quiet_since.get_or_insert(now).elapsed() < Duration::from_secs(2);
+        } else {
+            quiet_since = None;
+        }
         let awake = now - moved < Duration::from_millis(2500);
         if calm && !awake && !busy && show.shown >= 1.0 && !leaving {
             // тихий режим: всё улеглось, ждём курсор
@@ -610,10 +676,11 @@ unsafe fn run(h: HWND, desk: HWND, icons: Option<HWND>, whole: RECT, all: &[RECT
         }
         let dt = (now - last).as_secs_f32().min(0.05);
         last = now;
+        busy = show.song.step(dt, sings, &heard);
         if !calm {
-            t += dt;
+            // под громкую музыку всё идёт чуть быстрее
+            t += dt * (1.0 + 0.7 * show.song.low * show.song.on);
         }
-        busy = false;
         for v in &mut show.views {
             busy |= v.mouse.step(dt);
         }
@@ -625,11 +692,11 @@ unsafe fn run(h: HWND, desk: HWND, icons: Option<HWND>, whole: RECT, all: &[RECT
         // питомцу на волнах нужно их время; в тихом режиме они стоят, и кататься не на чем
         if !calm && !leaving && show.shown >= 1.0 && want.id == "waves" {
             if let Some(s) = &sea {
-                s.tell(t, &mut show.views.iter().map(|v| (&v.screen, &v.mouse)));
+                s.tell(t, &show.song, &mut show.views.iter().map(|v| (&v.screen, v.wide, &v.mouse)));
             }
         }
-        // пока с обоями играют, кадров больше
-        show.p.pace = pace(refresh, if awake || leaving || show.shown < 1.0 { 120 } else { 48 });
+        // пока с обоями играют, кадров больше; под музыку тоже: удар должен попасть в такт
+        show.p.pace = pace(refresh, if awake || leaving || show.shown < 1.0 { 120 } else if show.song.on > 0.0 { 60 } else { 48 });
         let fade = show.shown;
         busy |= show.draw(t, if calm { if awake { dt } else { dt * 0.5 } } else { dt }, fade)?;
         busy |= fade < 1.0;
@@ -642,6 +709,42 @@ unsafe fn run(h: HWND, desk: HWND, icons: Option<HWND>, whole: RECT, all: &[RECT
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    /// Каждая сцена в тишине, под музыку и на ударе. Папка в `OSTROVOK_FILM`: кадры лягут туда,
+    /// `OSTROVOK_TONE`: каким оттенком рисовать, `c04028` значит от такой обложки, `h13` час дня.
+    #[test]
+    fn scenes_draw() {
+        let k = 1.0f32;
+        let Some(mut p) = Paint::off((1920.0, 1080.0), k) else { return println!("Direct2D не ответил") };
+        let kit = Kit::new(&p).unwrap();
+        let tone = std::env::var("OSTROVOK_TONE").unwrap_or_default();
+        let hour = tone.strip_prefix('h').and_then(|h| h.parse().ok()).map(|h| sun::at(h, 170.0).0);
+        let tone = if let Some(t) = hour { t } else { tone.parse::<usize>().ok().map_or_else(|| u32::from_str_radix(&tone, 16).map_or(TONES[0], |c| scenes::cover(c << 8 | 255)), |n| TONES[n.min(4)]) };
+        for id in ["peaks", "forest", "city", "stars", "waves", "aurora", "deep", "rain"] {
+            let from = Instant::now();
+            let mut scene = Scene::new(&kit, &p, id, tone, 1920.0, k).unwrap();
+            println!("{id} собрана за {:.0} мс", from.elapsed().as_secs_f32() * 1000.0);
+            let (mut song, mut m, dt) = (Song::default(), Mouse { x: 960.0, y: 540.0, ..Default::default() }, 1.0 / 60.0);
+            (m.sx.x, m.sy.x) = (960.0, 540.0);
+            let mut t = 40.0;
+            for (name, loud, count) in [("тихо", false, 200), ("удар", true, 185), ("дальше", true, 47)] {
+                let from = Instant::now();
+                for n in 0..count {
+                    song.step(dt, loud, &ear::demo(t - 40.0));
+                    m.step(dt);
+                    p.begin();
+                    scene.draw(&kit, &p, t, dt, &m, &song);
+                    p.end().unwrap();
+                    t += dt;
+                    let _ = n;
+                }
+                println!("{id} {name}: {:.2} мс на кадр", from.elapsed().as_secs_f32() * 1000.0 / count as f32);
+                p.dump(&format!("обои-{id}-{name}"));
+            }
+        }
+    }
+
     #[test]
     fn falls() {
         let s = std::time::Duration::from_secs;
