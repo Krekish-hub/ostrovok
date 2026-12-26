@@ -26,7 +26,8 @@ pub struct Lens {
     shot: GraphicsCaptureSession,
     /// Размер видимой части окна, пиксели.
     pub size: (u32, u32),
-    from: (i32, i32),
+    /// С какой точки картинки начинается видимая часть.
+    pub from: (i32, i32),
 }
 
 /// Какой уголок картинки смотрим, когда ищем пустой край.
@@ -38,20 +39,21 @@ unsafe extern "system" fn plain(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESUL
 
 impl Lens {
     /// `frame`: видимая часть окна, если она известна. У развёрнутого окна картинка шире экрана на невидимые края, их срезаем.
-    pub fn new(of: HWND, frame: Option<(i32, i32)>, d: &ID3D11Device) -> Result<Lens> {
+    /// `skip`: сколько пустого края слева и сверху у окна с такой видимой частью, если это уже меряли.
+    pub fn new(of: HWND, frame: Option<(i32, i32)>, skip: impl Fn((i32, i32)) -> (i32, i32), d: &ID3D11Device) -> Result<Lens> {
         unsafe {
             let module = GetModuleHandleW(None)?;
             let class = WNDCLASSW { lpfnWndProc: Some(plain), hInstance: module.into(), lpszClassName: w!("OstrovokLens"), hbrBackground: HBRUSH(GetStockObject(BLACK_BRUSH).0), ..Default::default() };
             RegisterClassW(&class);
             let style = WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_LAYERED;
             let host = CreateWindowExW(style, w!("OstrovokLens"), None, WS_POPUP, AWAY, AWAY, 1, 1, None, None, Some(module.into()), None)?;
-            Lens::open(host, of, frame, d).inspect_err(|_| {
+            Lens::open(host, of, frame, skip, d).inspect_err(|_| {
                 let _ = DestroyWindow(host);
             })
         }
     }
 
-    unsafe fn open(host: HWND, of: HWND, frame: Option<(i32, i32)>, d: &ID3D11Device) -> Result<Lens> {
+    unsafe fn open(host: HWND, of: HWND, frame: Option<(i32, i32)>, skip: impl Fn((i32, i32)) -> (i32, i32), d: &ID3D11Device) -> Result<Lens> {
         SetLayeredWindowAttributes(host, COLORREF(0), 255, LWA_ALPHA)?;
         // чёрное нутро становится прозрачным: скруглённые углы окна остаются скруглёнными
         DwmExtendFrameIntoClientArea(host, &MARGINS { cxLeftWidth: -1, cxRightWidth: -1, cyTopHeight: -1, cyBottomHeight: -1 })?;
@@ -64,6 +66,8 @@ impl Lens {
             if w < 8 || h < 8 {
                 return Err(E_FAIL.into());
             }
+            let more = skip((w, h));
+            let (x, y) = (x + more.0, y + more.1);
             aim(thumb, (x, y), (w, h))?;
             SetWindowPos(host, Some(HWND_BOTTOM), AWAY, AWAY, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW)?;
             let rt: IDirect3DDevice = CreateDirect3D11DeviceFromDXGIDevice(&d.cast::<IDXGIDevice>()?)?.cast()?;
@@ -80,8 +84,9 @@ impl Lens {
         })
     }
 
-    /// Развёрнутое окно выходит за края экрана, и Windows 11 отдаёт его картинку вместе с этим пустым краем, а размер
-    /// называет без него: всё сдвинуто на несколько точек. Меряем этот край по самой картинке.
+    /// Вокруг окна есть невидимое поле, за которое его тянут, а развёрнутое ещё и выходит за края экрана. Windows 11
+    /// отдаёт картинку вместе с этим краем, а размер называет без него: всё сдвинуто на несколько точек, и справа с низом
+    /// срезаны. Меряем этот край по самой картинке.
     pub fn edge(&self, d: &ID3D11Device, pic: &ID3D11Texture2D) -> Result<(i32, i32)> {
         if self.size.0 <= EDGE || self.size.1 <= EDGE {
             return Ok((0, 0));
@@ -105,12 +110,12 @@ impl Lens {
             c.CopySubresourceRegion(&near, 0, 0, 0, 0, pic, 0, Some(&D3D11_BOX { left: 0, top: 0, front: 0, right: EDGE, bottom: EDGE, back: 1 }));
             let mut m = D3D11_MAPPED_SUBRESOURCE::default();
             c.Map(&near, 0, D3D11_MAP_READ, 0, Some(&mut m))?;
-            let solid = |x: u32, y: u32| *(m.pData as *const u8).add((y * m.RowPitch + x * 4 + 3) as usize) > 0;
-            let empty = rim(solid);
+            let empty = rim(|x: u32, y: u32| solid(*((m.pData as *const u8).add((y * m.RowPitch + x * 4) as usize) as *const [u8; 4])));
             c.Unmap(&near, 0);
             Ok(empty)
         }
     }
+
 
     /// Смотреть правее и ниже на столько точек.
     pub fn shift(&mut self, by: (i32, i32)) -> Result<()> {
@@ -142,6 +147,11 @@ unsafe fn aim(thumb: isize, (x, y): (i32, i32), (w, h): (i32, i32)) -> Result<()
     DwmUpdateThumbnailProperties(thumb, &p)
 }
 
+/// Точка самого окна, а не его тени: тень чисто чёрная и полупрозрачная, а у кромки окна есть цвет.
+fn solid(p: [u8; 4]) -> bool {
+    p[3] >= 140 || p[..3].iter().any(|c| *c > 2)
+}
+
 /// Ширина пустой полосы слева и сверху. Смотрим поодаль от угла: он бывает скруглён. Пусто всё: окно и правда прозрачное.
 fn rim(solid: impl Fn(u32, u32) -> bool) -> (i32, i32) {
     let far = EDGE - 1;
@@ -161,6 +171,51 @@ impl Drop for Lens {
     }
 }
 
+/// Точки картинки BGRA и её размер.
+#[cfg(test)]
+pub fn read(d: &ID3D11Device, pic: &ID3D11Texture2D) -> Result<(Vec<u8>, usize, usize)> {
+    unsafe {
+        let mut desc = D3D11_TEXTURE2D_DESC::default();
+        pic.GetDesc(&mut desc);
+        (desc.Usage, desc.BindFlags, desc.MiscFlags, desc.CPUAccessFlags) = (D3D11_USAGE_STAGING, 0, 0, D3D11_CPU_ACCESS_READ.0 as u32);
+        let mut near = None;
+        d.CreateTexture2D(&desc, None, Some(&mut near))?;
+        let near = near.ok_or(E_FAIL)?;
+        let c = d.GetImmediateContext()?;
+        c.CopyResource(&near, pic);
+        let mut m = D3D11_MAPPED_SUBRESOURCE::default();
+        c.Map(&near, 0, D3D11_MAP_READ, 0, Some(&mut m))?;
+        let (w, h) = (desc.Width as usize, desc.Height as usize);
+        let all = (0..h).flat_map(|y| std::slice::from_raw_parts((m.pData as *const u8).add(y * m.RowPitch as usize), w * 4).to_vec()).collect();
+        c.Unmap(&near, 0);
+        Ok((all, w, h))
+    }
+}
+
+/// Снять само окно, каким его видит Windows.
+#[cfg(test)]
+pub fn grab(h: HWND, d: &ID3D11Device) -> Result<(Vec<u8>, usize, usize)> {
+    unsafe {
+        let rt: IDirect3DDevice = CreateDirect3D11DeviceFromDXGIDevice(&d.cast::<IDXGIDevice>()?)?.cast()?;
+        let item: GraphicsCaptureItem = factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()?.CreateForWindow(h)?;
+        let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(&rt, DirectXPixelFormat::B8G8R8A8UIntNormalized, 2, item.Size()?)?;
+        let shot = pool.CreateCaptureSession(&item)?;
+        let _ = shot.SetIsCursorCaptureEnabled(false);
+        let _ = shot.SetIsBorderRequired(false);
+        shot.StartCapture()?;
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let mut last = None;
+        while let Ok(f) = pool.TryGetNextFrame() {
+            last = Some(f);
+        }
+        let near: IDirect3DDxgiInterfaceAccess = last.ok_or(E_FAIL)?.Surface()?.cast()?;
+        let all = read(d, &near.GetInterface()?);
+        shot.Close()?;
+        pool.Close()?;
+        all
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -172,5 +227,9 @@ mod tests {
         assert_eq!(rim(|_, _| false), (0, 0));
         assert_eq!(rim(|x, y| x + y > 9), (0, 0), "скруглённый угол не край");
         assert_eq!(rim(|_, y| y >= 7), (0, 7));
+        // так выглядит левый край на самом деле: семь точек тени, кромка, окно
+        let row = [[0, 0, 0, 21], [0, 0, 0, 24], [0, 0, 0, 28], [0, 0, 0, 32], [0, 0, 0, 36], [0, 0, 0, 42], [0, 0, 0, 46], [47, 47, 47, 133], [31, 31, 31, 255]];
+        assert_eq!(rim(|x, _| solid(row[x.min(8) as usize])), (7, 0));
+        assert!(solid([0, 0, 0, 255]), "чёрное окно тоже окно");
     }
 }

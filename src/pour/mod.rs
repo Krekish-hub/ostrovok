@@ -319,6 +319,8 @@ struct Pour {
     used: Instant,
     /// Где стояли окна, которые сворачивали мы: прижатое к краю Windows возвращает туда же, а сказать об этом не может.
     was: HashMap<isize, RECT>,
+    /// Пустой край у картинок окон, см. `gap` и `Lens::edge`: он одинаков у похожих, и меряем его один раз.
+    gaps: HashMap<(bool, i32), (i32, i32)>,
     mark: fn(isize) -> Option<Mark>,
     /// Вернуть окно и сделать его активным.
     show: fn(HWND),
@@ -340,7 +342,7 @@ impl Pour {
     fn new(mark: fn(isize) -> Option<Mark>, show: fn(HWND), open: fn(HWND)) -> Pour {
         let now = Instant::now();
         Pour {
-            glass: HWND::default(), mesh: None, ready: None, early: None, docked: false, veil: None, slipped: false, back: None, after: None, used: now, was: HashMap::new(), mark, show, open,
+            glass: HWND::default(), mesh: None, ready: None, early: None, docked: false, veil: None, slipped: false, back: None, after: None, used: now, was: HashMap::new(), gaps: HashMap::new(), mark, show, open,
             wait: [0; 3], told: Vec::new(), late: 0, count: now,
         }
     }
@@ -489,15 +491,23 @@ impl Pour {
             return Err("окно закрыто от снимков");
         }
         let m = self.mesh.as_mut().ok_or("")?;
-        let mut lens = Lens::new(h, size, &m.d).map_err(|_| "картинку не дали")?;
+        let (gaps, known) = (&self.gaps, Cell::new(false));
+        let skip = |s| {
+            let was = gaps.get(&gap(h, s, full));
+            known.set(was.is_some());
+            was.copied().unwrap_or_default()
+        };
+        let mut lens = Lens::new(h, size, skip, &m.d).map_err(|_| "картинку не дали")?;
         let mut pic = None;
         until(150, || {
             pic = lens.look();
             pic.is_some()
         });
         let mut pic = pic.ok_or("картинка не пришла")?;
-        let empty = if full { lens.edge(&m.d, &pic).unwrap_or_default() } else { (0, 0) };
+        // чтобы посмотреть на точки, приходится ждать видеокарту: второй раз у похожих окон не меряем
+        let empty = if known.get() { (0, 0) } else { lens.edge(&m.d, &pic).unwrap_or_default() };
         if empty != (0, 0) && lens.shift(empty).is_ok() {
+            self.gaps.insert(gap(h, (lens.size.0 as i32, lens.size.1 as i32), full), lens.from);
             // первой ещё может прийти прежняя, несдвинутая
             until(100, || {
                 let fresh = lens.look();
@@ -802,6 +812,22 @@ fn screen(a: RECT) -> Option<MONITORINFO> {
     unsafe { GetMonitorInfoW(MonitorFromRect(&a, MONITOR_DEFAULTTONEAREST), &mut i) }.as_bool().then_some(i)
 }
 
+/// Приметы окна, по которым у него такой же пустой край, как у похожих: на сколько оно шире своей видимой части.
+fn gap(h: HWND, size: (i32, i32), full: bool) -> (bool, i32) {
+    unsafe {
+        if full {
+            return (true, GetDpiForWindow(h) as i32);
+        }
+        let (mut r, mut p) = (RECT::default(), WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() });
+        if !iconic(h) {
+            let _ = GetWindowRect(h, &mut r);
+        } else if GetWindowPlacement(h, &mut p).is_ok() {
+            r = p.rcNormalPosition;
+        }
+        (false, r.right - r.left - size.0)
+    }
+}
+
 /// Свёрнутое окно вернётся развёрнутым: место, которое оно займёт.
 fn whole(h: HWND) -> Option<RECT> {
     let mut p = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
@@ -907,7 +933,7 @@ mod tests {
             }
             let module = GetModuleHandleW(None).unwrap();
             RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(heard), hInstance: module.into(), lpszClassName: w!("PourTest"), ..Default::default() });
-            let h = CreateWindowExW(WS_EX_NOACTIVATE | kind, w!("PourTest"), w!("проба"), WS_OVERLAPPEDWINDOW, -6000, 100, 1000, 700, None, None, Some(module.into()), None).unwrap();
+            let h = CreateWindowExW(WS_EX_NOACTIVATE | kind, w!("PourTest"), w!("проба: ни одной одинаковой буквы, чтобы сдвиг даже на точку было видно, XYZ 0123456789"), WS_OVERLAPPEDWINDOW, -6000, 100, 1000, 700, None, None, Some(module.into()), None).unwrap();
             let _ = ShowWindow(h, SW_SHOWNOACTIVATE);
             tell.send((h.0 as isize, GetCurrentThreadId())).unwrap();
             let mut m = MSG::default();
@@ -941,6 +967,57 @@ mod tests {
                 println!("{} свёрнуто {small}, развёрнуто {}: {} мс, {:?} {:?}", log::class(h), full.is_some(), t.elapsed().as_millis(), done.as_ref().map(|l| l.size).ok(), done.err());
             }
         }
+    }
+
+    /// Картинка на месте окна неотличима от самого окна: ни сдвига, ни других углов. И у открытого, и у свёрнутого.
+    #[test]
+    #[ignore = "открывает окна за краем экрана"]
+    fn same_pixels() {
+        unsafe {
+            SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+            let _ = RoInitialize(RO_INIT_MULTITHREADED);
+        }
+        let (h, id) = other(WS_EX_TOOLWINDOW);
+        let at = frame(h).unwrap();
+        let mut p = Pour::new(away, quietly, quietly);
+        p.wake().unwrap();
+        let d = p.mesh.as_ref().unwrap().d.clone();
+        let (real, w, tall) = lens::grab(h, &d).unwrap();
+        let size = (at.right - at.left, at.bottom - at.top);
+        assert_eq!((w as i32, tall as i32), size);
+        // первый раз край меряем, потом помним: от этого ничего не меняется
+        for (what, small) in [("открыто", false), ("открыто, край известен", false), ("свёрнуто", true)] {
+            if small {
+                let _ = unsafe { ShowWindowAsync(h, SW_MINIMIZE) };
+                assert!(until(500, || iconic(h)));
+                std::thread::sleep(Duration::from_millis(400));
+            }
+            let from = Instant::now();
+            let l = p.shoot(h, (!small).then_some(size), false).unwrap();
+            println!("{what}: {} мс, край {:?}", from.elapsed().as_millis(), l.from);
+            assert_eq!((l.size.0 as i32, l.size.1 as i32), size);
+            if small {
+                assert_eq!(p.home(h, size), Some(at), "вернётся туда же");
+            }
+            let s = Sheet::of(at, &away(0).unwrap());
+            p.lay(&s, HWND_BOTTOM, 0.0, false).unwrap();
+            let sheet = lens::grab(p.glass, &d).unwrap();
+            let on = |x: i32, y: i32| {
+                let i = ((y + at.top - s.at.top) as usize * sheet.1 + (x + at.left - s.at.left) as usize) * 4;
+                [0, 1, 2, 3].map(|c| sheet.0[i + c] as i32)
+            };
+            let own = |x: i32, y: i32| [0, 1, 2, 3].map(|c| real[(y as usize * w + x as usize) * 4 + c] as i32);
+            let off = |sx: i32, sy: i32| (4..28).flat_map(|y| (8..600).map(move |x| (x, y))).map(|(x, y)| (0..3).map(|c| (own(x, y)[c] - on(x + sx, y + sy)[c]).abs()).sum::<i32>()).sum::<i32>();
+            // свёрнутому окну Windows рисует заголовок неактивным, как и этому
+            assert!(off(0, 0) * 8 < off(1, 0).min(off(-1, 0)).min(off(0, 1)), "{what}: {} против {} {} {}", off(0, 0), off(1, 0), off(-1, 0), off(0, 1));
+            for (x, y, dx, dy) in [(0, 0, 1, 1), (size.0 - 1, 0, -1, 1), (0, size.1 - 1, 1, -1), (size.0 - 1, size.1 - 1, -1, -1)] {
+                let line = |f: &dyn Fn(i32, i32) -> [i32; 4]| (0..10).map(|i| f(x + dx * i, y + dy * i)[3]).collect::<Vec<_>>();
+                let (a, b) = (line(&own), line(&on));
+                assert!(a.iter().zip(&b).all(|(a, b)| (a - b).abs() < 60), "{what}, угол {x},{y}: {a:?} {b:?}");
+            }
+            p.hide();
+        }
+        let _ = unsafe { PostThreadMessageW(id, WM_QUIT, WPARAM(0), LPARAM(0)) };
     }
 
     /// Окно возвращается спрятанным, пока летит картинка, и к её посадке уже нарисовало себя.
