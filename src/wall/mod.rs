@@ -3,7 +3,9 @@
 //! занимает память там, где его открыли, а сбой рисунка не заденет островок.
 mod deep;
 mod ear;
+pub mod own;
 mod rain;
+mod reel;
 mod scenes;
 pub mod sea;
 pub mod sun;
@@ -11,10 +13,11 @@ pub mod sun;
 use crate::log;
 use crate::paint::{ease, Card, Paint};
 use ear::Song;
+use own::{Load, Why};
 use scenes::{Kit, Mouse, Scene, Tone, TALL, TONES};
 use sea::Sea;
 use serde_json::{json, Value};
-use std::io::Write;
+use std::io::{BufRead, Write};
 use std::os::windows::process::CommandExt;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
@@ -28,7 +31,7 @@ use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
-use windows::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
+use windows::Win32::System::Threading::{CreateWaitableTimerExW, GetCurrentProcess, SetWaitableTimer, TerminateProcess, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS};
 use windows::Win32::UI::HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -52,7 +55,7 @@ pub struct Wall {
 impl Wall {
     /// Меняет обои. Запускает процесс, если нужен, а на «none» просит его плавно уйти.
     pub fn hang(wall: &mut Option<Wall>, v: &Value) {
-        let v = json!({"id": v["id"], "tone": v["tone"], "calm": v["calm"]});
+        let v = json!({"id": v["id"], "tone": v["tone"], "calm": v["calm"], "file": v["file"], "fit": v["fit"]});
         if let Some(w) = wall {
             if w.child.try_wait().is_ok_and(|e| e.is_none()) && writeln!(w.to, "{v}").is_ok() {
                 w.v = v;
@@ -97,8 +100,15 @@ impl Wall {
 
     fn start(v: &Value) -> Option<Wall> {
         const NO_WINDOW: u32 = 0x0800_0000;
-        let mut child = Command::new(std::env::current_exe().ok()?).arg("--wall").stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).creation_flags(NO_WINDOW).spawn().ok()?;
+        let mut child = Command::new(std::env::current_exe().ok()?).arg("--wall").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).creation_flags(NO_WINDOW).spawn().ok()?;
         let mut to = child.stdin.take()?;
+        // обои отвечают только про свои: открылся ли файл
+        let says = child.stdout.take()?;
+        std::thread::spawn(move || {
+            for v in std::io::BufReader::new(says).lines().map_while(std::result::Result::ok).filter_map(|l| serde_json::from_str::<Value>(&l).ok()) {
+                crate::isle::tell(json!({"t": "own", "says": v["own"], "file": v["file"]}));
+            }
+        });
         writeln!(to, "{v}").ok()?;
         let song = SONG.lock().unwrap().clone();
         if !song.is_null() {
@@ -293,6 +303,17 @@ struct Show {
     tone: Tone,
     slow: f32,
     song: Song,
+    /// Свои обои: что показываем, что открываем и когда попробовать ещё раз.
+    own: Option<own::Shared>,
+    load: Option<Load>,
+    again: Option<Instant>,
+    /// С какой секунды продолжить видео, если картинки пришлось отдать.
+    spot: f64,
+}
+
+/// Файл открылся или нет: островок покажет это в настройках.
+fn tell(file: &str, how: &str) {
+    let _ = writeln!(std::io::stdout(), "{}", json!({"own": how, "file": file}));
 }
 
 #[derive(Clone, PartialEq)]
@@ -304,12 +325,22 @@ struct Want {
     play: bool,
     /// Главный цвет обложки. 0: ещё ни одной не было.
     hue: u32,
+    /// Свои обои: файл и показывать ли его целиком.
+    file: String,
+    whole: bool,
 }
 
 impl Want {
+    fn own(&self) -> bool {
+        self.id == own::ID
+    }
+
     /// От чего зависит сам рисунок: сменилось что-то из этого, и сцена тает в новую.
-    fn face(&self) -> (&str, usize, u32) {
-        (&self.id, self.tone, if self.tone == sun::COVER { self.hue } else { 0 })
+    fn face(&self) -> (&str, usize, u32, &str, bool, bool) {
+        if self.own() {
+            return (&self.id, 0, 0, &self.file, self.whole, self.calm && !own::is_film(&self.file));
+        }
+        (&self.id, self.tone, if self.tone == sun::COVER { self.hue } else { 0 }, "", false, false)
     }
 
     fn paints(&self) -> Tone {
@@ -338,21 +369,71 @@ impl Show {
             let at = RECT { left: a.left - whole.left, top: a.top - whole.top, right: a.right - whole.left, bottom: a.bottom - whole.top };
             let mut mouse = Mouse { x: wide / 2.0, y: TALL / 2.0, ..Default::default() };
             (mouse.sx.x, mouse.sy.x) = (mouse.x, mouse.y);
-            views.push(View { at, screen: *a, k, wide, scene: Scene::new(&kit, &p, &want.id, tone, wide, k)?, old: None, mouse });
+            let scene = if want.own() { Scene::Gone } else { Scene::new(&kit, &p, &want.id, tone, wide, k)? };
+            views.push(View { at, screen: *a, k, wide, scene, old: None, mouse });
         }
-        Ok(Show { p, kit, views, since: Instant::now() - Duration::from_secs(9), shown: 0.0, bare: false, tone, slow: 0.8, song: Song::default() })
+        let mut show = Show { p, kit, views, since: Instant::now() - Duration::from_secs(9), shown: 0.0, bare: false, tone, slow: 0.8, song: Song::default(), own: None, load: None, again: None, spot: 0.0 };
+        if want.own() {
+            show.open(want);
+        }
+        Ok(show)
     }
 
     fn rest(&mut self) {
         for v in &mut self.views {
             (v.scene, v.old) = (Scene::Gone, None);
         }
+        self.spot = self.reel(|r| r.spot()).unwrap_or(0.0);
+        (self.own, self.load) = (None, None);
         self.bare = true;
         self.p.trim();
     }
 
+    /// Начать открывать свой файл. Пока он не готов, на экране остаётся прежнее.
+    fn open(&mut self, want: &Want) {
+        let screens = self.views.iter().map(|v| ((v.at.right - v.at.left) as u32, (v.at.bottom - v.at.top) as u32)).collect();
+        self.again = None;
+        self.load = Some(Load::start(&self.p, own::Want { file: want.file.clone(), whole: want.whole, calm: want.calm, screens }, std::mem::take(&mut self.spot)));
+    }
+
+    /// Открылось: проявляем. Не открылось: говорим островку, а пропавший файл ждём, вдруг это флешка или сетевой диск.
+    fn opened(&mut self, got: std::result::Result<own::Own, Why>, want: &Want) {
+        self.load = None;
+        match got {
+            Ok(own) => {
+                log::note(own.about());
+                let own = std::rc::Rc::new(std::cell::RefCell::new(own));
+                for v in &mut self.views {
+                    let new = Scene::Own(own::View { own: own.clone(), wide: v.wide, k: v.k });
+                    v.old = Some(std::mem::replace(&mut v.scene, new));
+                }
+                self.own = Some(own);
+                (self.since, self.slow) = (Instant::now(), 0.8);
+                tell(&want.file, "ok");
+            }
+            Err(why) => {
+                self.again = (why == Why::Gone).then(|| Instant::now() + Duration::from_secs(if quiet() { 1 } else { 15 }));
+                tell(&want.file, why.word());
+            }
+        }
+    }
+
+    fn reel<T>(&self, f: impl FnOnce(&mut reel::Reel) -> T) -> Option<T> {
+        self.own.as_ref()?.borrow_mut().reel().map(f)
+    }
+
+    /// Рисовать нечего: свой файл ещё не открылся или не открылся совсем.
+    fn blank(&self) -> bool {
+        self.views.iter().all(|v| matches!(v.scene, Scene::Gone) && v.old.is_none())
+    }
+
     fn wake(&mut self, want: &Want) -> Result<()> {
         self.tone = want.paints();
+        if want.own() {
+            self.open(want);
+            self.bare = false;
+            return Ok(());
+        }
         for v in &mut self.views {
             v.scene = Scene::new(&self.kit, &self.p, &want.id, self.tone, v.wide, v.k)?;
         }
@@ -364,6 +445,12 @@ impl Show {
     fn change(&mut self, want: &Want, slow: f32) -> Result<()> {
         step(2);
         self.tone = want.paints();
+        if want.own() {
+            self.spot = 0.0;
+            self.open(want);
+            return Ok(());
+        }
+        (self.own, self.load, self.again) = (None, None, None);
         for v in &mut self.views {
             let new = Scene::new(&self.kit, &self.p, &want.id, self.tone, v.wide, v.k)?;
             v.old = Some(std::mem::replace(&mut v.scene, new));
@@ -419,6 +506,10 @@ fn read(v: &Value, want: &mut Want) {
     want.calm = v["calm"].as_bool().unwrap_or(want.calm);
     want.play = v["play"].as_bool().unwrap_or(want.play);
     want.hue = v["hue"].as_u64().map_or(want.hue, |c| c as u32);
+    if let Some(file) = v["file"].as_str() {
+        want.file = file.into();
+    }
+    want.whole = v["fit"].as_u64().map_or(want.whole, |n| n == 1);
 }
 
 pub fn serve() {
@@ -436,7 +527,7 @@ pub fn serve() {
         std::process::exit(0);
     });
     let Ok(first) = asks.recv() else { return };
-    let mut want = Want { id: "none".into(), tone: 0, calm: false, play: false, hue: 0 };
+    let mut want = Want { id: "none".into(), tone: 0, calm: false, play: false, hue: 0, file: String::new(), whole: false };
     read(&first, &mut want);
     log::open("обои", false);
     step(0);
@@ -486,6 +577,33 @@ unsafe fn live(asks: &Receiver<Value>, want: &mut Want) -> Result<()> {
     done
 }
 
+/// Точное ожидание: обычное ошибается на 15 мс, и видео шло бы рывками.
+struct Nap(Option<HANDLE>);
+
+impl Nap {
+    fn new() -> Nap {
+        let make = |how| unsafe { CreateWaitableTimerExW(None, None, how, TIMER_ALL_ACCESS.0) }.ok();
+        Nap(make(CREATE_WAITABLE_TIMER_HIGH_RESOLUTION).or_else(|| make(0)))
+    }
+
+    /// Ждёт столько секунд или пока не придёт сообщение.
+    fn wait(&self, long: f64) {
+        let when = -((long.max(0.0) * 1e7) as i64).max(1);
+        unsafe {
+            match self.0 {
+                Some(h) if SetWaitableTimer(h, &when, 0, None, None, false).is_ok() => drop(MsgWaitForMultipleObjectsEx(Some(&[h]), 1000, QS_ALLINPUT, MWMO_INPUTAVAILABLE)),
+                _ => drop(MsgWaitForMultipleObjectsEx(None, (long * 1000.0) as u32, QS_ALLINPUT, MWMO_INPUTAVAILABLE)),
+            }
+        }
+    }
+}
+
+impl Drop for Nap {
+    fn drop(&mut self) {
+        self.0.iter().for_each(|h| drop(unsafe { CloseHandle(*h) }));
+    }
+}
+
 /// Сколько вертикальных обновлений экрана приходится на кадр, чтобы их было около `fps`.
 fn pace(refresh: u32, fps: u32) -> u32 {
     ((refresh as f32 / fps as f32).round() as u32).clamp(1, 4)
@@ -514,6 +632,7 @@ unsafe fn run(h: HWND, desk: HWND, icons: Option<HWND>, whole: RECT, all: &[RECT
     let mut demo: Option<Instant> = None;
     let mut odd = None;
     let sea = Sea::make();
+    let nap = Nap::new();
     let mut m = MSG::default();
     loop {
         step(0);
@@ -581,7 +700,7 @@ unsafe fn run(h: HWND, desk: HWND, icons: Option<HWND>, whole: RECT, all: &[RECT
             let mut s = SYSTEM_POWER_STATUS::default();
             thrifty = GetSystemPowerStatus(&mut s).is_ok() && (s.ACLineStatus == 0 || s.SystemStatusFlag == 1);
             // время идёт: небо светлеет и темнеет
-            if want.tone == sun::DAY && !leaving && !show.bare && want.paints() != show.tone {
+            if want.tone == sun::DAY && !want.own() && !leaving && !show.bare && want.paints() != show.tone {
                 show.change(want, if quiet() { 0.5 } else { 6.0 })?;
                 busy = true;
             }
@@ -615,6 +734,23 @@ unsafe fn run(h: HWND, desk: HWND, icons: Option<HWND>, whole: RECT, all: &[RECT
         if show.bare {
             step(2);
             show.wake(want)?;
+        }
+        if show.again.is_some_and(|t| now >= t) && !leaving {
+            show.open(want);
+        }
+        let got = show.load.as_mut().and_then(|l| l.poll(&show.p));
+        if let Some(got) = got {
+            show.opened(got, want);
+            busy = true;
+        }
+        if show.blank() {
+            if leaving {
+                want.id = "none".into();
+                return Ok(());
+            }
+            last = now;
+            nap.wait(if show.load.is_some() { 0.01 } else { 0.25 });
+            continue;
         }
 
         // курсор, пока он над рабочим столом
@@ -671,7 +807,30 @@ unsafe fn run(h: HWND, desk: HWND, icons: Option<HWND>, whole: RECT, all: &[RECT
             quiet_since = None;
         }
         let awake = now - moved < Duration::from_millis(2500);
-        if calm && !awake && !busy && show.shown >= 1.0 && !leaving {
+        let steady = show.shown >= 1.0 && !leaving && show.since.elapsed().as_secs_f32() > show.slow;
+        let mut film = None; // показываем видео: сменился ли кадр
+        if let Some(new) = show.reel(|r| r.turn(now, !calm || awake)) {
+            match new {
+                Ok(new) => film = Some(new),
+                Err(why) => {
+                    // ролик оборвался: последний кадр остаётся, а файл открываем заново
+                    log::note(format!("своё видео оборвалось: {}", why.word()));
+                    show.spot = 0.0;
+                    show.own = None;
+                    show.again = Some(now + Duration::from_secs(5));
+                }
+            }
+        }
+        if film == Some(false) && steady {
+            last = now;
+            nap.wait(if calm && !awake { 0.06 } else { show.reel(|r| r.due()).unwrap_or(0.06) });
+            continue;
+        }
+        // своя картинка сама не движется: рисуем, только пока идёт за курсором
+        let still = film.is_none() && want.own();
+        let stands = still && show.own.as_ref().is_none_or(|o| o.borrow().stands());
+        let rests = if stands { true } else if still { !busy && now - moved > Duration::from_millis(100) } else { calm && !awake && !busy };
+        if rests && steady && (!stands || !busy) {
             // тихий режим: всё улеглось, ждём курсор
             last = now;
             MsgWaitForMultipleObjectsEx(None, 60, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
@@ -685,7 +844,7 @@ unsafe fn run(h: HWND, desk: HWND, icons: Option<HWND>, whole: RECT, all: &[RECT
             t += dt * (1.0 + 0.7 * show.song.low * show.song.on);
         }
         for v in &mut show.views {
-            busy |= v.mouse.step(dt);
+            busy |= v.mouse.step(dt) && !stands && film.is_none();
         }
         show.shown = if leaving { show.shown.min(1.0) - dt / 0.45 } else { (show.shown + dt / 0.9).min(1.0) };
         if show.shown <= 0.0 && leaving {
@@ -699,7 +858,14 @@ unsafe fn run(h: HWND, desk: HWND, icons: Option<HWND>, whole: RECT, all: &[RECT
             }
         }
         // пока с обоями играют, кадров больше; под музыку тоже: удар должен попасть в такт
-        show.p.pace = pace(refresh, if awake || leaving || show.shown < 1.0 { 120 } else if show.song.on > 0.0 { 60 } else { 48 });
+        show.p.pace = pace(refresh, if awake || leaving || show.shown < 1.0 || want.own() { 120 } else if show.song.on > 0.0 { 60 } else { 48 });
+        if want.own() {
+            // кадры идут со скоростью видео или только за курсором: промежутки между ними не рывки
+            show.p.doze();
+        }
+        if film.is_some() && steady {
+            show.p.pace = 1;
+        }
         let fade = show.shown;
         busy |= show.draw(t, if calm { if awake { dt } else { dt * 0.5 } } else { dt }, fade)?;
         busy |= fade < 1.0;

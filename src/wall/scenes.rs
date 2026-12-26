@@ -1,5 +1,6 @@
 //! Рисунки живых обоев. Высота экрана всегда 1080 единиц, ширина по его форме.
 //! Тяжёлое (небо, горы, дома) рисуется один раз и дальше только двигается готовыми картинками.
+use super::own;
 use super::deep::{beside, thread, Batch, Deep, Lights, Veil};
 use super::ear::{self, Song};
 use super::rain::Rain;
@@ -422,6 +423,8 @@ pub enum Scene {
     Lights(Lights),
     Deep(Deep),
     Rain(Rain),
+    /// Своя картинка или видео.
+    Own(own::View),
     /// Обои не видны, картинки отданы.
     Gone,
 }
@@ -450,6 +453,7 @@ impl Scene {
             Scene::Waves(s) => s.draw(kit, p, t, m, song),
             Scene::Lights(s) => s.draw(kit, p, t, m, song),
             Scene::Rain(s) => s.draw(kit, p, t, m, song),
+            Scene::Own(s) => s.draw(p, m),
             Scene::Deep(s) => return s.draw(kit, p, t, dt, m, song),
             Scene::Gone => {}
         }
