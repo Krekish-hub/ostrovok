@@ -619,9 +619,11 @@ unsafe fn run(h: HWND, desk: HWND, icons: Option<HWND>, whole: RECT, all: &[RECT
         // курсор, пока он над рабочим столом
         let mut c = POINT::default();
         let _ = GetCursorPos(&mut c);
-        let over = quiet() || is_desk(WindowFromPoint(c), desk);
+        let under = WindowFromPoint(c);
+        let over = quiet() || is_desk(under, desk);
         let down = over && !quiet() && GetAsyncKeyState(VK_LBUTTON.0 as i32) as u16 & 0x8000 != 0;
-        let tap = down && !held;
+        // нажали на карточку виджета: это ей, а не воде под ней
+        let tap = down && !held && class_of(GetAncestor(under, GA_ROOT)) != "OstrovokWid";
         held = down || !over;
         for v in &mut show.views {
             let (mut x, mut y) = ((c.x - whole.left - v.at.left) as f32 / v.k, (c.y - whole.top - v.at.top) as f32 / v.k);

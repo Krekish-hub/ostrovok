@@ -45,7 +45,7 @@ const MODS: [Mod; 19] = [
     Mod { id: "clip", name: L("Буфер обмена", "Clipboard"), hint: L("Всё, что вы копировали, под рукой", "Everything you copied, at hand"), away: L("Журнал сотрётся, закреплённое останется", "History is erased, pinned items stay"), also: "скопированное|журнал буфера|copied|clipboard history", icon: super::clip::BOARD },
     Mod { id: "shot", name: L("Скриншоты", "Screenshots"), hint: L("Снимок экрана прилетает на островок", "A screenshot lands on the island"), away: L("Останутся «Ножницы» Windows", "Windows Snipping Tool will stay"), also: "снимок экрана|ножницы|print screen|snipping", icon: super::shot::FRAME },
     Mod { id: "cells", name: L("Заряд устройств", "Device battery"), hint: L("Мышь, клавиатура и наушники", "Mouse, keyboard and headphones"), away: L("Устройства опрашивать перестанем", "We’ll stop asking the devices"), also: "мышь|наушники|клавиатура|батарея|mouse|headphones|keyboard", icon: "Q3 8 15 8 2M21 11v2M6 11v2M9 11v2" },
-    Mod { id: "wid", name: L("Виджеты", "Widgets"), hint: L("Карточки на рабочем столе", "Cards on your desktop"), away: L("Карточки вернутся на свои места", "Cards will return to their places"), also: "карточки|рабочий стол|часы на столе|календарь на столе|cards|gadgets|desktop clock|calendar", icon: super::wid::ICON },
+    Mod { id: "wid", name: L("Виджеты", "Widgets"), hint: L("Карточки на рабочем столе", "Cards on your desktop"), away: L("Места карточек запомним", "We’ll remember where the cards were"), also: "карточки|рабочий стол|часы на столе|календарь на столе|cards|gadgets|desktop clock|calendar", icon: super::wid::ICON },
 ];
 
 #[derive(Default)]
