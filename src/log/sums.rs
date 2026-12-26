@@ -15,6 +15,10 @@ struct Sum {
     late: f32,
     jerks: f32,
     worst: f32,
+    /// Экран не отвечал и сколько кадров самое большее стояло в очереди к нему.
+    missed: f32,
+    queue: f32,
+    video: f32,
 }
 
 /// Число сразу после слова.
@@ -41,11 +45,13 @@ pub fn sums(log: &str) -> String {
         if let Some(load) = what.strip_prefix("нагрузка ").and_then(|_| after(what, "нагрузка ")) {
             let s = all.entry(who).or_default();
             (s.notes, s.load, s.most) = (s.notes + 1, s.load + load, s.most.max(load));
-            s.memory = s.memory.max(after(what, "память ").unwrap_or(0.0));
+            s.memory = s.memory.max(after(what, ", память ").unwrap_or(0.0));
+            s.video = s.video.max(after(what, "видеопамять ").unwrap_or(0.0));
         } else if let Some((name, _)) = what.strip_prefix("плавность, ").and_then(|t| t.split_once(':')) {
             let s = all.entry(name).or_default();
             let n = |word| after(what, word).unwrap_or(0.0);
             (s.frames, s.late, s.jerks, s.worst) = (s.frames + n("кадров "), s.late + n("опоздало "), s.jerks + n("рывков "), s.worst.max(n("худший ")));
+            (s.missed, s.queue) = (s.missed + n("не ответил "), s.queue.max(n("в очереди до ")));
         }
     }
     let mut out = String::new();
@@ -54,10 +60,13 @@ pub fn sums(log: &str) -> String {
         for (who, s) in all {
             let mut says = Vec::new();
             if s.notes > 0 {
-                says.push(format!("{:.1} % ядра в среднем, до {:.1}, память до {:.0} МБ, записей {}", s.load / s.notes as f32, s.most, s.memory, s.notes));
+                let video = if s.video > 0.0 { format!(", видеопамять до {:.0} МБ", s.video) } else { String::new() };
+                says.push(format!("{:.1} % ядра в среднем, до {:.1}, память до {:.0} МБ{video}, записей {}", s.load / s.notes as f32, s.most, s.memory, s.notes));
             }
             if s.frames > 0.0 {
-                says.push(format!("кадров {:.0}, опоздало {:.1} %, рывков {:.0}, худший {:.0} мс", s.frames, s.late * 100.0 / s.frames, s.jerks, s.worst));
+                let missed = if s.missed > 0.0 { format!(", экран не ответил {:.0}", s.missed) } else { String::new() };
+                let queue = if s.queue > 0.0 { format!(", в очереди до {:.0}", s.queue) } else { String::new() };
+                says.push(format!("кадров {:.0}, опоздало {:.1} %, рывков {:.0}, худший {:.0} мс{missed}{queue}", s.frames, s.late * 100.0 / s.frames, s.jerks, s.worst));
             }
             let _ = writeln!(out, "  {who}: {}", says.join("; "));
         }
@@ -100,6 +109,10 @@ mod tests {
             25.12 11:26:00 островок: закрылся\r\nобрывок\r\n";
         assert_eq!(sums(log), "Итоги 24.12\n  обои: 2.0 % ядра в среднем, до 2.0, память до 80 МБ, записей 1\nИтоги 25.12\n  док: кадров 400, опоздало 1.0 %, рывков 1, худший 63 мс\n  обои: 30.0 % ядра в среднем, до 42.0, память до 85 МБ, записей 2\n");
         assert_eq!(sums(""), "");
+        let log = "27.12 0:00:00 островок: нагрузка 2.0 % ядра, кадров 10, память 80 МБ, видеопамять 210 МБ, дескрипторов 1\r\n\
+            27.12 0:00:01 островок: плавность, островок: кадров 100, опоздало 2 (2.0 %), рывков 1, худший 63 мс, в худшем экран 60, рисование 0.6 мс в среднем, до 2, экран не ответил 3, в очереди до 5\r\n\
+            27.12 0:10:01 островок: плавность, островок: кадров 100, опоздало 0 (0.0 %), рывков 0, худший 6 мс, рисование 0.6 мс в среднем, до 2, экран не ответил 1, в очереди до 3\r\n";
+        assert_eq!(sums(log), "Итоги 27.12\n  островок: 2.0 % ядра в среднем, до 2.0, память до 80 МБ, видеопамять до 210 МБ, записей 1; кадров 200, опоздало 1.0 %, рывков 1, худший 63 мс, экран не ответил 4, в очереди до 5\n");
     }
 
     #[test]

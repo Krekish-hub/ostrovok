@@ -62,7 +62,7 @@ pub static DRAWN: AtomicU32 = AtomicU32::new(0);
 /// Номер главного потока.
 static FIRST: AtomicU32 = AtomicU32::new(0);
 /// С какой нагрузки (% ядра) записываем, какие потоки её дают.
-const HEAVY: f64 = 15.0;
+const HEAVY: f64 = 5.0;
 
 fn file(name: &str) -> PathBuf {
     sys::data_dir().join(name)
@@ -120,7 +120,15 @@ struct Frames {
     draw_worst: f32,
     /// Из чего сложился худший кадр: экран, свои расчёты, видеокарта, показ, прочее.
     why: [f32; 5],
+    /// Сколько раз экран не ответил вовремя и сколько кадров самое большее стояло в очереди к нему.
+    missed: u32,
+    queue: u32,
+    /// Что было открыто в худшем кадре.
+    place: &'static str,
 }
+
+/// С этого в журнале начинается название страницы.
+const OPEN: &str = ", в худшем открыто «";
 
 impl Frames {
     fn text(&self, name: &str) -> String {
@@ -128,7 +136,33 @@ impl Frames {
         // рывок был: что в худшем кадре заняло больше всего
         let why = ["экран", "свои расчёты", "видеокарта", "показ", "прочее"].iter().zip(self.why).max_by(|a, b| a.1.total_cmp(&b.1));
         let why = why.filter(|_| self.jerk > 0).map_or(String::new(), |(what, ms)| format!(", в худшем {what} {ms:.0}"));
-        format!("плавность, {name}: кадров {}, опоздало {} ({part:.1} %), рывков {}, худший {:.0} мс{why}, рисование {:.1} мс в среднем, до {:.0}", self.all, self.late, self.jerk, self.worst, self.draw / self.all.max(1) as f64, self.draw_worst)
+        let mut out = format!("плавность, {name}: кадров {}, опоздало {} ({part:.1} %), рывков {}, худший {:.0} мс{why}, рисование {:.1} мс в среднем, до {:.0}", self.all, self.late, self.jerk, self.worst, self.draw / self.all.max(1) as f64, self.draw_worst);
+        // какие страницы открывают, это уже подробности: на них отдельное согласие
+        if !self.place.is_empty() && more::on() {
+            out += &format!("{OPEN}{}»", self.place);
+        }
+        if self.missed > 0 {
+            out += &format!(", экран не ответил {}", self.missed);
+        }
+        if self.queue > 0 {
+            out += &format!(", в очереди до {}", self.queue);
+        }
+        out
+    }
+}
+
+/// Экран не ответил вовремя.
+pub fn missed(name: &'static str) {
+    if let Ok(mut all) = FRAMES.lock() {
+        all.entry(name).or_default().missed += 1;
+    }
+}
+
+/// Сколько кадров сейчас ждёт экрана.
+pub fn queued(name: &'static str, n: u32) {
+    if let Ok(mut all) = FRAMES.lock() {
+        let f = all.entry(name).or_default();
+        f.queue = f.queue.max(n);
     }
 }
 
@@ -161,7 +195,7 @@ pub fn period() -> f32 {
 
 /// Кадр во время движения. `gap`: сколько прошло с прошлого, `due`: сколько должно было, `draw`: сколько рисовали.
 /// `parts`: сколько ждали экрана, считали сами, ждали видеокарту и показывали.
-pub fn frame(name: &'static str, gap: f32, due: f32, draw: f32, parts: [f32; 4]) {
+pub fn frame(name: &'static str, place: &'static str, gap: f32, due: f32, draw: f32, parts: [f32; 4]) {
     let Ok(mut all) = FRAMES.lock() else { return };
     let f = all.entry(name).or_default();
     f.all += 1;
@@ -169,7 +203,7 @@ pub fn frame(name: &'static str, gap: f32, due: f32, draw: f32, parts: [f32; 4])
     f.jerk += (gap > 50.0) as u32;
     if gap > f.worst {
         let [wait, ours, card, show] = parts;
-        (f.worst, f.why) = (gap, [wait, ours, card, show, (gap - wait - draw).max(0.0)]);
+        (f.worst, f.why, f.place) = (gap, [wait, ours, card, show, (gap - wait - draw).max(0.0)], place);
     }
     f.draw += draw as f64;
     f.draw_worst = f.draw_worst.max(draw);
@@ -360,7 +394,8 @@ fn watch(main: bool) {
         let w = weight();
         let load = (w.0 - was.0) as f64 / 100.0 / (now - at) as f64;
         let game = if main && crate::HIDDEN.load(Ordering::Relaxed) { ", игра на весь экран" } else { "" };
-        note(format!("нагрузка {load:.1} % ядра, кадров {}, память {} МБ, дескрипторов {}, объектов {}, занято памяти компьютера {} %{game}", DRAWN.swap(0, Ordering::Relaxed), w.1, w.2, w.3, sys::ram()));
+        let video = crate::paint::video().map_or(String::new(), |v| format!(", видеопамять {v} МБ"));
+        note(format!("нагрузка {load:.1} % ядра, кадров {}, память {} МБ{video}, дескрипторов {}, объектов {}, занято памяти компьютера {} %{game}", DRAWN.swap(0, Ordering::Relaxed), w.1, w.2, w.3, sys::ram()));
         flush(200);
         let after = threads();
         if load >= HEAVY {
@@ -622,8 +657,22 @@ fn text(most: usize, full: bool) -> String {
     out += &sums;
     out += "\nЖурнал:\n";
     // вместе не больше прежнего: у формы есть предел
+    // согласие забрали, а в журнале ещё есть строчки, записанные при нём
+    let log = if full { log } else { bare(&log) };
     out += tail(&sums::pack(&log), most.saturating_sub(sums.len()));
     clean(&out).replace("\r\n", "\n").replace('\n', "\r\n")
+}
+
+/// Журнал без названий страниц: они только для подробного отчёта.
+fn bare(log: &str) -> String {
+    let mut out = String::with_capacity(log.len());
+    for line in log.split_inclusive('\n') {
+        match line.split_once(OPEN).and_then(|(a, b)| Some((a, b.split_once('»')?.1))) {
+            Some((a, b)) => out.extend([a, b]),
+            None => out += line,
+        }
+    }
+    out
 }
 
 /// Складывает отчёт в файл и говорит, где он. Монитор и мышь отвечают не сразу, поэтому не из главного потока.
@@ -650,6 +699,12 @@ pub fn heard(v: &Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pages_need_a_yes() {
+        let log = "27.12 1:00 островок: плавность, островок: кадров 9, до 2, в худшем открыто «Погода», в очереди до 3\r\n27.12 1:01 островок: закрылся\r\n";
+        assert_eq!(bare(log), "27.12 1:00 островок: плавность, островок: кадров 9, до 2, в очереди до 3\r\n27.12 1:01 островок: закрылся\r\n");
+    }
 
     #[test]
     fn marks() {
@@ -704,7 +759,7 @@ mod tests {
     #[test]
     fn smooth() {
         for gap in [4.2, 4.2, 8.0, 60.0] {
-            frame("проверка", gap, 4.2, 1.0, [0.0; 4]);
+            frame("проверка", "", gap, 4.2, 1.0, [0.0; 4]);
         }
         let f = FRAMES.lock().unwrap()["проверка"];
         assert_eq!((f.all, f.late, f.jerk, f.worst), (4, 2, 1, 60.0));

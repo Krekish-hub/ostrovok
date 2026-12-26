@@ -601,7 +601,7 @@ impl Isle {
         let a = r(a.x, a.y, a.w, TOPS - 6.0);
         self.ui.hit(a, key, Kind::Push);
         let (hot, k) = (self.ui.warm(key), self.ui.sink(key, 0.98));
-        let lit = self.ui.tw(key, 1, (self.launch.sel == Some(0)) as u8 as f32, 0.2, EASE);
+        let lit = self.ui.lit(key, 1, self.launch.sel == Some(0));
         p.push(a.mid(), (k, k), (0.0, 0.0));
         p.fill(r(a.x, a.y + up, a.w, a.h), 16.0, mix(mix(FAINT, 0xffffff24, hot), FILL, lit));
         // справа две строки: второе значение и что сделает Enter
@@ -689,7 +689,7 @@ impl Isle {
         let ((_, by), seen) = Slide::now(&row.slide, self.now);
         let (was, key) = (p.alpha, Key(Part::Launch, "row", n));
         self.ui.hit(cut(r(a.x, a.y + by, a.w, a.h), view), key, Kind::Push);
-        let (hot, lit, k) = (self.ui.warm(key), self.ui.tw(key, 1, sel as u8 as f32, 0.2, EASE), self.ui.sink(key, 0.98));
+        let (hot, lit, k) = (self.ui.warm(key), self.ui.lit(key, 1, sel), self.ui.sink(key, 0.98));
         p.alpha = was * seen;
         if let Some(head) = row.head {
             p.drift(head, HINT, r(a.x + 10.0, a.y - HEAD + 1.0, 200.0, 18.0), by, DIM);

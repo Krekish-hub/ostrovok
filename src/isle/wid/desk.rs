@@ -13,6 +13,7 @@ use crate::view::window::{calm, quiet, still};
 use crate::wall::on_desk;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::mpsc::channel;
 use std::sync::Mutex;
@@ -336,8 +337,18 @@ unsafe extern "system" fn heard(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESUL
     LRESULT(0)
 }
 
-/// Лист карточки на столе и как он сейчас лежит.
+/// Стопка всех листов сцены.
+struct Pile {
+    root: IDCompositionVisual,
+    /// Лист убрали, а композитору ещё не сказали.
+    stale: Cell<bool>,
+    count: Cell<i32>,
+}
+
+/// Лист карточки на столе и как он сейчас лежит. Исчезая, сам уходит со сцены: забытый остался бы на рабочем столе
+/// пустым стёклышком, и убрать его было бы некому.
 struct Sheet {
+    pile: Rc<Pile>,
     face: IDCompositionSurface,
     visual: IDCompositionVisual,
     fog: IDCompositionEffectGroup,
@@ -353,7 +364,7 @@ struct Gear {
     card: Card,
     stage: IDCompositionDevice,
     screen: IDCompositionTarget,
-    root: IDCompositionVisual,
+    pile: Rc<Pile>,
     paints: Vec<(Paint, (u32, u32))>,
 }
 
@@ -365,7 +376,7 @@ impl Gear {
             let screen = stage.CreateTargetForHwnd(h, true)?;
             let root = stage.CreateVisual()?;
             screen.SetRoot(&root)?;
-            Ok(Gear { card, stage, screen, root, paints: Vec::new() })
+            Ok(Gear { card, stage, screen, pile: Rc::new(Pile { root, stale: Cell::new(false), count: Cell::new(0) }), paints: Vec::new() })
         }
     }
 
@@ -421,8 +432,9 @@ impl Gear {
             fog.SetOpacity2(0.0)?;
             visual.SetEffect(&fog)?;
             // без соседа `false` значит поверх всех, `true`: под всеми
-            self.root.AddVisual(&visual, !top, None)?;
-            Ok(Sheet { face, visual, fog, size, scale, strip: None, put: None })
+            self.pile.root.AddVisual(&visual, !top, None)?;
+            self.pile.count.set(self.pile.count.get() + 1);
+            Ok(Sheet { pile: self.pile.clone(), face, visual, fog, size, scale, strip: None, put: None })
         }
     }
 }
@@ -432,10 +444,18 @@ impl Gear {
 impl std::ops::Drop for Gear {
     fn drop(&mut self) {
         unsafe {
-            let _ = self.root.RemoveAllVisuals();
+            let _ = self.pile.root.RemoveAllVisuals();
             let _ = self.screen.SetRoot(None);
             let _ = self.stage.Commit();
         }
+    }
+}
+
+impl std::ops::Drop for Sheet {
+    fn drop(&mut self) {
+        let _ = unsafe { self.pile.root.RemoveVisual(&self.visual) };
+        self.pile.count.set(self.pile.count.get() - 1);
+        self.pile.stale.set(true);
     }
 }
 
@@ -1188,7 +1208,14 @@ impl Desk {
     /// Двигает и рисует всё, что пора. Ответ: когда прийти снова.
     fn step(&mut self, dt: f32) -> Result<Next> {
         let now = self.now;
+        // карточку убрали прямо из руки: и место под неё больше ни к чему
+        if self.carry.as_ref().is_some_and(|c| !self.tiles.iter().any(|t| t.slot.id == c.id && (t.shown || t.gone))) {
+            self.carry = None;
+        }
         if self.tiles.iter().all(|t| !t.shown && !t.gone) {
+            if let Some(g) = self.gear.as_ref().filter(|g| g.pile.stale.take()) {
+                unsafe { g.stage.Commit()? };
+            }
             return Ok(Next::Sleep(self.wait()));
         }
         if self.gear.is_none() {
@@ -1244,14 +1271,8 @@ impl Desk {
             }
         }
         glides |= self.nest(dt, &mut fresh)?;
-        let was = self.tiles.len();
-        if let Some(g) = &self.gear {
-            for t in self.tiles.iter().filter(|t| t.gone && !t.seen.busy(now) && t.seen.x(now) <= 0.0) {
-                t.sheet.iter().for_each(|s| drop(unsafe { g.root.RemoveVisual(&s.visual) }));
-            }
-        }
         self.tiles.retain(|t| !(t.gone && !t.seen.busy(now) && t.seen.x(now) <= 0.0));
-        fresh |= was != self.tiles.len();
+        fresh |= self.gear.as_ref().is_some_and(|g| g.pile.stale.take());
         if fresh {
             #[cfg(debug_assertions)]
             {
@@ -1317,12 +1338,7 @@ impl Desk {
         t.face.draw(&mut Pen { p, f: &mut self.feed, t: tone, now: self.now, still: self.still, size: t.slot.size, face: t.slot.face, a, shell }, t.slot.kind);
         p.end()?;
         if t.sheet.as_ref().is_none_or(|s| s.size != size || s.scale != k) {
-            let mut new = g.sheet(size, k, true)?;
-            if let Some(old) = t.sheet.take() {
-                unsafe { g.root.RemoveVisual(&old.visual)? };
-                new.put = None;
-            }
-            t.sheet = Some(new);
+            t.sheet = Some(g.sheet(size, k, true)?);
         }
         if let Some(s) = &t.sheet {
             g.lay(k, &s.face, size)?;
@@ -1392,10 +1408,6 @@ impl Desk {
         let (Some(c), Some(g)) = (&mut self.carry, &mut self.gear) else { return Ok(false) };
         let Some((s, at)) = c.to.clone() else { return Ok(false) };
         if c.left && !c.seen.busy(now) {
-            if let Some(n) = c.nest.take() {
-                unsafe { g.root.RemoveVisual(&n.visual)? };
-                *fresh = true;
-            }
             self.carry = None;
             return Ok(false);
         }
@@ -1404,9 +1416,6 @@ impl Desk {
         let k = s.scale;
         let size = ((w * k).round() as u32, (h * k).round() as u32);
         if c.nest.as_ref().is_none_or(|n| n.size != size) {
-            if let Some(n) = c.nest.take() {
-                unsafe { g.root.RemoveVisual(&n.visual)? };
-            }
             let p = g.paint(k, size)?;
             p.begin();
             nest(p, r(0.0, 0.0, w, h), &Tone::new(&self.look, light));
@@ -1537,8 +1546,8 @@ impl Desk {
             // та, что в руке, поверх остальных
             if let (Some(g), Some(s)) = (&self.gear, &t.sheet) {
                 unsafe {
-                    let _ = g.root.RemoveVisual(&s.visual);
-                    let _ = g.root.AddVisual(&s.visual, false, None);
+                    let _ = g.pile.root.RemoveVisual(&s.visual);
+                    let _ = g.pile.root.AddVisual(&s.visual, false, None);
                 }
             }
         }
@@ -1781,6 +1790,7 @@ impl Desk {
                         let mut s = g.sheet((8, 8), 1.0, false)?;
                         g.lay(1.0, &s.face, (8, 8))?;
                         s.put((0.0, 0.0), 0.0, (0.0, 0.0), 1000.0, 0.0, 1.0)?;
+                        std::mem::forget(s);
                         unsafe { g.stage.Commit() }
                     })();
                 }
@@ -1820,7 +1830,7 @@ impl Desk {
             one["hits"] = t.face.ui.hits.iter().map(|h| json!([h.1 .1, h.1 .2])).collect();
             one
         }).collect();
-        let all = json!({"tiles": tiles, "count": self.count, "sent": self.sent, "edit": self.edit.is_some(), "asleep": self.asleep, "gear": self.gear.is_some(), "paints": self.gear.as_ref().map_or(0, |g| g.paints.len()), "moving": self.moving,
+        let all = json!({"tiles": tiles, "count": self.count, "sent": self.sent, "edit": self.edit.is_some(), "asleep": self.asleep, "gear": self.gear.is_some(), "paints": self.gear.as_ref().map_or(0, |g| g.paints.len()), "sheets": self.gear.as_ref().map_or(0, |g| g.pile.count.get()), "moving": self.moving,
             "wants": [self.wants.0, self.wants.1], "nest": self.carry.as_ref().and_then(|c| c.to.as_ref()).map(|t| json!([t.0.name, t.1 .0, t.1 .1])), "root": [self.root.0, self.root.1], "light": self.light, "scene": rect(self.h), "wait": self.wait(),
             "load": self.feed.load, "timer": self.feed.timer.is_some(), "notes": self.feed.notes.len(), "aside": on_desk(under(self.root.0 + 3, self.root.1 + 3)),
             "visible": unsafe { IsWindowVisible(self.h).as_bool() }, "clicks": unsafe { GetWindowLongPtrW(self.h, GWL_EXSTYLE) } & WS_EX_TRANSPARENT.0 as isize == 0, "songs": self.feed.song.as_ref().map(|s| s.place(unix()))});

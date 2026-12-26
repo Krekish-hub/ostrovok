@@ -90,6 +90,9 @@ pub struct Ui {
     pub over: Option<Key>,
     pub held: Option<Key>,
     tws: HashMap<(Key, u8), Tw>,
+    /// Подсветка кнопок и номер кадра, в котором каждую рисовали последний раз.
+    warms: HashMap<Key, (Tw, u32)>,
+    turn: u32,
     pub now: f64,
     pub still: bool,
     pub tip: Tip,
@@ -109,7 +112,17 @@ impl Default for Tip {
     }
 }
 
+/// За сколько кнопка загорается под курсором и гаснет за ним. Загорается почти сразу: иначе, если быстро вести по
+/// списку, светятся те, что уже позади, а не та, на которой курсор.
+const LIT: (f32, f32) = (0.08, 0.2);
+
 impl Ui {
+    /// Новый кадр: кнопки называют себя заново.
+    pub fn fresh(&mut self) {
+        self.hits.clear();
+        self.turn = self.turn.wrapping_add(1);
+    }
+
     pub fn hit(&mut self, a: R, key: Key, kind: Kind) {
         let seen = self.view.map_or(a, |v| super::launch::cut(a, v));
         if !self.deaf && seen.h > a.h * 0.4 {
@@ -140,10 +153,30 @@ impl Ui {
         self.tws.get(&(key, slot)).map_or(0.0, |t| t.x(self.now))
     }
 
+    /// То же для того, что светится под курсором: загорается быстро, гаснет мягко.
+    pub fn lit(&mut self, key: Key, slot: u8, on: bool) -> f32 {
+        self.tw(key, slot, on as u8 as f32, if on { LIT.0 } else { LIT.1 }, OUT)
+    }
+
     /// Насколько кнопка под курсором, от 0 до 1.
     pub fn warm(&mut self, key: Key) -> f32 {
         let on = self.over == Some(key) && self.held.is_none_or(|h| h == key);
-        self.tw(key, 250, on as u8 as f32, 0.2, EASE)
+        let (now, still, turn) = (self.now, self.still, self.turn);
+        let (t, seen) = self.warms.entry(key).or_insert((Tw::at(0.0), turn));
+        // её не рисовали: страницу закрывали, и прошлая подсветка уже ни при чём
+        if turn.wrapping_sub(*seen) > 1 {
+            *t = Tw::at(0.0);
+        }
+        *seen = turn;
+        t.go(now, on as u8 as f32, if still { 0.0 } else if on { LIT.0 } else { LIT.1 }, 0.0, OUT);
+        t.x(now)
+    }
+
+    /// Насколько светятся кнопка под курсором и все остальные вместе.
+    #[cfg(test)]
+    pub fn glows(&self) -> (f32, f32) {
+        let all = self.warms.iter().filter(|w| w.1 .1 == self.turn).map(|w| (Some(*w.0) == self.over, w.1 .0.x(self.now)));
+        all.fold((0.0, 0.0), |s, (on, x)| if on { (s.0 + x, s.1) } else { (s.0, s.1 + x) })
     }
 
     /// Во сколько раз кнопка сжата нажатием: до `deep`.
@@ -153,12 +186,13 @@ impl Ui {
     }
 
     pub fn busy(&self) -> bool {
-        self.tws.values().any(|t| t.busy(self.now))
+        self.tws.values().chain(self.warms.values().map(|w| &w.0)).any(|t| t.busy(self.now))
     }
 
     /// Островок закрыли: переходы кнопок больше не нужны.
     pub fn forget(&mut self) {
         self.tws.clear();
+        self.warms.clear();
         self.tip = Tip::default();
     }
 }
@@ -405,7 +439,8 @@ impl Isle {
         for (n, t) in names.iter().enumerate() {
             let (own, b) = (Key(key.0, key.1, n), r(a.x + 2.0 + ONE * n as f32, a.y + 2.0, ONE, 22.0));
             self.ui.hit(b, own, Kind::Push);
-            let c = self.ui.tw(own, 1, if n == at { 1.0 } else if self.ui.over == Some(own) { 0.6 } else { 0.0 }, 0.2, EASE);
+            let on = self.ui.tw(own, 1, (n == at) as u8 as f32, 0.2, EASE);
+            let c = on.max(0.6 * self.ui.warm(own));
             say(p, t, TEXT.size(120).mid(), b, mix(DIM, INK, c));
         }
     }
@@ -531,6 +566,32 @@ pub fn fade(c: C, k: f32) -> C {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Подсветка не отстаёт от курсора: новая кнопка горит почти сразу, прежняя гаснет мягко.
+    #[test]
+    fn follows() {
+        let mut u = Ui::default();
+        let k = |n| Key(Part::Nav, "a", n);
+        let at = |u: &mut Ui, now: f64, over: usize| {
+            u.fresh();
+            (u.now, u.over) = (now, Some(k(over)));
+            [u.warm(k(0)), u.warm(k(1))]
+        };
+        assert_eq!(at(&mut u, 1.0, 9), [0.0; 2]);
+        at(&mut u, 1.1, 0);
+        let [on, _] = at(&mut u, 1.13, 0);
+        assert!(on > 0.6, "через 30 мс кнопка уже видна: {on}");
+        assert_eq!(at(&mut u, 1.19, 0)[0], 1.0);
+        at(&mut u, 1.2, 1);
+        let [off, on] = at(&mut u, 1.24, 1);
+        assert!(off > 0.05 && off < 0.95 && on > off, "курсор ушёл: {off}, {on}");
+        assert!(u.busy());
+        assert_eq!(at(&mut u, 1.5, 1), [0.0, 1.0]);
+        // страницу закрыли вместе с подсветкой и открыли снова
+        u.fresh();
+        u.fresh();
+        assert_eq!(at(&mut u, 9.0, 9), [0.0; 2]);
+    }
 
     #[test]
     fn tweens() {

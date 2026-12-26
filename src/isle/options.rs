@@ -527,7 +527,8 @@ impl Isle {
         self.ui.hit(a, key, Kind::Push);
         let sink = self.ui.sink(key, 0.95);
         let k = self.ui.tw(key, 0, on as u8 as f32, 0.25, EASE);
-        let ink = self.ui.tw(key, 1, (on || self.ui.over == Some(key)) as u8 as f32, 0.25, EASE);
+        let over = self.ui.over == Some(key);
+        let ink = self.ui.lit(key, 1, on || over);
         let grown = self.ui.tw(key, 2, if on { 1.06 } else { 1.0 }, 0.45, OUT);
         let part = self.ui.tw(key, 3, v, 0.7, OUT) / 100.0;
         let no = self.opts.no.filter(|o| o.0 == n).map_or(0.0, |o| refuse((self.now - o.1) as f32));

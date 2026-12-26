@@ -793,7 +793,7 @@ impl Pour {
             };
             if !std::mem::take(&mut first) {
                 let draw = from.elapsed().as_secs_f32() * 1000.0;
-                log::frame("окна", gap * 1000.0, due, 0.0, [draw, 0.0, 0.0, 0.0]);
+                log::frame("окна", "", gap * 1000.0, due, 0.0, [draw, 0.0, 0.0, 0.0]);
             }
             if way > 0.0 && t >= 1.0 {
                 return false;

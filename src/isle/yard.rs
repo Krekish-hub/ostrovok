@@ -545,7 +545,7 @@ impl Isle {
         const PAD: f32 = 4.0;
         self.ui.hit(a, key, Kind::Push);
         let over = self.ui.over == Some(key);
-        let (sink, warm) = (self.ui.sink(key, 0.92), self.ui.tw(key, 0, (on || over) as u8 as f32, 0.2, EASE));
+        let (sink, warm) = (self.ui.sink(key, 0.92), self.ui.lit(key, 0, on || over));
         let ring = self.ui.tw(key, 1, on as u8 as f32, 0.25, EASE);
         let lift = self.ui.tw(key, 2, (over && key.1 == "kind") as u8 as f32, 0.4, OUT);
         p.push(a.mid(), (sink, sink), (0.0, 0.0));

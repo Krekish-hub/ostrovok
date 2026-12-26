@@ -152,7 +152,7 @@ impl Face {
 
     /// Карточка на листе: `c.a` её место. Прежние кнопки забыты, новые названы.
     pub fn draw(&mut self, c: &mut Pen, kind: Kind) {
-        self.ui.hits.clear();
+        self.ui.fresh();
         self.strip = None;
         (self.ui.now, self.ui.still) = (c.now, c.still);
         self.shell(c, 1.0);

@@ -457,3 +457,42 @@ fn knobs_fit() {
 fn pops_fit() {
     fits(pops);
 }
+
+/// Курсор быстро ведут по строкам: насколько в среднем светится кнопка под ним и сколько светят те, что уже позади.
+fn sweep(f: &mut Film, frames: usize) -> (f32, f32, Vec<f32>) {
+    let (mut under, mut behind, mut all) = (0.0, 0.0, Vec::new());
+    for n in 0..frames {
+        f.i.now += 1.0 / 240.0;
+        let down = (n as f32 * 2.5) % 400.0;
+        f.i.moved(-60.0, 60.0 + if down > 200.0 { 400.0 - down } else { down });
+        let from = std::time::Instant::now();
+        let busy = f.i.step(1.0 / 240.0);
+        f.i.frame(busy).expect("кадр");
+        all.push(from.elapsed().as_secs_f32() * 1000.0);
+        let (now, rest) = f.i.ui.glows();
+        (under, behind) = (under + now, behind + rest);
+    }
+    (under / frames as f32, behind / frames as f32, all)
+}
+
+/// Сколько стоит кадр каждой страницы, пока курсор ведут по ней. Печатает таблицу: смотреть глазами, `--nocapture`.
+#[test]
+#[ignore = "замер"]
+fn pages_cost() {
+    let Some(mut f) = rich("cost") else { return };
+    f.i.spot.scale = 1.0;
+    f.i.p = Paint::off(STAGE, 1.0);
+    for t in TABS {
+        f.i.show(t);
+        // открытие страницы: в первых кадрах готовятся её картинки и надписи
+        let (_, _, open) = sweep(&mut f, 120);
+        let (at, first) = open.iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1)).unwrap();
+        println!("{:<9} открывается: худший кадр {first:.1} мс, по счёту {at}", format!("{t:?}"));
+        f.run();
+        sweep(&mut f, 60);
+        let (under, behind, mut all) = sweep(&mut f, 480);
+        let mean = all.iter().sum::<f32>() / all.len() as f32;
+        all.sort_by(f32::total_cmp);
+        println!("{:<9} кадр {mean:.2} мс, 99 % до {:.2}, худший {:.1}; под курсором {:.0} %, позади {:.0} %", format!("{t:?}"), all[all.len() * 99 / 100], all[all.len() - 1], under * 100.0, behind * 100.0);
+    }
+}

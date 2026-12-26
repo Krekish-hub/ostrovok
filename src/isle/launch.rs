@@ -775,8 +775,8 @@ impl Isle {
         let down = mine(self.ui.held);
         let over = mine(self.ui.over) && (self.ui.held.is_none() || down) || drag.is_some();
         let sel = l.sel == Some(n + l.seek.answer.is_some() as usize);
-        let hot = self.ui.tw(key, 0, over as u8 as f32, 0.2, EASE);
-        let lit = self.ui.tw(key, 1, sel as u8 as f32, 0.2, EASE);
+        let hot = self.ui.lit(key, 0, over);
+        let lit = self.ui.lit(key, 1, sel);
         let to = if drag.is_some() { (1.12, 0.0) } else if down { (0.9, 0.0) } else if over || sel { (1.08, -2.0) } else { (1.0, 0.0) };
         let (mut size, mut up) = (self.ui.tw(key, 2, to.0, 0.35, OUT), self.ui.tw(key, 3, to.1, 0.35, OUT));
         p.alpha = was * alpha;
@@ -802,7 +802,7 @@ impl Isle {
         let dot = self.ui.tw(key, 4, (app.pin && !over) as u8 as f32, 0.15, EASE);
         p.fill(r(body.right() - 14.0, body.y + 8.0, 5.0, 5.0), 2.5, fade(self.look.shelf, dot));
         let over = over && drag.is_none();
-        let (k, size) = (self.ui.tw(off, 0, over as u8 as f32, 0.16, EASE), self.ui.tw(off, 1, if over { 1.0 } else { 0.5 }, 0.3, OUT));
+        let (k, size) = (self.ui.lit(off, 0, over), self.ui.tw(off, 1, if over { 1.0 } else { 0.5 }, 0.3, OUT));
         let plus = self.ui.tw(off, 2, !app.pin as u8 as f32, 0.2, EASE);
         if k > 0.004 {
             let b = r(body.right() - 25.0, body.y + 2.0, 22.0, 22.0);

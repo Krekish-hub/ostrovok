@@ -191,8 +191,14 @@ pub struct Paint {
     pub pace: u32,
     /// Экран уже ждёт кадр.
     free: std::cell::Cell<bool>,
+    /// Сколько кадров ушло на экран без разрешения: он спал или был занят игрой и вовремя не ответил.
+    owed: std::cell::Cell<u32>,
+    /// Этот кадр как раз такой.
+    rush: std::cell::Cell<bool>,
     /// Для журнала: чьё окно, сколько длится кадр экрана, когда начали рисовать и когда показали прошлый.
     name: &'static str,
+    /// Что в этом окне открыто: видно, какая страница рисовалась в худшем кадре.
+    pub place: &'static str,
     due: f32,
     from: Instant,
     last: Option<Instant>,
@@ -254,6 +260,22 @@ pub struct Paint {
 /// Видеокарта. Драйвер просыпается дольше, чем открывается всё остальное окно, поэтому будим его заранее в другом потоке.
 pub struct Card(IDXGIDevice1);
 
+struct Held(IDXGIAdapter3);
+
+// описание видеокарты, а не устройство: ему всё равно, какой поток спрашивает
+unsafe impl Send for Held {}
+
+/// Последняя видеокарта, на которой мы рисовали.
+static CARD: std::sync::Mutex<Option<Held>> = std::sync::Mutex::new(None);
+
+/// Сколько видеопамяти занимает эта программа, МБ.
+pub fn video() -> Option<u64> {
+    let all = CARD.lock().ok()?;
+    let mut m = DXGI_QUERY_VIDEO_MEMORY_INFO::default();
+    unsafe { all.as_ref()?.0.QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &mut m).ok()? };
+    Some(m.CurrentUsage >> 20)
+}
+
 // устройством пользуется один поток за раз: сначала тот, что его создал, потом окно
 unsafe impl Send for Card {}
 
@@ -273,6 +295,9 @@ impl Card {
             }
             let dxgi: IDXGIDevice1 = d3.ok_or(E_FAIL)?.cast()?;
             dxgi.SetMaximumFrameLatency(1)?;
+            if let Ok(mut c) = CARD.lock() {
+                *c = dxgi.GetAdapter().and_then(|a| a.cast()).ok().map(Held);
+            }
             Ok(Card(dxgi))
         }
     }
@@ -355,7 +380,7 @@ impl Paint {
             let fluent = fluent.as_bool();
             let ready = swap.as_ref().map_or(HANDLE::default(), |s| s.GetFrameLatencyWaitableObject());
             let mut me = Paint {
-                scale, alpha: 1.0, rest: true, frame: 0, pace: 1, free: Default::default(), name: log::name(h), due: log::period(), from: Instant::now(), last: None, stood: Default::default(), took: 0.0, hush: false, #[cfg(debug_assertions)] stuck: 0, size, d2, dc, swap, ready, _hold: hold, brush, round, write, fluent,
+                scale, alpha: 1.0, rest: true, frame: 0, pace: 1, free: Default::default(), owed: Default::default(), rush: Default::default(), name: log::name(h), place: "", due: log::period(), from: Instant::now(), last: None, stood: Default::default(), took: 0.0, hush: false, #[cfg(debug_assertions)] stuck: 0, size, d2, dc, swap, ready, _hold: hold, brush, round, write, fluent,
                 family: if fluent { "Segoe UI Variable Text" } else { "Segoe UI" }.into(),
                 formats: HashMap::new(), words: HashMap::new(), shapes: HashMap::new(), folders: HashMap::new(), casts: HashMap::new(), stills: Default::default(), sketches: HashMap::new(), stickers: HashMap::new(), pane: None, mists: Default::default(), haze: None, plain: false, firm: false, lamps: HashMap::new(), moved: Vec::new(), clips: Default::default(), aside: None,
                 #[cfg(test)]
@@ -420,13 +445,43 @@ impl Paint {
         }
     }
 
-    /// Ждёт, пока экран будет готов принять следующий кадр. На каждый кадр ровно одно ожидание:
-    /// лишний показ без него копится, и тогда видеодрайвер ждёт сам, занимая процессор вхолостую.
+    /// Ждёт, пока экран будет готов принять следующий кадр. На каждый кадр ровно одно ожидание. Экран спит или занят
+    /// игрой и не отвечает: показываем без него. Но обычный показ оставил бы такой кадр в очереди навсегда, и всё, что
+    /// мы рисуем, отставало бы от курсора: монитор поспал семь минут, набралось сорок кадров. Поэтому он вытесняет
+    /// прежние (`rush`), а когда экран снова отвечает, лишние разрешения забираем.
     pub fn wait(&self) {
-        if !self.free.replace(true) {
-            let from = Instant::now();
-            unsafe { WaitForSingleObject(self.ready, 60) };
-            self.stood.set(self.stood.get() + from.elapsed().as_secs_f32() * 1000.0);
+        if self.free.replace(true) {
+            return;
+        }
+        let from = Instant::now();
+        let ready = |ms| unsafe { WaitForSingleObject(self.ready, ms) };
+        match ready(60) {
+            WAIT_OBJECT_0 => {
+                // разрешение всегда одно, и мы его уже взяли: остальные от лишних кадров
+                let mut more = self.owed.take();
+                while ready(if more > 0 { 20 } else { 0 }) == WAIT_OBJECT_0 {
+                    more = more.saturating_sub(1);
+                }
+            }
+            WAIT_TIMEOUT => self.miss(),
+            _ => {}
+        }
+        self.stood.set(self.stood.get() + from.elapsed().as_secs_f32() * 1000.0);
+    }
+
+    fn miss(&self) {
+        self.owed.set(self.owed.get() + 1);
+        self.rush.set(true);
+        log::missed(self.name);
+    }
+
+    /// Сколько показанных нами кадров экран ещё не вывел.
+    fn queue(&self) -> Option<u32> {
+        let s = self.swap.as_ref()?;
+        let mut done = DXGI_FRAME_STATISTICS::default();
+        unsafe {
+            s.GetFrameStatistics(&mut done).ok()?;
+            Some(s.GetLastPresentCount().ok()?.saturating_sub(done.PresentCount))
         }
     }
 
@@ -459,7 +514,7 @@ impl Paint {
             #[cfg(debug_assertions)]
             std::thread::sleep(std::time::Duration::from_millis(std::mem::take(&mut self.stuck)));
             card = Instant::now();
-            done.and_then(|_| self.swap.as_ref().map_or(Ok(()), |s| s.Present(self.pace, DXGI_PRESENT(0)).ok())).inspect_err(|e| log::note(format!("видеокарта пропала: {}, код {:08X}", self.name, e.code().0)))?;
+            done.and_then(|_| self.swap.as_ref().map_or(Ok(()), |s| s.Present(if self.rush.take() { 0 } else { self.pace }, DXGI_PRESENT(0)).ok())).inspect_err(|e| log::note(format!("видеокарта пропала: {}, код {:08X}", self.name, e.code().0)))?;
         }
         log::DRAWN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let now = Instant::now();
@@ -468,9 +523,12 @@ impl Paint {
         self.took = parts.iter().sum();
         // секунды без кадра это сон компьютера, а не рывок
         if let Some(gap) = self.last.map(ms).filter(|g| *g < 5000.0 && !self.hush) {
-            log::frame(self.name, gap, self.due * self.pace.max(1) as f32, ms(self.from), parts);
+            log::frame(self.name, self.place, gap, self.due * self.pace.max(1) as f32, ms(self.from), parts);
         }
         self.last = Some(now);
+        if self.frame % 32 == 0 && !self.hush {
+            self.queue().iter().for_each(|n| log::queued(self.name, *n));
+        }
         // надписи, которых давно нет на экране, больше не держим
         if self.frame % 256 == 0 || self.words.len() > 3000 {
             // кадры могут идти раз в секунду: тогда двухсот ждать долго
@@ -1606,5 +1664,90 @@ mod tests {
         assert_eq!(mix(0x000000ff, 0xffffffff, 0.0), 0x000000ff);
         assert_eq!(mix(0x000000ff, 0xffffffff, 1.0), 0xffffffff);
         assert_eq!(mix(0xff000000, 0x00ff00ff, 0.5), 0x80800080);
+    }
+}
+
+/// Очередь кадров к экрану. Нужен настоящий экран, поэтому сами по себе не идут: окошко 8 на 8 точек в углу.
+#[cfg(test)]
+mod queue {
+    use super::*;
+    use windows::Win32::Foundation::COLORREF;
+    use windows::Win32::UI::WindowsAndMessaging::*;
+
+    fn paint() -> Paint {
+        let h = unsafe {
+            let style = WS_EX_NOREDIRECTIONBITMAP | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
+            let h = CreateWindowExW(style, w!("Static"), w!(""), WS_POPUP, 2, 2, 8, 8, None, None, None, None).unwrap();
+            let _ = SetLayeredWindowAttributes(h, COLORREF(0), 255, LWA_ALPHA);
+            let _ = ShowWindow(h, SW_SHOWNOACTIVATE);
+            h
+        };
+        Paint::new(h, (8, 8), 1.0, Card::wake().unwrap()).unwrap()
+    }
+
+    /// Столько кадров подряд, как во время движения. Сколько их в среднем стоит в очереди под конец.
+    fn run(p: &mut Paint, n: u32) -> f32 {
+        let mut all = Vec::new();
+        for i in 0..n {
+            p.wait();
+            p.begin();
+            p.fill(r(0.0, 0.0, 8.0, 8.0), 0.0, if i % 2 == 0 { 0x10101020 } else { 0x20202020 });
+            p.end().unwrap();
+            all.extend(p.queue().map(|q| q as f32));
+        }
+        let end = &all[all.len() / 2..];
+        end.iter().sum::<f32>() / end.len() as f32
+    }
+
+    /// Экран не ответил `n` раз подряд.
+    fn asleep(p: &mut Paint, n: u32) {
+        for _ in 0..n {
+            p.free.set(true);
+            p.miss();
+            p.begin();
+            p.end().unwrap();
+        }
+    }
+
+    #[test]
+    #[ignore = "нужен экран"]
+    fn drains() {
+        let mut p = paint();
+        for pace in [1, 2] {
+            p.pace = pace;
+            let usual = run(&mut p, 120);
+            for miss in [1, 5, 40] {
+                asleep(&mut p, miss);
+                let from = Instant::now();
+                let first = run(&mut p, 4);
+                let long = from.elapsed().as_millis();
+                let after = run(&mut p, 120);
+                println!("шаг {pace}, экран не ответил {miss}: в очереди было {usual:.1}, сразу после {first:.1} ({long} мс на 4 кадра), стало {after:.1}");
+                assert!(after < usual + 0.5, "лишние кадры остались в очереди");
+            }
+            // пропажу не заметили: рассасывается в первом же перерыве
+            asleep(&mut p, 3);
+            p.owed.set(0);
+            p.free.set(true);
+            p.begin();
+            p.end().unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(150));
+            assert!(run(&mut p, 120) < usual + 0.5, "лишние кадры остались после перерыва");
+        }
+    }
+
+    /// Смена размера разрешения не теряет и лишнего не даёт.
+    #[test]
+    #[ignore = "нужен экран"]
+    fn resized() {
+        let mut p = paint();
+        let usual = run(&mut p, 120);
+        for n in 0..20 {
+            p.resize((8 + n % 3, 8), 1.0).unwrap();
+            let from = Instant::now();
+            run(&mut p, 6);
+            assert!(from.elapsed().as_millis() < 300, "после смены размера экран не отвечает");
+        }
+        assert!(run(&mut p, 120) < usual + 0.5);
     }
 }

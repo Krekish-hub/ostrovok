@@ -389,7 +389,7 @@ impl Isle {
         let mine = |k: Option<Key>| k == Some(key) || k == Some(off);
         let down = mine(self.ui.held);
         let over = mine(self.ui.over) && (self.ui.held.is_none() || down);
-        let hot = self.ui.tw(key, 0, over as u8 as f32, 0.2, EASE);
+        let hot = self.ui.lit(key, 0, over);
         let faint = self.ui.tw(key, 1, if f.gone { 0.4 } else if f.lift { 0.35 } else { 1.0 }, 0.2, EASE);
         let to = if down { (0.94, 0.0) } else if over { (1.04, -2.0) } else { (1.0, 0.0) };
         let (k, up) = (self.ui.tw(key, 2, to.0, 0.35, OUT), self.ui.tw(key, 3, to.1, 0.35, OUT));
@@ -425,7 +425,7 @@ impl Isle {
             let w = p.exact(&f.name, TEXT.size(115)).min(t.w);
             p.fill(r(t.mid().0 - w / 2.0, p.snap(t.y + 8.0), w, (p.scale * 0.8).round().max(1.0) / p.scale), 0.0, INK);
         }
-        let (k, size) = (self.ui.tw(off, 0, over as u8 as f32, 0.15, EASE), self.ui.tw(off, 1, if over { 1.0 } else { 0.6 }, 0.3, OUT));
+        let (k, size) = (self.ui.lit(off, 0, over), self.ui.tw(off, 1, if over { 1.0 } else { 0.6 }, 0.3, OUT));
         if k > 0.004 {
             let b = r(a.right() - 24.0, a.y + 4.0, 20.0, 20.0);
             let hot = self.ui.warm(off);

@@ -128,6 +128,7 @@ impl Isle {
     /// None: кадр не получился, видеокарту пора искать заново.
     pub(super) fn frame(&mut self, busy: bool) -> Option<()> {
         let mut p = self.p.take()?;
+        p.place = if self.scene == Open { self.tab.name() } else { "" };
         p.begin();
         self.paint(&mut p, busy);
         #[cfg(debug_assertions)]
@@ -141,7 +142,7 @@ impl Isle {
 
     fn paint(&mut self, p: &mut Paint, busy: bool) {
         let (now, mid) = (self.now, STAGE.0 / 2.0);
-        self.ui.hits.clear();
+        self.ui.fresh();
         self.ui.now = now;
         self.ui.still = self.still;
         let (w, h) = (self.w.x.max(8.0), self.tall.x.max(8.0));
@@ -324,7 +325,8 @@ impl Isle {
             }
             let a = if word { r(a.x - 10.0 * deep, a.y, a.w, a.h) } else { a };
             let on = self.ui.tw(key, 0, (t == lit) as u8 as f32, 0.2, EASE);
-            let ink = self.ui.tw(key, 1, (t == lit || self.ui.over == Some(key)) as u8 as f32, 0.2, EASE);
+            let over = self.ui.over == Some(key);
+            let ink = self.ui.lit(key, 1, t == lit || over);
             let k = self.ui.sink(key, 0.94);
             let c = crate::paint::mix(DIM, INK, ink);
             p.push(a.mid(), (k, k), (0.0, 0.0));

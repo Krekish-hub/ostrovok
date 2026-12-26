@@ -565,7 +565,7 @@ impl Isle {
             self.pill(p, Key(Part::Options, "set.ret", n), r(a.mid().0 - w / 2.0, a.mid().1 - 13.0, w, 26.0), t, Skin { s, ..MAIN });
         }
         // у своей под курсором карандаш и корзина: по углам, чтобы не мешать капсуле посередине
-        let tools = self.ui.tw(key, 4, (own && near) as u8 as f32, 0.2, EASE);
+        let tools = self.ui.lit(key, 4, own && near);
         if tools > 0.004 {
             p.alpha = was * tools;
             for (x, name, icon) in [(a.x + 4.0, "set.name", PEN), (a.right() - 24.0, "set.bin", BIN)] {

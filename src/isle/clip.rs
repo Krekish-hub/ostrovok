@@ -556,7 +556,7 @@ impl Isle {
         }
         let mine = |k: Option<Key>| live && k.is_some_and(|k| k.0 == Part::Clip && k.2 == id && ["row", "code", "paste", "pin", "drop"].contains(&k.1));
         let over = mine(self.ui.over) && (self.ui.held.is_none() || mine(self.ui.held));
-        let hot = self.ui.tw(key("row"), 0, over as u8 as f32, 0.22, EASE);
+        let hot = self.ui.lit(key("row"), 0, over);
         let sink = self.ui.sink(key("row"), 0.985);
         let said = self.clip.said.filter(|s| s.0 == row.id && live);
         let fresh = said.filter(|s| now - s.2 < SAID);
