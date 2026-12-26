@@ -160,7 +160,7 @@ impl View {
             }
         }
         let hop = i.leap(now);
-        let k = i.s * (0.4 + 0.6 * i.a) * (1.0 + 0.1 * i.lift + 0.12 * i.take) * if into { 0.6 } else { 1.0 };
+        let k = i.s * (0.4 + 0.6 * i.a) * (1.0 + 0.1 * i.lift + 0.12 * i.take + 0.13 * (i.gulp * std::f32::consts::PI).sin()) * if into { 0.6 } else { 1.0 };
         let k = if (k - 1.0).abs() < 0.0005 { 1.0 } else { k };
         p.push((x, base), (k, k), (0.0, -(hop + i.lift * 9.0 + i.hot * 4.0)));
         p.alpha = i.a * (1.0 - 0.3 * i.firm);

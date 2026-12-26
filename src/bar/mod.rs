@@ -27,7 +27,7 @@ pub use pic::{night, plate, shrink};
 use when::Moment;
 #[cfg(debug_assertions)]
 pub use window::serve;
-pub use window::{feel, files, pics, sign, tell, tray, Bar};
+pub use window::{feel, files, gulp, mark, pics, sign, tell, tray, Bar};
 
 /// Проба экрана после игры. Возвращаясь из неё, Windows до секунды не показывает новых кадров, а рабочий стол уже пуст,
 /// и панель замирала на полпути (24 и 25.12.2026: 601 и 724 мс). Поэтому сначала кадры за краем, потом выезд.
@@ -72,6 +72,10 @@ enum In {
     Tray(Vec<(u32, String, Option<Pic>)>),
     Sign(isize, crate::band::Sign),
     Files(String, Vec<File>, u32, u32),
+    /// Где значок этого окна.
+    Mark(isize, std::sync::mpsc::Sender<Option<crate::pour::Mark>>),
+    /// Окно утекло в свой значок.
+    Gulp(isize),
     Place(Spot),
     Close,
 }
@@ -165,6 +169,8 @@ struct Item {
     live: signs::Live,
     /// К папке поднесли программу: 0…1.
     take: f32,
+    /// Только что принял в себя окно: от 1 до 0.
+    gulp: f32,
 }
 
 impl Item {
@@ -676,6 +682,7 @@ impl View {
             self.paints().into_iter().zip(was).for_each(|(c, old)| *c = old);
         }
         self.even = dock["shape"] == "even";
+        self.pour(dock["pour"] != false);
         self.hide = dock["hide"] != false;
         self.z = SIZES.get(n(&dock["size"], 1)).copied().unwrap_or(0.8);
         self.grow = GROWS.get(n(&dock["grow"], 2)).copied().unwrap_or(GROWS[2]);
@@ -795,7 +802,7 @@ impl View {
                 self.born += 1;
                 self.items.push(Item {
                     key: k.clone(), tool, sep, name: tool.map(|t| t.name().into()).unwrap_or_default(), a: first as u8 as f32, gone: false, at: 0.0, born: self.born,
-                    x: 0.0, w: 0.0, s: 1.0, r0: 0.0, w0: 0.0, off: Glide::at(0.0), lift: 0.0, hot: 0.0, warm: 0.0, firm: 0.0, hop: None, jumps: 0, wait: None,
+                    x: 0.0, w: 0.0, s: 1.0, r0: 0.0, w0: 0.0, off: Glide::at(0.0), lift: 0.0, hot: 0.0, warm: 0.0, firm: 0.0, gulp: 0.0, hop: None, jumps: 0, wait: None,
                     run: false, front: false, back: false, dot: Glide::at(0.0), wide: Glide::at(4.0), live: Default::default(), take: 0.0,
                 });
             }
@@ -940,6 +947,10 @@ impl View {
         self.slow = false;
         for i in &mut self.items {
             near(&mut i.take, (self.into.as_ref() == Some(&i.key)) as u8 as f32, 18.0);
+            if i.gulp > 0.0 {
+                i.gulp = if calm { 0.0 } else { (i.gulp - dt * 3.6).max(0.0) };
+                moving = true;
+            }
             moving |= i.live.go(dt, calm);
             self.slow |= i.live.runs() && !calm;
             let mine = carried.as_ref() == Some(&i.key);
@@ -1795,6 +1806,7 @@ impl View {
         }
         if on {
             self.walk_stir();
+            crate::pour::warm();
         }
         if !on {
             self.press = None;

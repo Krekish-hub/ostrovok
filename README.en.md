@@ -15,7 +15,7 @@ Ostrovok (Russian “Островок”, “little island”) is a free, open s
 - Battery level of wireless mice, keyboards and headsets: Bluetooth ones, and many models with their own USB receiver (Logitech, Razer, SteelSeries, HyperX, AJAZZ and others). Ostrovok only asks known models for the battery level and link state and never changes device settings. Only an AJAZZ mouse has been tested on real hardware
 - Shelf: drop files on the capsule and drag them out later
 - Launcher: apps, open windows, files and Windows settings, a calculator, a unit converter (“10 km in miles”), timers (“timer 5 min”) and the time in another city (“time in Tokyo”), all offline, and amounts of money (“100 dollars”) at Bank of Russia rates if you allow it to ask for them
-- Optional dock instead of the taskbar, with window previews and a calendar that knows Russian public holidays
+- Optional dock instead of the taskbar, with window previews and a calendar that knows Russian public holidays. A minimized window pours into its dock icon and flows back out on a click
 - Optional file manager: tabs, search, thumbnails, quick look, archives
 - Optional task manager and live wallpapers that react to the cursor and move to your music (sound is never recorded)
 - Live events from your own scripts: `ostrovok.exe --live "Build" 40 "step 2 of 5"`, then `--live "Build" done` (or `fail`, `wait`, `on`, `off`)

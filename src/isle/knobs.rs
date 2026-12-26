@@ -74,7 +74,7 @@ const APPS: &str = "Q4 4 6.500 6.500 2Q13.500 4 6.500 6.500 2Q4 13.500 6.500 6.5
 const FRESH: &str = "M19 12a7 7 0 1 1-2-4.900L19.500 9.500M19.500 5v4.500H15";
 pub(super) const NEXT: &str = "M9.500 6l6 6-6 6";
 
-static KNOBS: [Knob; 51] = [
+static KNOBS: [Knob; 52] = [
     // первая страница: разделы, а под ними то, что ни к какому разделу не относится
     knob("to", Tab::Settings, L("Вид", "Look"), NONE, "внешний вид|тема|оформление|цвет|appearance|theme|style", Go(Tab::Look, BRUSH, 0x6ea8ffff, |i| {
         let form = if i.look.notch { t!("Вырез", "Notch") } else { t!("Капсула", "Capsule") };
@@ -150,6 +150,7 @@ static KNOBS: [Knob; 51] = [
     knob("bar", Tab::Dock, L("Что внизу экрана", "At the bottom"), L("Обычная панель задач", "The usual taskbar"), "док|панель задач|убрать панель|dock|taskbar|hide taskbar", Pick(&BARS, |i| i.bar_at())),
     knob("win", Tab::Dock, L("Клавиша Win открывает наш «Пуск»", "Win key opens our Start"), L("Вместо меню «Пуск» Windows", "Instead of the Windows Start menu"), "кнопка пуск|меню пуск|start menu|windows key", Flip(|i| i.flag("win", false))),
     Knob { seen: docked, ..knob("hide", Tab::Dock, L("Прятать док", "Hide the dock"), NONE, "скрывать панель|автоскрытие|место внизу|autohide|hide", Flip(|i| i.whole("dock")["hide"] == true)) },
+    Knob { seen: docked, ..knob("pour", Tab::Dock, L("Окна утекают в док", "Windows pour into the dock"), L("Свёрнутое стекает в свой значок", "A minimized one flows into its icon"), "сворачивание|свернуть|анимация|джинн|minimize|genie|animation", Flip(|i| i.whole("dock")["pour"] != false)) },
     Knob { seen: docked, ..knob("tall", Tab::Dock, L("Размер дока", "Dock size"), NONE, "крупные значки|мелкие значки|big icons|small icons|scale", Pick(&[L("Малый", "Small"), L("Средний", "Medium"), L("Большой", "Large")], |i| Isle::chosen(&i.whole("dock"), "size", 3, 1))) },
     Knob { seen: docked, ..knob("grow", Tab::Dock, L("Увеличение", "Magnify"), L("Значки растут под курсором", "Icons grow under the cursor"), "волна|лупа|zoom|magnification", Pick(&[L("Нет", "None"), L("Немного", "A little"), L("Сильное", "Strong")], |i| Isle::chosen(&i.whole("dock"), "grow", 3, 2))) },
     Knob { seen: docked, ..knob("shape", Tab::Dock, L("Форма значков", "Icon shape"), L("Плитка: все одинаковые", "Tile: all of them alike"), "плитки|иконки|tiles|icons", Pick(&[L("Своя", "Own"), L("Плитка", "Tile")], |i| (i.whole("dock")["shape"] == "even") as usize)) },

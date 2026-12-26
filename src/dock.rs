@@ -74,21 +74,25 @@ pub fn watch_cursor() {
     let mut inside = false;
     let mut down: Option<Instant> = None;
     let mut pace = Pace::default();
+    let mut near = 0; // окно, у чьей кнопки «Свернуть» стоит курсор
     loop {
         if !ON.load(Ordering::Relaxed) || HIDDEN.load(Ordering::Relaxed) {
             // игра могла закрыть панель прямо под курсором: иначе после неё панель считала бы, что он ещё внутри, и ловила нажатия
             if std::mem::take(&mut inside) {
                 bar::tell(json!({"t": "hover", "on": false}));
             }
+            crate::pour::far(&mut near);
             tick();
             sleep(Duration::from_millis(600));
             continue;
         }
         let mut c = POINT::default();
         if unsafe { GetCursorPos(&mut c) }.is_ok() {
-            if std::mem::replace(&mut was, c) != c {
+            let moved = std::mem::replace(&mut was, c) != c;
+            if moved {
                 tick();
             }
+            crate::pour::over(c, moved, &mut near);
             let within = |a: Hit| c.x >= a.left && c.x < a.right && c.y >= a.top && c.y < a.bottom;
             let pressed = unsafe { GetAsyncKeyState(VK_LBUTTON.0 as i32) } < 0;
             let edge = HIDE.load(Ordering::Relaxed) && within(*EDGE.lock().unwrap());
@@ -149,7 +153,7 @@ fn strayed(h: HWND) -> Option<(RECT, RECT)> {
     }
 }
 
-fn show(h: HWND) {
+pub fn show(h: HWND) {
     unsafe {
         if IsIconic(h).as_bool() {
             let _ = ShowWindowAsync(h, SW_RESTORE);
@@ -166,6 +170,11 @@ fn show(h: HWND) {
             let _ = SetWindowPos(h, None, x, y, w, t, SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
         }
     }
+}
+
+/// Свёрнутое окно выливается из своего значка. false: показать его обычным путём.
+fn pour(h: HWND) -> bool {
+    unsafe { IsIconic(h) }.as_bool() && crate::pour::up(h)
 }
 
 /// Нажать Win вместе с клавишей. Только в ответ на щелчок по панели.
@@ -373,16 +382,22 @@ pub fn watch(commands: Receiver<Cmd>) {
                 bar::pics(ids.into_iter().map(one).collect());
             }
             Ok(Cmd::Show(h)) => {
-                if let Some(h) = valid(h) {
+                if let Some(h) = valid(h).filter(|h| !pour(*h)) {
                     show(h);
                 }
             }
             Ok(Cmd::Min(h)) => {
                 match valid(h) {
                     // его и так не видно: человек хочет увидеть окно, а не спрятать
-                    Some(h) if unsafe { IsIconic(h) }.as_bool() || strayed(h).is_some() => show(h),
+                    Some(h) if unsafe { IsIconic(h) }.as_bool() || strayed(h).is_some() => {
+                        if !pour(h) {
+                            show(h);
+                        }
+                    }
                     Some(h) => {
-                        let _ = unsafe { ShowWindowAsync(h, SW_MINIMIZE) };
+                        if !crate::pour::down(h) {
+                            let _ = unsafe { ShowWindowAsync(h, SW_MINIMIZE) };
+                        }
                         sleep(Duration::from_millis(60));
                     }
                     None => {}

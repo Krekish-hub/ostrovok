@@ -274,7 +274,7 @@ impl Isle {
                 self.rehang("beat", json!(!on));
             }
             "hide" => self.redock("hide", |on| json!(on != true)),
-            "live" | "snow" => self.redock(k.1, |on| json!(on == false)),
+            "live" | "snow" | "pour" => self.redock(k.1, |on| json!(on == false)),
             "tall" => self.redock("size", |_| json!(n)),
             "grow" => self.redock("grow", |_| json!(n)),
             "shape" => self.redock("shape", |_| json!(if n == 1 { "even" } else { "own" })),

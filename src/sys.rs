@@ -680,7 +680,8 @@ mod tests {
             for f in std::fs::read_dir(dir).unwrap().flatten() {
                 match f.path() {
                     p if p.is_dir() => walk(&p, out),
-                    p => out.push(std::fs::read_to_string(p).unwrap()),
+                    p if p.extension().is_some_and(|e| e == "rs") => out.push(std::fs::read_to_string(p).unwrap()),
+                    _ => {}
                 }
             }
         }

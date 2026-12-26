@@ -118,6 +118,18 @@ pub fn files(key: String, list: Vec<File>, total: u32, fresh: u32) {
     hand(In::Files(key, list, total, fresh));
 }
 
+/// Где сейчас значок этого окна. Дока нет или он занят: `None`.
+pub fn mark(h: isize) -> Option<crate::pour::Mark> {
+    let (tell, told) = channel();
+    hand(In::Mark(h, tell));
+    told.recv_timeout(Duration::from_millis(120)).ok().flatten()
+}
+
+/// Окно утекло в свой значок: он чуть вздрагивает.
+pub fn gulp(h: isize) {
+    hand(In::Gulp(h));
+}
+
 /// Сколько миллисекунд никто не трогает мышь и клавиатуру. Некоторые из них шлют пустой сигнал каждую секунду, и для Windows
 /// человек никогда не уходит, поэтому смотрим и на курсор, с запасом в четыре минуты: за это время можно долго печатать.
 pub(super) fn idle() -> u32 {
@@ -344,6 +356,13 @@ impl View {
                 In::Tray(list) => self.marks(list),
                 In::Sign(h, s) => self.sign(h, s),
                 In::Files(key, list, total, fresh) => self.filed(key, list, total, fresh),
+                In::Mark(h, tell) => drop(tell.send(self.hole(h))),
+                In::Gulp(h) => {
+                    if let Some(i) = self.key_of(h).and_then(|k| self.item_mut(&k)) {
+                        i.gulp = 1.0;
+                        self.live = true;
+                    }
+                }
                 In::Place(spot) => self.place(spot),
                 In::Close => return true,
             }
@@ -442,6 +461,32 @@ impl View {
         let mut a = RECT::default();
         let _ = unsafe { GetWindowRect(self.h, &mut a) };
         (a.left, a.top)
+    }
+
+    fn key_of(&self, h: isize) -> Option<String> {
+        self.run.iter().find(|w| w.h == h as i64).map(|w| w.key.clone())
+    }
+
+    /// Куда течь окну: в середину значка, а если док спрятан, то за край экрана под ним.
+    fn hole(&self, h: isize) -> Option<crate::pour::Mark> {
+        let key = self.key_of(h)?;
+        let i = self.items.iter().find(|i| i.key == key && !i.gone)?;
+        let (s, k, (left, _)) = (&self.spot, self.unit(), self.corner());
+        if s.covered || self.gone {
+            return None;
+        }
+        let bottom = s.y + s.h;
+        let y = if self.up { bottom - (41.0 * k) as i32 } else { bottom };
+        let (x, half) = (left + ((i.x + i.off.x) * k) as i32, (17.0 * i.s * k) as i32);
+        let icon = RECT { left: x - half, top: y - (6.0 * k) as i32, right: x + half, bottom: y + (6.0 * k) as i32 };
+        Some(crate::pour::Mark { icon, over: self.h.0 as isize, screen: RECT { left: s.x, top: s.y, right: s.x + s.w, bottom } })
+    }
+
+    /// Окна утекают в док. При проверках за краем экрана чужие окна не трогаем.
+    pub(super) fn pour(&self, on: bool) {
+        if !quiet() {
+            crate::pour::set(on && !self.calm);
+        }
     }
 
     fn place(&mut self, spot: Spot) {
@@ -648,6 +693,7 @@ impl View {
         if quiet() {
             return;
         }
+        crate::pour::set(false);
         crate::piles::send(crate::piles::Cmd::Off);
         dock::ON.store(false, Ordering::Relaxed);
         dock::SHOWN.store(false, Ordering::Relaxed);
