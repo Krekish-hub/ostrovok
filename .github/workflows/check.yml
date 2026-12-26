@@ -39,6 +39,7 @@ jobs:
       - name: Окна в док
         if: contains(github.event.head_commit.message, '[окна]')
         run: |
+          $env:OSTROVOK_PLAIN = 1
           cargo test --release --locked -- --ignored --nocapture --test-threads=1 same_pixels wakes_under_the_veil pours_for_real
           $own = $LASTEXITCODE
           $env:OSTROVOK_DOCK = 1

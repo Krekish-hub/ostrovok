@@ -469,7 +469,7 @@ impl Pour {
                 let module = GetModuleHandleW(None).map_err(|_| "окно")?;
                 let class = WNDCLASSW { lpfnWndProc: Some(plain), hInstance: module.into(), lpszClassName: w!("OstrovokPour"), ..Default::default() };
                 RegisterClassW(&class);
-                let style = WS_EX_NOREDIRECTIONBITMAP | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
+                let style = WS_EX_NOREDIRECTIONBITMAP | WS_EX_LAYERED | WS_EX_TRANSPARENT | lens::tool() | WS_EX_NOACTIVATE;
                 self.glass = CreateWindowExW(style, w!("OstrovokPour"), None, WS_POPUP, 0, 0, 8, 8, None, None, Some(module.into()), None).map_err(|_| "окно")?;
                 let _ = SetLayeredWindowAttributes(self.glass, COLORREF(0), 255, LWA_ALPHA);
                 still(self.glass, true);
@@ -974,21 +974,12 @@ mod tests {
         (HWND(h as _), id)
     }
 
-    /// Без съёмки окон проверять нечего. Говорим, какие окна снять не вышло: такие же, как в проверках, обычные или никакие.
+    /// Служебные окна снимает не каждая Windows, а без съёмки проверять нечего.
     fn blind() -> bool {
-        let tries = [("за краем экрана", WS_EX_TOOLWINDOW, -6000), ("обычное за краем", WS_EX_APPWINDOW, -6000), ("обычное на экране", WS_EX_APPWINDOW, 60)];
-        let all = tries.map(|(what, kind, x)| {
-            let (h, id) = other(kind);
-            let _ = unsafe { SetWindowPos(h, Some(HWND_BOTTOM), x, 100, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE) };
-            std::thread::sleep(Duration::from_millis(100));
-            let got = lens::able(h);
-            let _ = unsafe { PostThreadMessageW(id, WM_QUIT, WPARAM(0), LPARAM(0)) };
-            (what, got.err().map(|e| format!("{:08X}", e.code().0)))
-        });
-        if all[0].1.is_some() {
-            println!("окна здесь не снять, пропускаем: {all:?}, съёмка вообще {:?}", windows::Graphics::Capture::GraphicsCaptureSession::IsSupported());
-        }
-        all[0].1.is_some()
+        let (h, id) = other(lens::tool());
+        let why = lens::able(h).err();
+        let _ = unsafe { PostThreadMessageW(id, WM_QUIT, WPARAM(0), LPARAM(0)) };
+        why.inspect(|e| println!("окна здесь не снять, пропускаем: {:08X}", e.code().0)).is_some()
     }
 
     /// Сколько ждать картинку каждого окна, которое сейчас открыто. Окна не трогает, картинки никуда не идут.
@@ -1034,7 +1025,7 @@ mod tests {
         if blind() {
             return;
         }
-        let (h, id) = other(WS_EX_TOOLWINDOW);
+        let (h, id) = other(lens::tool());
         let at = frame(h).unwrap();
         let _dock = dock();
         let mut p = Pour::new(away, quietly, quietly);
@@ -1152,7 +1143,7 @@ mod tests {
         if blind() {
             return;
         }
-        let (h, id) = other(WS_EX_TOOLWINDOW);
+        let (h, id) = other(lens::tool());
         let place = frame(h).unwrap();
         let _dock = dock();
         let mut p = Pour::new(away, quietly, quietly);

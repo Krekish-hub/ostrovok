@@ -32,6 +32,12 @@ pub struct Lens {
     pub from: (i32, i32),
 }
 
+/// Вид наших служебных окон: в списке окон им не место. Windows Server такие не снимает ни на какой видеокарте,
+/// и проверкам там с `OSTROVOK_PLAIN` достаются обычные.
+pub fn tool() -> WINDOW_EX_STYLE {
+    if cfg!(test) && std::env::var_os("OSTROVOK_PLAIN").is_some() { WS_EX_APPWINDOW } else { WS_EX_TOOLWINDOW }
+}
+
 /// Какой уголок картинки смотрим, когда ищем пустой край.
 const EDGE: u32 = 32;
 
@@ -47,7 +53,7 @@ impl Lens {
             let module = GetModuleHandleW(None)?;
             let class = WNDCLASSW { lpfnWndProc: Some(plain), hInstance: module.into(), lpszClassName: w!("OstrovokLens"), hbrBackground: HBRUSH(GetStockObject(BLACK_BRUSH).0), ..Default::default() };
             RegisterClassW(&class);
-            let style = WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_LAYERED;
+            let style = tool() | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_LAYERED;
             let host = CreateWindowExW(style, w!("OstrovokLens"), None, WS_POPUP, AWAY, AWAY, 1, 1, None, None, Some(module.into()), None)?;
             Lens::open(host, of, frame, skip, d).inspect_err(|_| {
                 let _ = DestroyWindow(host);
@@ -203,7 +209,7 @@ pub fn read(d: &ID3D11Device, pic: &ID3D11Texture2D) -> Result<(Vec<u8>, usize, 
     }
 }
 
-/// Даёт ли Windows снимать такое окно. Машины Actions не дают и на своей видеокарте: проверять там нечего.
+/// Даёт ли Windows снимать такое окно.
 #[cfg(test)]
 pub fn able(h: HWND) -> Result<()> {
     let item: GraphicsCaptureItem = unsafe { factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()?.CreateForWindow(h)? };
