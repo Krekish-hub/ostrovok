@@ -335,7 +335,9 @@ mod tests {
         assert!(!s.step(dt, false, &[0.0; BANDS]) && s.on == 0.0 && s.kick == 0.0 && s.low == 0.0);
         // ровный гул ударами не считаем
         let mut s = Song::default();
-        (0..600).for_each(|_| drop(s.step(dt, true, &[0.7; BANDS])));
+        for _ in 0..600 {
+            s.step(dt, true, &[0.7; BANDS]);
+        }
         assert!(s.hits <= 1, "{}", s.hits);
     }
 }

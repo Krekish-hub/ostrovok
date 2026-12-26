@@ -609,7 +609,7 @@ impl Isle {
         p.alpha = was;
     }
 
-    #[cfg(debug_assertions)]
+    #[cfg(any(test, debug_assertions))]
     pub(super) fn words_report(&self) -> Value {
         let w = &self.words;
         json!({"state": format!("{:?}", w.state), "n": w.n, "rows": w.rows.len(), "cur": w.cur, "free": w.free, "asked": w.asked, "aim": w.aim(), "at": w.cur.map(|n| w.rows[n].pos.x), "line": w.line, "wide": w.wide, "high": w.high})

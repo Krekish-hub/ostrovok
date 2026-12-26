@@ -205,7 +205,9 @@ mod tests {
         let taps: Vec<_> = sea.taps.clone();
         assert!((sea.wave(12, 640.0, 2160.0).0 - Row::new(12).y(320.0, sea.t, sea.hill, &taps) * 2.0).abs() < 0.01);
         // музыка поднимает волну под питомцем так же, как на обоях
-        (0..300).for_each(|n| drop(song.step(1.0 / 60.0, true, &super::super::ear::demo(n as f32 / 60.0))));
+        for n in 0..300 {
+            song.step(1.0 / 60.0, true, &super::super::ear::demo(n as f32 / 60.0));
+        }
         wall.tell(77.0, &song, &mut std::iter::once((&at, 1920.0, &m)));
         let loud = pet.look((1920, -40)).unwrap();
         let up = |n: usize| Row::new(n).lift(0.5, &song.reaches(n));
