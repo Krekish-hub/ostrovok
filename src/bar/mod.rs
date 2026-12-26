@@ -22,7 +22,7 @@ mod snow;
 mod walk;
 pub mod when;
 mod window;
-pub use pic::{plate, shrink};
+pub use pic::{night, plate, shrink};
 use when::Moment;
 #[cfg(debug_assertions)]
 pub use window::serve;
@@ -425,6 +425,8 @@ struct View {
     off: Vec<String>,
     /// Все значки программ одинаковой формы.
     even: bool,
+    /// Тема Windows тёмная: плитки под значками тоже.
+    night: bool,
     front: i64,
     /// Что прислали программы для своих кнопок; `lively`: показывать ли это.
     signs: HashMap<i64, crate::band::Sign>,
@@ -557,7 +559,7 @@ impl View {
         let mut v = View {
             h, shown: false, solid: false, room: None, panes: Vec::new(), pane_k: 1.0, rear: HWND::default(), stale: Vec::new(),
             act, p: None, w: 1500.0, tall: 520.0, z: 0.8, spot, calm, hide: true, grow: GROWS[2], tint: [0x17171bf2, 0x060608f2], blue: 0x6ea8ffff, fill: 0x3b82f6ff, card: 0x0f0f12fa, keep: Value::Null,
-            names: HashMap::new(), pins: Vec::new(), run: Vec::new(), alive: HashSet::new(), aside: Vec::new(), strip: false, bare: false, off: Vec::new(), even: false, front: 0, signs: HashMap::new(), lively: true, stacks: Vec::new(), files: HashMap::new(), fan: Default::default(), groups: HashMap::new(), group: String::new(), into: None, near: None, snow: Default::default(), walk: Default::default(), line: Default::default(), slow: false, zero: now, lang: String::new(), ready: false, gone: false, icons: HashMap::new(), asked: HashMap::new(),
+            names: HashMap::new(), pins: Vec::new(), run: Vec::new(), alive: HashSet::new(), aside: Vec::new(), strip: false, bare: false, off: Vec::new(), even: false, night: night(), front: 0, signs: HashMap::new(), lively: true, stacks: Vec::new(), files: HashMap::new(), fan: Default::default(), groups: HashMap::new(), group: String::new(), into: None, near: None, snow: Default::default(), walk: Default::default(), line: Default::default(), slow: false, zero: now, lang: String::new(), ready: false, gone: false, icons: HashMap::new(), asked: HashMap::new(),
             items: Vec::new(), order: Vec::new(), born: 0, left: 0.0, width: 0.0, left0: 0.0, width0: 0.0, tight: 1.0,
             over: false, mouse: None, at: (-1.0, -1.0), eye: None, wake: 0.0, drag: None, press: None, hot: None, warm: HashMap::new(), firm: HashMap::new(), hits: Vec::new(),
             up: false, slide: Glide::at(0.0), probe: None, held: None, area: [0; 4],
@@ -801,10 +803,10 @@ impl View {
         // значки просим точно под размер в покое и под самое большое увеличение. Папка стоит в доке раньше,
         // чем пришли названия программ, а до них просьбу никто не слышит
         let k = ICON * self.spot.scale as f32 * self.z;
-        let sides = [k.round() as u32, (k * (1.0 + GROWS[2])).round() as u32, self.even as u32];
+        let sides = [k.round() as u32, (k * (1.0 + GROWS[2])).round() as u32, self.even as u32 * (1 + self.night as u32)];
         let need: Vec<&String> = list.iter().chain(self.groups.values().flatten()).filter(|k| !k.starts_with(['#', '|', '+']) && !(self.names.is_empty() && k.starts_with('*')) && self.asked.get(*k) != Some(&sides)).collect();
         if !need.is_empty() {
-            self.act(json!({"t": "dock", "do": "icons", "ids": need, "sides": sides[..2], "even": self.even}));
+            self.act(json!({"t": "dock", "do": "icons", "ids": need, "sides": sides[..2], "even": self.even, "night": self.night}));
             for k in need.into_iter().cloned().collect::<Vec<_>>() {
                 self.asked.insert(k, sides);
             }

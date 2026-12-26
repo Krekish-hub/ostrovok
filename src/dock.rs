@@ -27,8 +27,8 @@ pub enum Cmd {
     /// Windows сообщила, что с окнами что-то случилось.
     Stir,
     Off,
-    /// Значки этих программ, стороны, в которых они нужны, в пикселях, и сводить ли их к одной форме.
-    Icons(Vec<String>, Vec<u32>, bool),
+    /// Значки этих программ, стороны, в которых они нужны, в пикселях, и сводить ли их к одной форме: на тёмную плитку или на светлую.
+    Icons(Vec<String>, Vec<u32>, Option<bool>),
     Show(isize),
     Min(isize),
     Close(isize),
@@ -367,8 +367,8 @@ pub fn watch(commands: Receiver<Cmd>) {
                         None => unsafe { SHCreateItemFromParsingName(&HSTRING::from(&id), None).ok() },
                     });
                     // папка узнаётся по своей форме, её на плитку не ставим
-                    let tile = even && !id.starts_with('*');
-                    let pics = item.map(|i| if tile { start::tiles(&i, &sides) } else { start::pixels(&i, &sides) });
+                    let tile = even.filter(|_| !id.starts_with('*'));
+                    let pics = item.map(|i| tile.map_or_else(|| start::pixels(&i, &sides), |night| start::tiles(&i, &sides, night)));
                     (id, pics.unwrap_or_default())
                 };
                 bar::pics(ids.into_iter().map(one).collect());

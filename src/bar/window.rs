@@ -461,8 +461,9 @@ impl View {
             // под игрой кадров нет, а доля выезда от случайных сообщений копилась: начинаем от края
             self.slide = crate::paint::Glide::at(0.0);
         }
-        if was.scale != spot.scale {
-            self.gather(); // значки нужны под новый масштаб
+        let night = std::mem::replace(&mut self.night, super::night());
+        if was.scale != spot.scale || self.even && night != self.night {
+            self.gather(); // значки нужны под новый масштаб или под другую тему
         }
         self.live |= was != spot;
         self.seat();
@@ -731,7 +732,7 @@ impl View {
                 self.pins.clear();
                 for a in start::apps().unwrap_or_default().into_iter().filter(|a| want.contains(&a.name)) {
                     let sides = [k.round() as u32, (k * (1.0 + GROWS[2])).round() as u32];
-                    let pics = if self.even { start::tiles(&a.item, &sides) } else { start::pixels(&a.item, &sides) };
+                    let pics = if self.even { start::tiles(&a.item, &sides, self.night) } else { start::pixels(&a.item, &sides) };
                     self.icons.insert(a.id.clone(), super::Icon { pics, bmp: Vec::new() });
                     self.names.insert(a.id.clone(), a.name);
                     self.pins.push(a.id);

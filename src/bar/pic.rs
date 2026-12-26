@@ -2,6 +2,8 @@
 //! после двух ужиманий подряд (Windows, потом страница) они выходили мыльными.
 use super::Pic;
 use std::sync::Arc;
+use windows::core::w;
+use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
 
 /// Вклад исходных точек в каждую новую: с какой начинать и веса.
 fn weights(from: u32, to: u32) -> Vec<(usize, Vec<f32>)> {
@@ -64,9 +66,24 @@ const ART: f32 = 0.7;
 /// Сколько лучей пускаем из середины рисунка, чтобы узнать его край.
 const RAYS: usize = 256;
 
+/// Тёмная тема у панели задач и «Пуска». Не записано: так Windows обычно и выглядит.
+pub fn night() -> bool {
+    let (mut v, mut n) = (0u32, 4u32);
+    unsafe {
+        let _ = RegGetValueW(HKEY_CURRENT_USER, w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"), w!("SystemUsesLightTheme"), RRF_RT_REG_DWORD, None, Some(&mut v as *mut _ as _), Some(&mut n));
+    }
+    v == 0
+}
+
+/// Плитка под рисунком сверху и снизу: тёмная, белая и приглушённая, для чёрных рисунков в тёмной теме.
+const DARK: [[f32; 3]; 2] = [[58.0, 52.0, 50.0], [36.0, 31.0, 30.0]];
+const WHITE: [[f32; 3]; 2] = [[255.0, 253.0, 252.0], [238.0, 231.0, 229.0]];
+const DULL: [[f32; 3]; 2] = [[206.0, 200.0, 198.0], [178.0, 171.0, 169.0]];
+
 /// Одинаковая форма: значок любой формы на плитке со скруглёнными углами. Цвет умножен на прозрачность.
 /// Сам рисунок не растягиваем и не ужимаем: размер ему задаст `shrink`, и он останется чётким.
-pub fn plate(px: &[u8], side: u32) -> (Vec<u8>, u32) {
+/// `night`: тема тёмная, и плитка тоже.
+pub fn plate(px: &[u8], side: u32, night: bool) -> (Vec<u8>, u32) {
     let n = side as usize;
     let at = |x: usize, y: usize| &px[(y * n + x) * 4..][..4];
     let (mut l, mut t, mut r, mut b) = (n, n, 0, 0);
@@ -110,14 +127,19 @@ pub fn plate(px: &[u8], side: u32) -> (Vec<u8>, u32) {
     let tile = if full { long - 2.0 } else { long / ART };
     let big = (tile / TILE).ceil() as usize;
     let (half, mid) = (tile / 2.0, big as f32 / 2.0);
-    // светлый рисунок на белом пропал бы
-    let (mut light, mut seen) = (0f32, 0f32);
+    // светлый рисунок на белом пропал бы, а чёрный на тёмном
+    let (mut light, mut dark, mut seen) = (0f32, 0f32, 0f32);
     for p in px.chunks_exact(4).filter(|p| p[3] > 128) {
         let (hi, lo) = (p[..3].iter().max().unwrap(), p[..3].iter().min().unwrap());
         light += (*hi > 200 && hi - lo < 40) as u8 as f32;
+        dark += (*hi < 80) as u8 as f32;
         seen += 1.0;
     }
-    let ground: [[f32; 3]; 2] = if light > seen * 0.6 { [[58.0, 52.0, 50.0], [36.0, 31.0, 30.0]] } else { [[255.0, 253.0, 252.0], [238.0, 231.0, 229.0]] };
+    let ground = match night {
+        true if dark > seen * 0.6 => DULL,
+        false if light <= seen * 0.6 => WHITE,
+        _ => DARK,
+    };
     let mut out = vec![0u8; big * big * 4];
     for y in 0..big {
         for x in 0..big {
@@ -157,6 +179,10 @@ mod tests {
     use super::*;
 
     /// Картинка 256 на 256 по правилу «цвет в точке».
+    fn plate(px: &[u8], side: u32) -> (Vec<u8>, u32) {
+        super::plate(px, side, false)
+    }
+
     fn draw(f: impl Fn(f32, f32) -> Option<[u8; 3]>) -> Vec<u8> {
         (0..256 * 256).flat_map(|n| f((n % 256) as f32 - 127.5, (n / 256) as f32 - 127.5).map_or([0; 4], |c| [c[0], c[1], c[2], 255])).collect()
     }
@@ -181,6 +207,11 @@ mod tests {
         // белый рисунок с просветами: плитка тёмная
         let star = plate(&draw(|x, y| (x.abs() < 14.0 && y.abs() < 100.0 || y.abs() < 14.0 && x.abs() < 100.0).then_some([255; 3])), 256);
         assert!(dot(&star, 0.25, 0.25)[0] < 70 && dot(&star, 0.5, 0.5) == [255; 4]);
+        // в тёмной теме плитка тёмная, а под чёрным рисунком приглушённая: белых квадратов нет
+        let cross = |c: [u8; 3]| draw(move |x, y| (x.abs() < 14.0 && y.abs() < 100.0 || y.abs() < 14.0 && x.abs() < 100.0).then_some(c));
+        let under = |c, night| dot(&super::plate(&cross(c), 256, night), 0.25, 0.25)[0];
+        assert!(under([40, 90, 230], true) < 70 && under([255; 3], true) < 70 && under([40, 90, 230], false) > 225);
+        assert!((160..215).contains(&under([10; 3], true)) && under([10; 3], false) > 225);
         // пустая картинка не ломается
         assert_eq!(plate(&[0; 64 * 4], 8).1, 8);
     }
@@ -198,7 +229,7 @@ mod tests {
         for (n, path) in list.iter().enumerate() {
             let Some((px, side)) = crate::start::by_path(path).and_then(|i| crate::start::icon(&i)) else { continue };
             let t = std::time::Instant::now();
-            let new = plate(&px, side);
+            let new = super::plate(&px, side, std::env::var_os("OSTROVOK_NIGHT").is_some());
             println!("{path}: {side} -> {}, {:.1} мс", new.1, t.elapsed().as_secs_f64() * 1000.0);
             for (row, p) in [shrink(&px, side, S as u32), shrink(&new.0, new.1, S as u32)].into_iter().enumerate() {
                 for y in 0..p.1 as usize {

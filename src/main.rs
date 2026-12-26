@@ -648,7 +648,7 @@ fn main() {
                         "icons" => {
                             let ids = v["ids"].as_array().into_iter().flatten().filter_map(|i| i.as_str().map(String::from)).collect();
                             let sides = v["sides"].as_array().into_iter().flatten().filter_map(|n| n.as_u64()).map(|n| n.clamp(16, 256) as u32).collect();
-                            dock::Cmd::Icons(ids, sides, v["even"] == true)
+                            dock::Cmd::Icons(ids, sides, (v["even"] == true).then(|| v["night"] == true))
                         }
                         "show" => dock::Cmd::Show(h()),
                         "min" => dock::Cmd::Min(h()),
