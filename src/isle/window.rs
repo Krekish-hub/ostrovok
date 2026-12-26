@@ -570,7 +570,13 @@ impl Isle {
             // навести на кнопку по имени и номеру, нажать её, отпустить: `press` и `tap`
             "to" | "press" | "tap" => {
                 let (key, n) = (v["key"].as_str().unwrap_or(""), v["n"].as_u64().unwrap_or(0) as usize);
-                if let Some(a) = self.ui.hits.iter().rev().find(|h| h.1 .1 == key && h.1 .2 == n).map(|h| h.0) {
+                let find = |i: &Isle| i.ui.hits.iter().rev().find(|h| h.1 .1 == key && h.1 .2 == n).map(|h| h.0);
+                // строка настроек может стоять ниже края: сначала прокрутить до неё
+                if find(self).is_none() && self.knob_reveal(key) {
+                    let _ = self.frame(false);
+                    self.live = true;
+                }
+                if let Some(a) = find(self) {
                     let k = v["at"].as_f64().unwrap_or(0.5) as f32;
                     let (x, y) = (a.x + a.w * k - STAGE.0 / 2.0, a.y + a.h / 2.0 - TOP);
                     self.moved(x, y);
@@ -582,6 +588,7 @@ impl Isle {
                     }
                 }
             }
+
             // настоящая картинка: значок программы или файл с полки
             "pic" if v["path"].is_string() => {
                 use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};

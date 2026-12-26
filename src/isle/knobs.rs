@@ -562,6 +562,15 @@ impl Isle {
     }
 
     #[cfg(debug_assertions)]
+    pub(super) fn knob_reveal(&mut self, key: &str) -> bool {
+        let Some(n) = KNOBS.iter().position(|k| k.key == key && k.at == self.tab).filter(|_| self.open) else { return false };
+        self.knob_lead(n);
+        self.knobs.mark = None;
+        self.knobs.rolls[self.tab as usize].step(1.0);
+        true
+    }
+
+    #[cfg(debug_assertions)]
     pub(super) fn knobs_report(&self) -> Value {
         let k = &self.knobs;
         json!({"held": k.held, "text": k.field.string(), "found": k.found.iter().map(|h| match h { Hit::Knob(n) => KNOBS[*n].name.t(), Hit::Mod(_) => "+" }).collect::<Vec<_>>(), "scroll": k.rolls[self.tab as usize].x()})

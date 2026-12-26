@@ -1,6 +1,6 @@
 # Ostrovok
 
-Ostrovok (Russian “Островок”, “little island”) is a free, open source desktop companion for Windows 10 (1809) and 11: a small capsule at the top of the screen in the spirit of Dynamic Island. It is written in Rust and draws natively with Direct2D, without a browser engine. The interface speaks English and Russian: it follows the Windows language, and you can choose another one in the settings. The project is not related to the travel service of the same name.
+Ostrovok (Russian “Островок”, “little island”) is a free, open source desktop companion for Windows 10 (1809) and 11: a small capsule at the top of the screen in the spirit of Dynamic Island. It is written in Rust and draws natively with Direct2D, without a browser engine. The interface speaks English and Russian: it follows the Windows language (and starts in Russian if you have a Russian keyboard layout), and you can choose another one in the settings. The project is not related to the travel service of the same name.
 
 [По-русски](README.md)
 
