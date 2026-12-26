@@ -16,6 +16,8 @@ pub struct Own {
     why: String,
     /// Каким был вид до нового файла, пока обои не ответили, открылся ли он.
     was: Value,
+    /// Какой файл был выбран до него.
+    file: Value,
 }
 
 impl Isle {
@@ -63,6 +65,8 @@ impl Isle {
             self.live = true;
             return;
         }
+        let file = self.own.file.take();
+        self.store("wall.file", file);
         self.style_wear(&was);
         self.updated(t!("Обои не поставились", "Couldn’t set the wallpaper"), own_why(&why), Mode::Torn, 6.0);
     }
@@ -78,7 +82,7 @@ impl Isle {
         }
         // выбрали второй, пока первый открывался: вернуть надо то, что было до обоих
         if self.own.was.is_null() {
-            self.own.was = now;
+            (self.own.was, self.own.file) = (now, self.pref("wall.file").clone());
         }
         self.own.why.clear();
         self.store("wall.file", json!(path));
@@ -156,6 +160,7 @@ mod tests {
             i.heard(&json!({"t": "own", "pick": "C:\\a.mp4"}));
             i.heard(&json!({"t": "own", "says": why, "file": "C:\\a.mp4"}));
             assert_eq!((hung(&log)["id"].clone(), i.pops.mode, i.pops.sub.as_str()), (json!("city"), Mode::Torn, text));
+            assert_eq!(i.own_file(), Some("C:\\Фото\\море.jpg"), "на карточке остаётся прежний");
         }
         // не картинка: и пробовать нечего
         i.heard(&json!({"t": "own", "pick": "C:\\a.exe"}));

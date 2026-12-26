@@ -294,11 +294,12 @@ fn pair(v: u64) -> (u32, u32) {
 pub fn film(card: &Same, want: &Want, from: f64, say: SyncSender<Word>, free: Receiver<usize>) -> Result<()> {
     const PICS: u32 = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
     let mf = kit().ok_or(MF_E_TOPO_CODEC_NOT_FOUND)?;
-    let mut press = Press::new(card, say, free)?;
     unsafe {
+        // сначала файл: пропавший ищем раз за разом, и будить ради него видеокарту незачем
         let mut file = None;
         (mf.file)(MF_ACCESSMODE_READ, MF_OPENMODE_FAIL_IF_NOT_EXIST, MF_FILEFLAGS_NONE, PCWSTR(HSTRING::from(want.file.as_str()).as_ptr()), &mut file).ok()?;
         let file = file.ok_or(E_FAIL)?;
+        let mut press = Press::new(card, say, free)?;
         let (mut token, mut manager) = (0, None);
         (mf.manager)(&mut token, &mut manager).ok()?;
         let manager = manager.ok_or(E_FAIL)?;

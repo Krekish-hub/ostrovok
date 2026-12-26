@@ -213,6 +213,26 @@ mod tests {
         assert_eq!(other.pops.mode, Mode::Torn, "то же самое");
     }
 
+    /// Путь к своей картинке ни в файл для друга, ни из чужого файла не проходит.
+    #[test]
+    fn own_stays_home() {
+        let (i, log) = isle(json!({"look": {"bg": 2}, "wall": {"id": "own", "fit": 1, "dye": 7}, "wall.file": "C:\\тайна\\я.jpg"}));
+        assert!(i.style_now().to_string().contains("тайна"), "себе, чтобы вернуть, помним");
+        i.style_send();
+        let sent = log.lock().unwrap().pop().unwrap();
+        assert!(sent["save"]["look"]["bg"] == 2 && sent["save"].get("wall").is_none() && !sent.to_string().contains("тайна"), "{sent}");
+        // чужой файл просит открыть картинку в сети: так узнают имя и пароль человека
+        let (mut i, log) = isle(json!({"wall": {"id": "city", "tone": 1}}));
+        let evil = json!({"это": MARK, "look": {"bg": 2}, "wall": {"id": "own", "file": "\\\\чужой\\a.jpg", "tone": 0}, "wall.file": "\\\\чужой\\a.jpg"});
+        i.style_heard(&json!({"t": "style", "v": clean(&evil), "name": "Чужой"}));
+        assert!(i.whole("wall")["id"] == "city" && i.whole("look")["bg"] == 2 && i.own_file().is_none());
+        assert!(!log.lock().unwrap().iter().any(|v| v.to_string().contains("чужой\\a")));
+        let mut sly = evil.clone();
+        sly["wall"]["id"] = json!("waves");
+        i.style_heard(&json!({"t": "style", "v": clean(&sly), "name": "Чужой"}));
+        assert!(i.whole("wall")["id"] == "waves" && i.own_file().is_none());
+    }
+
     #[test]
     fn dropped() {
         let (mut i, log) = isle(json!({}));

@@ -853,6 +853,27 @@ mod tests {
         assert_eq!(read(&json!((0..20).map(|n| json!({"id": n, "name": "а", "look": {"bg": 1}})).collect::<Vec<_>>())).len(), MOST);
     }
 
+    /// Две темы с разными картинками: у каждой своя, и имя, и возврат.
+    #[test]
+    fn own_pictures() {
+        let (mut i, log) = isle(json!({"wall": {"id": "own", "dye": 0x3f74c4ffu32}, "wall.file": "C:\\день.jpg"}), "12:00");
+        tap(&mut i, "set.new", 0);
+        assert_eq!((names(&i), i.looks_worn()), (vec!["Свои обои".to_string()], Some(OWN)));
+        i.store("wall.file", json!("C:\\ночь.mp4"));
+        assert_eq!(i.looks_worn(), None, "другая картинка: уже не та тема");
+        assert!(i.whole("wall").get("file").is_none(), "«wall» уходит в отчёт, пути в нём быть не должно");
+        tap(&mut i, "set.new", 0);
+        assert_eq!((names(&i)[1].as_str(), i.looks_worn()), ("Свои обои 2", Some(OWN + 1)));
+        log.lock().unwrap().clear();
+        tap(&mut i, "set", OWN);
+        assert_eq!((i.own_file(), i.looks_worn()), (Some("C:\\день.jpg"), Some(OWN)));
+        assert!(log.lock().unwrap().iter().any(|m| m["t"] == "wall" && m["id"] == "own" && m["file"] == "C:\\день.jpg"));
+        assert!(i.whole("wall").get("file").is_none());
+        // пережили перезапуск
+        let kept = read(i.pref("looks"));
+        assert_eq!(kept.iter().map(|m| m.v["wall"]["file"].as_str().unwrap()).collect::<Vec<_>>(), ["C:\\день.jpg", "C:\\ночь.mp4"]);
+    }
+
     #[test]
     fn evening() {
         let day = |i: &mut Isle, at: &str| {

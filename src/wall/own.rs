@@ -5,6 +5,7 @@ use super::scenes::{Mouse, TALL};
 use crate::paint::Paint;
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicI32, Ordering::Relaxed};
 use std::sync::mpsc::{channel, sync_channel, Receiver, Sender, SyncSender, TryRecvError};
 use windows::core::{Interface, Result, HSTRING};
 use windows::Win32::Foundation::{E_FAIL, GENERIC_READ};
@@ -96,6 +97,9 @@ fn lay((w, h): (f32, f32), (wide, tall): (f32, f32), whole: bool) -> D2D_RECT_F 
 
 // ---------- открытие ----------
 
+/// Чем кончилась прошлая попытка: код ошибки или 0.
+static LAST: AtomicI32 = AtomicI32::new(0);
+
 /// Файл открывается в своём потоке: на медленном диске это секунды, а обои тем временем живут дальше.
 pub struct Load {
     want: Want,
@@ -113,7 +117,10 @@ impl Load {
         std::thread::spawn(move || {
             let end = say.clone();
             if let Err(e) = card.and_then(|card| work(&card, &own, spot, say, free)) {
-                crate::log::note(format!("свои обои не открылись, код {:08X}", e.code().0));
+                // пропавший файл пробуем каждые 15 секунд: в журнале хватит и одной строки
+                if LAST.swap(e.code().0, Relaxed) != e.code().0 {
+                    crate::log::note(format!("свои обои не открылись, код {:08X}", e.code().0));
+                }
                 // такие файлы Windows открывает всегда: значит, дело в самом файле
                 let plain = ["jpg", "jpeg", "jfif", "png", "bmp", "gif", "tif", "avi"].contains(&ext(&own.file).as_str()) || e.code() == MF_E_UNSUPPORTED_BYTESTREAM_TYPE && !["mkv", "webm"].contains(&ext(&own.file).as_str());
                 let _ = end.send(Word::Fail(match why(&e) {
@@ -277,6 +284,7 @@ impl Own {
     }
 
     pub fn about(&self) -> String {
+        LAST.store(0, Relaxed);
         match &self.kind {
             Kind::Pic(all) => format!("свои обои: картинка, готовых {}", all.len()),
             Kind::Reel(r) => format!("свои обои: ролик {}x{}, {:.0} кадров в секунду, разбирает {}", r.facts.size.0, r.facts.size.1, 1.0 / r.facts.each, if r.facts.hard { "видеокарта" } else { "процессор" }),
@@ -594,6 +602,25 @@ mod tests {
             assert_eq!(open(&p, &path(n), false, 0.0).err(), Some(why), "{n}");
         }
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Большие файлы для набора `own-check`: `OSTROVOK_FILM=папка cargo test wall::own::tests::samples -- --ignored`.
+    #[test]
+    #[ignore]
+    fn samples() {
+        let Some(dir) = std::env::var_os("OSTROVOK_FILM").map(std::path::PathBuf::from) else { return };
+        let path = |n: &str| dir.join(n).to_string_lossy().into_owned();
+        shoot(&path("hd60.mp4"), (1920, 1080), 60, 300, 0).unwrap();
+        shoot(&path("uhd30.mp4"), (3840, 2160), 30, 90, 0).unwrap();
+        std::fs::write(path("a.gif"), tiny()).unwrap();
+        std::fs::write(path("broken.mp4"), "это не видео").unwrap();
+        let (w, h) = (3840u32, 2160u32);
+        let mut bmp = b"BM".to_vec();
+        for n in [54 + w * h * 4, 0, 54, 40, w, h.wrapping_neg(), 1 | 32 << 16, 0, w * h * 4, 0, 0, 0, 0] {
+            bmp.extend(n.to_le_bytes());
+        }
+        (0..w * h).for_each(|i| bmp.extend(if i % w < w / 2 { [40u8, 40, 230, 255] } else { [200, (i / w / 16) as u8, 30, 255] }));
+        std::fs::write(path("pic.bmp"), bmp).unwrap();
     }
 
     #[test]

@@ -18,6 +18,7 @@ Ostrovok (Russian “Островок”, “little island”) is a free, open s
 - Optional dock instead of the taskbar, with window previews and a calendar that knows Russian public holidays. A minimized window pours into its dock icon and flows back out on a click. Icons can sit on matching tiles, in their own colors, in a single one or as clear glass
 - Optional file manager: tabs, search, thumbnails, quick look, archives
 - Optional task manager and live wallpapers that react to the cursor and move to your music (sound is never recorded)
+- Your own picture, GIF or video as the wallpaper. A video loops without sound and pauses while windows cover the desktop
 - Live events from your own scripts: `ostrovok.exe --live "Build" 40 "step 2 of 5"`, then `--live "Build" done` (or `fail`, `wait`, `on`, `off`)
 - A pet that lives in the capsule
 - Game history, off until you add it: how long and what you played by day, month and year. Full-screen games only, from five minutes
