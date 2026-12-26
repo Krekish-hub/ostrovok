@@ -712,14 +712,15 @@ mod tests {
     use super::*;
 
     /// Каждая сцена в тишине, под музыку и на ударе. Папка в `OSTROVOK_FILM`: кадры лягут туда,
-    /// `OSTROVOK_TONE`: каким оттенком рисовать, `c04028` значит от такой обложки.
+    /// `OSTROVOK_TONE`: каким оттенком рисовать, `c04028` значит от такой обложки, `h13` час дня.
     #[test]
     fn scenes_draw() {
         let k = 1.0f32;
         let Some(mut p) = Paint::off((1920.0, 1080.0), k) else { return println!("Direct2D не ответил") };
         let kit = Kit::new(&p).unwrap();
         let tone = std::env::var("OSTROVOK_TONE").unwrap_or_default();
-        let tone = tone.parse::<usize>().ok().map_or_else(|| u32::from_str_radix(&tone, 16).map_or(TONES[0], |c| scenes::cover(c << 8 | 255)), |n| TONES[n.min(4)]);
+        let hour = tone.strip_prefix('h').and_then(|h| h.parse().ok()).map(|h| sun::at(h, 170.0).0);
+        let tone = if let Some(t) = hour { t } else { tone.parse::<usize>().ok().map_or_else(|| u32::from_str_radix(&tone, 16).map_or(TONES[0], |c| scenes::cover(c << 8 | 255)), |n| TONES[n.min(4)]) };
         for id in ["peaks", "forest", "city", "stars", "waves", "aurora", "deep", "rain"] {
             let mut scene = Scene::new(&kit, &p, id, tone, 1920.0, k).unwrap();
             let (mut song, mut m, dt) = (Song::default(), Mouse { x: 960.0, y: 540.0, ..Default::default() }, 1.0 / 60.0);

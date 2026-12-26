@@ -99,7 +99,15 @@ pub struct Veil {
 
 /// Два соседних цвета к главному: зелёный и фиолетовый к синему, как в настоящем сиянии.
 pub fn pair(t: &Tone) -> (C, C) {
-    (mix(turned(t.haze, -68.0, 1.7), t.light, 0.20), turned(t.haze, 48.0, 1.5))
+    (mix(turned(t.haze, -68.0, 1.7), t.light, 0.20), beside(t, 48.0, 1.5))
+}
+
+/// Сосед главного цвета. Тёмный жёлтый смотрится болотным: такой осветляем до золотого.
+pub fn beside(t: &Tone, deg: f32, rich: f32) -> C {
+    let c = turned(t.haze, deg, rich);
+    let v = rgb(c);
+    let swamp = soft((v[0].min(v[1]) / v[0].max(v[1]).max(1.0) - 0.45) / 0.3) * (v[0].min(v[1]) > v[2] * 1.4) as u8 as f32;
+    mix(c, mix(0xffc36aff, t.light, 0.25), 0.62 * swamp)
 }
 
 const SLOT: f32 = 11.0;

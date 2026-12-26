@@ -1,6 +1,6 @@
 //! Рисунки живых обоев. Высота экрана всегда 1080 единиц, ширина по его форме.
 //! Тяжёлое (небо, горы, дома) рисуется один раз и дальше только двигается готовыми картинками.
-use super::deep::{thread, Batch, Deep, Lights, Veil};
+use super::deep::{beside, thread, Batch, Deep, Lights, Veil};
 use super::ear::{self, Song};
 use super::rain::Rain;
 use crate::paint::{color, ease, mix, r, Glide, Paint, BGRA, C};
@@ -782,7 +782,7 @@ impl City {
         for q in &mut panes {
             q.k = q.own as u8 as f32;
         }
-        let hot = mix(turned(tone.haze, 40.0, 1.6), tone.light, 0.30);
+        let hot = mix(beside(&tone, 40.0, 1.6), tone.light, 0.30);
         Ok(City { wide, k, tone, sky, rows, stars: starry(&mut Dice::new(12), 70, wide, 460.0), panes, masts, lit: Batch::new(p)?, pane: p.bitmap(&[255; 64], 4, 4)?, hot })
     }
 
@@ -1080,7 +1080,7 @@ impl Waves {
         }
         let light = rgb(self.tone.light);
         // гребни звука другого цвета, чем свет курсора
-        let crest = rgb(mix(turned(self.tone.haze, 52.0, 1.7), self.tone.light, 0.35));
+        let crest = rgb(mix(beside(&self.tone, 52.0, 1.7), self.tone.light, 0.35));
         for n in 0..ROWS {
             let row = Row::new(n);
             let u = row.near;
