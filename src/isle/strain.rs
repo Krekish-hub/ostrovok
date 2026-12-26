@@ -1,7 +1,9 @@
 //! Тянет ли компьютер красоту. Рывки бывают и у быстрого: грузится игра, кончилась память. Поэтому размытие и мягкие тени
 //! сначала убираем ненадолго и пробуем снова, а на неделю лишь тогда, когда рывки возвращаются раз за разом.
+//! Рывки рядом с игрой не в счёт: по отчётам, из-за них без размытия на неделю оставались и мощные компьютеры.
 use super::{unix, Isle};
 use serde_json::{json, Value};
+use std::time::{Duration, Instant};
 
 /// Дольше этого кадр считается медленным, с.
 pub const LATE: f32 = 0.028;
@@ -12,6 +14,8 @@ const SURE: u32 = 4;
 /// Столько ровных движений прощают один такой раз.
 const GOOD: u32 = 30;
 const WEEK: f64 = 7.0 * 864e5;
+/// Столько после игры на весь экран о самом компьютере не судим: её могли свернуть, и видеокарта всё ещё занята ею.
+const GAME: Duration = Duration::from_secs(600);
 
 /// Что решили.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -34,16 +38,19 @@ pub(super) struct Strain {
     times: u32,
     /// До какого времени обходимся без тяжёлого.
     until: Option<f64>,
+    /// Когда в последний раз видели игру на весь экран.
+    pub game: Option<Instant>,
 }
 
 impl Default for Strain {
     fn default() -> Strain {
-        Strain { late: LATE, frames: (0, 0), bad: 0.0, good: 0, times: 0, until: None }
+        Strain { late: LATE, frames: (0, 0), bad: 0.0, good: 0, times: 0, until: None, game: None }
     }
 }
 
 impl Strain {
-    fn step(&mut self, now: f64, dt: f32, busy: bool) -> Option<Turn> {
+    /// `game`: рядом игра. Тяжёлое убираем и тогда, но ненадолго, и слабым компьютер из-за этого не считаем.
+    fn step(&mut self, now: f64, dt: f32, busy: bool, game: bool) -> Option<Turn> {
         if busy {
             let first = self.frames.1 == 0;
             self.frames.0 += (dt > self.late) as u32;
@@ -75,6 +82,10 @@ impl Strain {
             return None;
         }
         self.bad = 0.0;
+        if game {
+            self.until = Some(now + REST);
+            return Some(Turn::Rest(REST));
+        }
         self.times += 1;
         if self.times >= SURE {
             self.until = Some(f64::INFINITY);
@@ -97,13 +108,14 @@ impl Isle {
 
     /// Шаг движения: замечаем рывки и решаем, хватает ли сил на размытие и тени.
     pub(super) fn judge(&mut self, dt: f32, busy: bool) {
-        let Some(turn) = self.strain.step(self.now, dt, busy) else { return };
+        let game = self.strain.game.is_some_and(|t| t.elapsed() < GAME);
+        let Some(turn) = self.strain.step(self.now, dt, busy, game) else { return };
         self.light(turn != Turn::Full);
         match turn {
             Turn::Rest(s) => self.jot(&format!("рывки: без размытия и теней на {} мин", (s / 60.0).round())),
             Turn::Weak => {
                 self.jot("рывки возвращаются: без размытия и теней на неделю");
-                self.store("weak", json!(unix()));
+                self.store("tired", json!(unix()));
             }
             Turn::Full => self.jot("размытие и тени снова включены"),
         }
@@ -119,7 +131,7 @@ impl Isle {
     pub(super) fn judged(&mut self, v: &Value) {
         let Some(t) = v.as_f64() else { return };
         let on = unix() - t < WEEK;
-        self.strain = Strain { late: self.strain.late, times: 2, until: on.then_some(f64::INFINITY), ..Strain::default() };
+        self.strain = Strain { late: self.strain.late, game: self.strain.game, times: 2, until: on.then_some(f64::INFINITY), ..Strain::default() };
         self.light(on);
     }
 
@@ -128,10 +140,10 @@ impl Isle {
         if !self.lite {
             return;
         }
-        self.strain = Strain { late: self.strain.late, ..Strain::default() };
+        self.strain = Strain { late: self.strain.late, game: self.strain.game, ..Strain::default() };
         self.light(false);
-        if self.pref("weak").is_number() {
-            self.store("weak", Value::Null);
+        if self.pref("tired").is_number() {
+            self.store("tired", Value::Null);
         }
     }
 
@@ -154,9 +166,29 @@ mod tests {
 
     /// Одно движение из десяти кадров.
     fn go(s: &mut Strain, now: f64, dt: f32) -> Vec<Turn> {
-        let mut all: Vec<Turn> = (0..10).filter_map(|_| s.step(now, dt, true)).collect();
-        all.extend(s.step(now, dt, false));
+        let mut all: Vec<Turn> = (0..10).filter_map(|_| s.step(now, dt, true, false)).collect();
+        all.extend(s.step(now, dt, false, false));
         all
+    }
+
+    #[test]
+    fn plays() {
+        // сколько бы игра ни мешала, отдых короткий, а после неё счёт с начала
+        let mut s = Strain::default();
+        let mut turns = Vec::new();
+        for n in 0..20 {
+            let now = 20.0 + n as f64 * 130.0;
+            for _ in 0..2 {
+                turns.extend((0..10).filter_map(|_| s.step(now, 0.05, true, true)));
+                turns.extend(s.step(now, 0.05, false, true));
+            }
+        }
+        assert!(turns.len() > 10 && turns.iter().all(|t| [Turn::Rest(REST), Turn::Full].contains(t)), "{turns:?}");
+        assert_eq!(s.times, 0);
+        let mut i = isle(json!({}));
+        i.strain.game = Some(Instant::now());
+        (0..9).for_each(|n| i.strained(2, 0.05, 1000.0 * (n + 1) as f64));
+        assert!(i.lite && i.pref("tired").is_null());
     }
 
     #[test]
@@ -191,22 +223,22 @@ mod tests {
 
     #[test]
     fn keeps() {
-        // прежняя отметка ставилась после двух движений: ей не верим
-        assert!(!isle(json!({"lite": unix()})).lite);
-        assert!(isle(json!({"weak": unix() - 6.0 * 864e5})).lite);
-        let mut i = isle(json!({"weak": unix() - 8.0 * 864e5}));
+        // прежние отметки ставились после двух движений и из-за игр: им не верим
+        assert!(!isle(json!({"lite": unix()})).lite && !isle(json!({"weak": unix()})).lite);
+        assert!(isle(json!({"tired": unix() - 6.0 * 864e5})).lite);
+        let mut i = isle(json!({"tired": unix() - 8.0 * 864e5}));
         assert!(!i.lite);
         // неделя прошла, а рывки те же: хватит двух раз вместо четырёх
         i.strained(2, 0.05, 100.0);
-        assert!(i.lite && unix() - i.pref("weak").as_f64().unwrap() > WEEK);
+        assert!(i.lite && unix() - i.pref("tired").as_f64().unwrap() > WEEK);
         i.strained(1, 0.05, 2100.0);
         assert!(!i.lite);
         i.strained(1, 0.05, 2101.0);
-        assert!(i.lite && unix() - i.pref("weak").as_f64().unwrap() < 1e4);
+        assert!(i.lite && unix() - i.pref("tired").as_f64().unwrap() < 1e4);
         // выбрал стекло сам
         i.keep.insert("look".into(), json!({"bg": 5}));
         i.dress_up(true);
-        assert!(!i.lite && i.pref("weak").is_null());
-        assert!(isle(json!({"weak": unix(), "look": {"bg": 5}})).lite, "при запуске стекло не настаивает");
+        assert!(!i.lite && i.pref("tired").is_null());
+        assert!(isle(json!({"tired": unix(), "look": {"bg": 5}})).lite, "при запуске стекло не настаивает");
     }
 }

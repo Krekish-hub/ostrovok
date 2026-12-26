@@ -409,6 +409,9 @@ impl Isle {
     fn place(&mut self, spot: Spot) {
         let new = self.spot != spot;
         self.spot = spot;
+        if spot.covered {
+            self.strain.game = Some(Instant::now());
+        }
         // прозрачность выключают в настройках Windows, пока островок работает
         if self.look.bg & 255 < 255 && self.clear == frost::allowed() {
             self.clear = !self.clear;

@@ -1711,7 +1711,7 @@ impl Isle {
             "look" => {
                 self.dress_up(false);
             }
-            "weak" => self.judged(v),
+            "tired" => self.judged(v),
             "pet" => self.pet_on = v != false,
             "pet.id" => self.pet.dress(v.as_str().unwrap_or("cloud"), &self.pet.wear.clone()),
             "pet.wear" => self.pet.dress(&self.pet.id.clone(), v.as_str().unwrap_or("none")),

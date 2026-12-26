@@ -16,7 +16,7 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::sync::mpsc::{channel, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
-use windows::core::{w, Result, BOOL, PCWSTR};
+use windows::core::{w, Error, Result, BOOL, PCWSTR};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
@@ -110,6 +110,9 @@ const RING: u32 = WM_APP + 1;
 static BEAT: AtomicU32 = AtomicU32::new(0);
 const STEPS: [&str; 7] = ["ждём", "ставим окно", "будим видеокарту", "ждём экран", "рисуем", "показываем кадр", "убираем прежнее"];
 
+/// Почему начали заново сами, а не из-за ошибки.
+const OURS: [&str; 3] = ["рабочего стола нет", "Проводник убрал окно", "экраны поменялись"];
+
 fn step(n: u32) {
     BEAT.store((BEAT.load(Relaxed) / 10 % 100_000_000 + 1) * 10 + n, Relaxed);
 }
@@ -196,14 +199,28 @@ fn screens() -> (RECT, Vec<RECT>) {
     }
 }
 
+/// Впереди игра или видео на весь экран.
+unsafe fn game(all: &[RECT], desk: HWND) -> bool {
+    let (front, mut f) = (GetForegroundWindow(), RECT::default());
+    !front.is_invalid() && !is_desk(front, desk) && !IsZoomed(front).as_bool() && GetWindowRect(front, &mut f).is_ok() && all.iter().any(|a| f.left <= a.left && f.top <= a.top && f.right >= a.right && f.bottom >= a.bottom)
+}
+
+/// Сколько экраны держатся не такими, под какие нарисовано. true: устоялись, пора начинать заново.
+/// Игра меняет разрешение на своё и возвращает его, когда уходит: под ней и на переходе обои не трогаем.
+fn settled(odd: &mut Option<Instant>, same: bool, open: bool, now: Instant) -> bool {
+    if same || !open {
+        *odd = None;
+    }
+    !same && open && now - *odd.get_or_insert(now) > Duration::from_millis(1200)
+}
+
 /// Виден ли на экране хоть кусочек рабочего стола: смотрим, чьё окно в точках сетки.
 unsafe fn seen(all: &[RECT], desk: HWND) -> bool {
     if OPENED.with(|o| o.replace(true)) && GetForegroundWindow().is_invalid() {
         return false; // экран блокировки
     }
-    // игра или видео на весь экран: соседние экраны тоже замирают, видеокарта нужна ей
-    let (front, mut f) = (GetForegroundWindow(), RECT::default());
-    if !front.is_invalid() && !is_desk(front, desk) && !IsZoomed(front).as_bool() && GetWindowRect(front, &mut f).is_ok() && all.iter().any(|a| f.left <= a.left && f.top <= a.top && f.right >= a.right && f.bottom >= a.bottom) {
+    // соседние экраны тоже замирают, видеокарта нужна игре
+    if game(all, desk) {
         return false;
     }
     all.iter().any(|a| {
@@ -394,12 +411,20 @@ pub fn serve() {
     while want.id != "none" {
         // Проводник перезапустили, экраны поменялись или видеокарта пропала: начинаем заново
         if let Err(e) = unsafe { live(&asks, &mut want) } {
-            log::note(format!("начинаем заново, код {:08X}", e.code().0));
+            match OURS.iter().find(|t| e.message() == **t) {
+                Some(t) => log::note(format!("начинаем заново: {t}")),
+                None => log::note(format!("начинаем заново, код {:08X}", e.code().0)),
+            }
             #[cfg(debug_assertions)]
             eprintln!("wall: {e}");
         }
         if want.id != "none" {
             std::thread::sleep(Duration::from_millis(1200));
+            // под игрой обоев не видно, а видеокарта нужна ей
+            while !quiet() && unsafe { game(&screens().1, HWND::default()) } {
+                step(0);
+                std::thread::sleep(Duration::from_millis(500));
+            }
             // пока рабочего стола не было, обои могли поменять или выключить
             asks.try_iter().for_each(|v| read(&v, &mut want));
         }
@@ -409,7 +434,7 @@ pub fn serve() {
 unsafe fn live(asks: &Receiver<Value>, want: &mut Want) -> Result<()> {
     step(1);
     let (whole, all) = screens();
-    let (desk, icons) = if quiet() { (HWND::default(), None) } else { place().ok_or(E_FAIL)? };
+    let (desk, icons) = if quiet() { (HWND::default(), None) } else { place().ok_or_else(|| Error::new(E_FAIL, OURS[0]))? };
     let (w, tall) = (whole.right - whole.left, whole.bottom - whole.top);
     let module = GetModuleHandleW(None)?;
     let h = if quiet() {
@@ -445,6 +470,7 @@ unsafe fn run(h: HWND, desk: HWND, icons: Option<HWND>, whole: RECT, all: &[RECT
     let mut raised = false;
     let mut shut: Option<Instant> = None;
     let mut cover = false;
+    let mut odd = None;
     let sea = Sea::make();
     let mut m = MSG::default();
     loop {
@@ -454,7 +480,7 @@ unsafe fn run(h: HWND, desk: HWND, icons: Option<HWND>, whole: RECT, all: &[RECT
             DispatchMessageW(&m);
         }
         if !IsWindow(Some(h)).as_bool() {
-            return Err(E_FAIL.into());
+            return Err(Error::new(E_FAIL, OURS[1]));
         }
         loop {
             match asks.try_recv() {
@@ -513,9 +539,10 @@ unsafe fn run(h: HWND, desk: HWND, icons: Option<HWND>, whole: RECT, all: &[RECT
         }
         if now - looked > Duration::from_millis(250) {
             looked = now;
-            open = if quiet() { !cover } else { seen(all, desk) };
-            if screens().0 != whole {
-                return Err(E_FAIL.into());
+            let (size, here) = screens();
+            open = if quiet() { !cover } else { seen(&here, desk) };
+            if settled(&mut odd, size == whole, open, now) {
+                return Err(Error::new(E_FAIL, OURS[2]));
             }
         }
         if !open {
@@ -622,6 +649,16 @@ mod tests {
         super::step(4);
         super::step(5);
         assert_eq!(super::STEPS[(super::BEAT.load(super::Relaxed) % 10) as usize], "показываем кадр");
+    }
+
+    #[test]
+    fn waits_for_screens() {
+        let (from, mut odd) = (std::time::Instant::now(), None);
+        let mut at = |ms, same, open| super::settled(&mut odd, same, open, from + std::time::Duration::from_millis(ms));
+        // игра поменяла разрешение и держит его долго, потом вернула
+        assert!(![at(0, true, true), at(250, false, true), at(500, false, false), at(9000, false, false), at(9250, false, true), at(9500, true, true)].contains(&true));
+        // человек поменял сам, и рабочий стол на виду
+        assert_eq!([at(10000, false, true), at(11000, false, true), at(11250, false, true)], [false, false, true]);
     }
 
     #[test]
