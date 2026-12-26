@@ -1981,9 +1981,13 @@ mod queue {
                 let from = Instant::now();
                 let first = run(&mut p, 4);
                 let long = from.elapsed().as_millis();
-                let after = run(&mut p, 120);
-                println!("шаг {pace}, экран не ответил {miss}: в очереди было {usual:.1}, сразу после {first:.1} ({long} мс на 4 кадра), стало {after:.1}");
-                assert!(after < usual + 0.5, "лишние кадры остались в очереди");
+                // чужая заминка набирает очередь на пару секунд, а лишний кадр остался бы в ней навсегда: смотрим до трёх раз
+                let mut after = Vec::new();
+                while after.len() < 3 && after.last().is_none_or(|a| *a >= usual + 0.5) {
+                    after.push(run(&mut p, 120));
+                }
+                println!("шаг {pace}, экран не ответил {miss}: в очереди было {usual:.1}, сразу после {first:.1} ({long} мс на 4 кадра), стало {after:.1?}");
+                assert!(after.last().is_some_and(|a| *a < usual + 0.5), "лишние кадры остались в очереди");
             }
             // пропажу не заметили: рассасывается в первом же перерыве
             asleep(&mut p, 3);
