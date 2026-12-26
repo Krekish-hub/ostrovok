@@ -74,7 +74,7 @@ const APPS: &str = "Q4 4 6.500 6.500 2Q13.500 4 6.500 6.500 2Q4 13.500 6.500 6.5
 const FRESH: &str = "M19 12a7 7 0 1 1-2-4.900L19.500 9.500M19.500 5v4.500H15";
 pub(super) const NEXT: &str = "M9.500 6l6 6-6 6";
 
-static KNOBS: [Knob; 52] = [
+static KNOBS: [Knob; 53] = [
     // первая страница: разделы, а под ними то, что ни к какому разделу не относится
     knob("to", Tab::Settings, L("Вид", "Look"), NONE, "внешний вид|тема|оформление|цвет|appearance|theme|style", Go(Tab::Look, BRUSH, 0x6ea8ffff, |i| {
         let form = if i.look.notch { t!("Вырез", "Notch") } else { t!("Капсула", "Capsule") };
@@ -153,7 +153,8 @@ static KNOBS: [Knob; 52] = [
     Knob { seen: docked, ..knob("pour", Tab::Dock, L("Окна утекают в док", "Windows pour into the dock"), L("Свёрнутое стекает в свой значок", "A minimized one flows into its icon"), "сворачивание|свернуть|анимация|джинн|minimize|genie|animation", Flip(|i| i.whole("dock")["pour"] != false)) },
     Knob { seen: docked, ..knob("tall", Tab::Dock, L("Размер дока", "Dock size"), NONE, "крупные значки|мелкие значки|big icons|small icons|scale", Pick(&[L("Малый", "Small"), L("Средний", "Medium"), L("Большой", "Large")], |i| Isle::chosen(&i.whole("dock"), "size", 3, 1))) },
     Knob { seen: docked, ..knob("grow", Tab::Dock, L("Увеличение", "Magnify"), L("Значки растут под курсором", "Icons grow under the cursor"), "волна|лупа|zoom|magnification", Pick(&[L("Нет", "None"), L("Немного", "A little"), L("Сильное", "Strong")], |i| Isle::chosen(&i.whole("dock"), "grow", 3, 2))) },
-    Knob { seen: docked, ..knob("shape", Tab::Dock, L("Форма значков", "Icon shape"), L("Плитка: все одинаковые", "Tile: all of them alike"), "плитки|иконки|tiles|icons", Pick(&[L("Своя", "Own"), L("Плитка", "Tile")], |i| (i.whole("dock")["shape"] == "even") as usize)) },
+    Knob { seen: docked, ..knob("shape", Tab::Dock, L("Форма значков", "Icon shape"), L("Плитка: все одинаковые", "Tile: all of them alike"), "плитки|иконки|tiles|icons", Pick(&[L("Своя", "Own"), L("Плитка", "Tile")], |i| (i.whole("dock")["shape"] == "even" || i.paint_at() > 0) as usize)) },
+    Knob { seen: docked, ..knob("paint", Tab::Dock, L("Цвет значков", "Icon colors"), L("Одинаковые, как на телефоне", "Matching, like on a phone"), "тема значков|одноцветные|прозрачные|стекло|айфон|monochrome|tinted|clear|glass|iphone", Pick(&[L("Свои", "Own"), L("Один", "Single"), L("Стекло", "Glass")], |i| i.paint_at())) },
     Knob { seen: docked, ..knob("tray", Tab::Dock, L("Программы в фоне", "Background apps"), L("За стрелкой у часов", "Behind the arrow by the clock"), "трей|значки у часов|tray|hidden icons", Pick(&[L("Стрелка", "Arrow"), L("В доке", "In the dock")], |i| (i.whole("dock")["tray"] == "dock") as usize)) },
     Knob { seen: docked, ..knob("live", Tab::Dock, L("Метки на значках", "Badges on icons"), L("Счётчики и ход загрузки", "Counters and download progress"), "непрочитанные|число|unread|progress", Flip(|i| i.whole("dock")["live"] != false)) },
     Knob { seen: docked, ..knob("load", Tab::Dock, L("Папка «Загрузки» в доке", "Downloads in the dock"), NONE, "скачанное|папки в доке|folder", Flip(|i| i.stacks().iter().any(|k| k == options::LOADS))) },
@@ -693,7 +694,7 @@ mod tests {
     fn old_ones() {
         let mut i = isle(json!({"look": {"bg": 3, "acc": 2, "size": 1, "form": 1, "round": 1, "light": 2, "move": 0}, "rest": "drop", "lang": "en", "win": true, "upd": false, "notes": false, "track": false,
             "dock": {"hide": false, "size": 2, "grow": 0, "shape": "even", "tray": "dock", "live": false, "stacks": []}, "bar": "dock", "wall": {"id": "city", "tone": 3, "calm": true}, "share": true, "share-more": true, "rings": ["ram"]}));
-        for (key, want) in [("lang", 2), ("size", 1), ("form", 1), ("round", 1), ("light", 2), ("move", 0), ("bar", 2), ("tall", 2), ("grow", 0), ("shape", 1), ("tray", 1), ("calm", 0), ("bg", 3), ("acc", 2), ("tone", 3),
+        for (key, want) in [("lang", 2), ("size", 1), ("form", 1), ("round", 1), ("light", 2), ("move", 0), ("bar", 2), ("tall", 2), ("grow", 0), ("shape", 1), ("paint", 0), ("tray", 1), ("calm", 0), ("bg", 3), ("acc", 2), ("tone", 3),
             ("win", 1), ("upd", 0), ("notes", 0), ("track", 0), ("events", 1), ("hide", 0), ("live", 0), ("load", 0), ("share", 1), ("more", 1)] {
             let now = match KNOBS[at(key)].how {
                 Pick(_, now) => now(&i),

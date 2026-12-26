@@ -89,7 +89,7 @@ impl View {
             i.live.phase = load.map(|l| l.0).or(i.live.phase);
             i.live.has = pic.is_some();
             if let Some(p) = pic.filter(|p| i.live.pic.as_ref() != Some(p)) {
-                i.live.icon = Some(Icon { pics: vec![if p.1 > most { shrink(&p.0, p.1, most) } else { p.clone() }], bmp: Vec::new() });
+                i.live.icon = Some(Icon::of(vec![if p.1 > most { shrink(&p.0, p.1, most) } else { p.clone() }]));
                 i.live.pic = Some(p);
                 i.live.pop.x = i.live.pop.x.min(0.45); // число сменилось: метка подскакивает
             }

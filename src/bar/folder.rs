@@ -147,7 +147,7 @@ impl View {
 
     /// Файлы пришли. `total`: сколько их всего, `fresh`: сколько появилось с прошлого раза.
     pub(super) fn filed(&mut self, key: String, list: Vec<File>, total: u32, fresh: u32) {
-        let list = list.into_iter().map(|f| { let icon = f.pic.clone().map(|p| Icon { pics: vec![p], bmp: Vec::new() }); (f, icon) }).collect();
+        let list = list.into_iter().map(|f| { let icon = f.pic.clone().map(|p| Icon::of(vec![p])); (f, icon) }).collect();
         self.files.insert(key.clone(), (list, total));
         let open = self.leaf(Pop::Fan).on && self.fan.key == key;
         let was = self.item(&key).map_or(0, |i| i.live.count);

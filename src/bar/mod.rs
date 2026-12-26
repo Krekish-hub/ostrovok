@@ -18,12 +18,14 @@ mod draw;
 mod film;
 mod folder;
 mod pic;
+mod tile;
 mod signs;
 mod snow;
 mod walk;
 pub mod when;
 mod window;
-pub use pic::{night, plate, shrink};
+pub use pic::{night, shrink};
+pub use tile::{plate, Dye};
 use when::Moment;
 #[cfg(debug_assertions)]
 pub use window::serve;
@@ -43,6 +45,8 @@ const SLOW: f32 = 40.0;
 const EVEN: Duration = Duration::from_millis(150);
 /// Дольше после игры не ждём.
 const ENOUGH: Duration = Duration::from_millis(2500);
+/// Сколько после смены вида ждём новых значков: пришедшие за это время проявляются поверх прежних.
+const PROOF: Duration = Duration::from_secs(3);
 
 /// Экран, на котором док живёт: угол, размер в пикселях, масштаб. `covered`: на нём игра, а другого нет.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -208,6 +212,9 @@ struct Win {
 struct Icon {
     pics: Vec<Pic>,
     bmp: Vec<ID2D1Bitmap1>,
+    /// Каким был до смены вида: гаснет, пока проявляется новый. Рядом, насколько уже проявился.
+    was: Option<ID2D1Bitmap1>,
+    seen: f32,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -450,9 +457,11 @@ struct View {
     bare: bool,
     /// Чьих кнопок не показывать: модуль убрали.
     off: Vec<String>,
-    /// Все значки программ одинаковой формы.
-    even: bool,
-    /// Тема Windows тёмная: плитки под значками тоже.
+    /// На каких плитках стоят значки программ. None: у каждого своя форма.
+    tile: Option<Dye>,
+    /// Когда сменили плитки: новые значки проявляются поверх прежних.
+    recast: Instant,
+    /// Тема Windows тёмная: плитки под значками своих цветов тоже.
     night: bool,
     front: i64,
     /// Что прислали программы для своих кнопок; `lively`: показывать ли это.
@@ -586,7 +595,7 @@ impl View {
         let mut v = View {
             h, shown: false, solid: false, room: None, panes: Vec::new(), pane_k: 1.0, rear: HWND::default(), stale: Vec::new(),
             act, p: None, w: 1500.0, tall: 520.0, z: 0.8, spot, calm, hide: true, grow: GROWS[2], tint: [0x17171bf2, 0x060608f2], blue: 0x6ea8ffff, fill: 0x3b82f6ff, card: 0x0f0f12fa, dye: (1.0, [0; 5], [0; 5]), keep: Value::Null,
-            names: HashMap::new(), pins: Vec::new(), run: Vec::new(), alive: HashSet::new(), ours: HashSet::new(), scent: (0, false), aside: Vec::new(), strip: false, bare: false, off: Vec::new(), even: false, night: night(), front: 0, signs: HashMap::new(), lively: true, stacks: Vec::new(), files: HashMap::new(), fan: Default::default(), groups: HashMap::new(), group: String::new(), into: None, near: None, snow: Default::default(), walk: Default::default(), line: Default::default(), slow: false, zero: now, lang: String::new(), ready: false, gone: false, icons: HashMap::new(), asked: HashMap::new(),
+            names: HashMap::new(), pins: Vec::new(), run: Vec::new(), alive: HashSet::new(), ours: HashSet::new(), scent: (0, false), aside: Vec::new(), strip: false, bare: false, off: Vec::new(), tile: None, recast: now - PROOF, night: night(), front: 0, signs: HashMap::new(), lively: true, stacks: Vec::new(), files: HashMap::new(), fan: Default::default(), groups: HashMap::new(), group: String::new(), into: None, near: None, snow: Default::default(), walk: Default::default(), line: Default::default(), slow: false, zero: now, lang: String::new(), ready: false, gone: false, icons: HashMap::new(), asked: HashMap::new(),
             items: Vec::new(), order: Vec::new(), born: 0, left: 0.0, width: 0.0, left0: 0.0, width0: 0.0, tight: 1.0,
             over: false, mouse: None, at: (-1.0, -1.0), eye: None, wake: 0.0, drag: None, press: None, hot: None, warm: HashMap::new(), firm: HashMap::new(), hits: Vec::new(),
             up: false, slide: Glide::at(0.0), probe: None, held: None, area: [0; 4],
@@ -688,6 +697,11 @@ impl View {
             1..6 => Tint::of(self.blue).mid,
             _ => 0x3b82f6ff,
         };
+        let tile = match dock["paint"].as_str() {
+            Some("one") => Some(Dye::One(self.blue >> 8)),
+            Some("glass") => Some(Dye::Glass),
+            _ => (dock["shape"] == "even").then_some(Dye::Own { night: self.night }),
+        };
         // сменили вид на глазах: краски перетекают вместе с островком, за те же 0,9 с
         let new = self.paints().map(|c| *c);
         if self.keep.is_null() || self.calm || was == new {
@@ -699,7 +713,10 @@ impl View {
             }
             self.paints().into_iter().zip(was).for_each(|(c, old)| *c = old);
         }
-        self.even = dock["shape"] == "even";
+        if std::mem::replace(&mut self.tile, tile) != tile {
+            self.gather();
+            self.recast = Instant::now();
+        }
         self.pour(dock["pour"] != false);
         self.hide = dock["hide"] != false;
         self.z = SIZES.get(n(&dock["size"], 1)).copied().unwrap_or(0.8);
@@ -850,10 +867,10 @@ impl View {
         // значки просим точно под размер в покое и под самое большое увеличение. Папка стоит в доке раньше,
         // чем пришли названия программ, а до них просьбу никто не слышит
         let k = ICON * self.spot.scale as f32 * self.z;
-        let sides = [k.round() as u32, (k * (1.0 + GROWS[2])).round() as u32, self.even as u32 * (1 + self.night as u32)];
+        let sides = [k.round() as u32, (k * (1.0 + GROWS[2])).round() as u32, self.tile.map_or(0, Dye::code)];
         let need: Vec<&String> = list.iter().chain(self.groups.values().flatten()).filter(|k| !k.starts_with(['#', '|', '+']) && !(self.names.is_empty() && k.starts_with('*')) && self.asked.get(*k) != Some(&sides)).collect();
         if !need.is_empty() {
-            self.act(json!({"t": "dock", "do": "icons", "ids": need, "sides": sides[..2], "even": self.even, "night": self.night}));
+            self.act(json!({"t": "dock", "do": "icons", "ids": need, "sides": sides[..2], "tile": sides[2]}));
             for k in need.into_iter().cloned().collect::<Vec<_>>() {
                 self.asked.insert(k, sides);
             }
@@ -1057,6 +1074,13 @@ impl View {
             }
         }
         moving |= self.feast_k.go(1.0, dt, 14.0);
+        for i in self.icons.values_mut().filter(|i| i.was.is_some()) {
+            i.seen = if calm { 1.0 } else { i.seen + dt / 0.45 };
+            if i.seen >= 1.0 {
+                i.was = None;
+            }
+            moving = true;
+        }
         moving |= self.month_k.go(0.0, dt, 15.0) | self.cap_k.go(self.cap.1 as u8 as f32, dt, 20.0) | self.tip.k.go(self.tip.on as u8 as f32, dt, 28.0);
         moving |= self.fan.go(self.leaf[Pop::Fan as usize].on, now, dt, calm);
         if self.dye.0 < 1.0 {
@@ -1983,7 +2007,7 @@ impl View {
     }
 
     fn marks(&mut self, list: Vec<(u32, String, Option<Pic>)>) {
-        self.marks = list.into_iter().map(|(id, tip, pic)| Mark { id, tip, icon: pic.map(|p| Icon { pics: vec![self.small(p)], bmp: Vec::new() }) }).collect();
+        self.marks = list.into_iter().map(|(id, tip, pic)| Mark { id, tip, icon: pic.map(|p| Icon::of(vec![self.small(p)])) }).collect();
         self.resize();
         self.caption();
     }

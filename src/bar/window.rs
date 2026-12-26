@@ -348,8 +348,10 @@ impl View {
                 In::Say(v) if v["t"] == "mood" => self.mood(v["busy"] == true, v["music"] == true),
                 In::Say(v) => self.heard(v),
                 In::Pics(list) => {
+                    let fresh = !self.calm && self.recast.elapsed() < super::PROOF;
                     for (key, pics) in list.into_iter().filter(|l| !l.1.is_empty()) {
-                        self.icons.insert(key, super::Icon { pics, bmp: Vec::new() });
+                        let was = self.icons.get(&key).filter(|_| fresh).and_then(|i| i.bmp.last().cloned());
+                        self.icons.insert(key, super::Icon { pics, bmp: Vec::new(), was, seen: 0.0 });
                     }
                     self.live = true;
                 }
@@ -440,7 +442,7 @@ impl View {
     /// Новая видеокарта: картинки на ней создаются заново из сохранённых точек.
     fn renew(&mut self, card: Option<Card>) -> Option<()> {
         self.p = None;
-        self.icons.values_mut().for_each(|i| i.bmp.clear());
+        self.icons.values_mut().for_each(|i| (i.bmp, i.was) = (Vec::new(), None));
         self.marks.iter_mut().filter_map(|m| m.icon.as_mut()).for_each(|i| i.bmp.clear());
         self.items.iter_mut().filter_map(|i| i.live.icon.as_mut()).for_each(|i| i.bmp.clear());
         self.files.values_mut().flat_map(|f| f.0.iter_mut()).filter_map(|f| f.1.as_mut()).for_each(|i| i.bmp.clear());
@@ -506,8 +508,12 @@ impl View {
             // под игрой кадров нет, а доля выезда от случайных сообщений копилась: начинаем от края
             self.slide = crate::paint::Glide::at(0.0);
         }
-        let night = std::mem::replace(&mut self.night, super::night());
-        if was.scale != spot.scale || self.even && night != self.night {
+        self.night = super::night();
+        let tile = self.tile;
+        if let Some(Dye::Own { night }) = &mut self.tile {
+            *night = self.night;
+        }
+        if was.scale != spot.scale || tile != self.tile {
             self.gather(); // значки нужны под новый масштаб или под другую тему
         }
         self.live |= was != spot;
@@ -766,7 +772,7 @@ impl View {
                     let p = square(id);
                     let k = ICON * self.unit();
                     let pics = [k, k * (1.0 + GROWS[2])].map(|to| shrink(&p.0, p.1, to.round() as u32)).to_vec();
-                    self.icons.insert(id.into(), super::Icon { pics, bmp: Vec::new() });
+                    self.icons.insert(id.into(), super::Icon::of(pics));
                 }
                 self.live = true;
             }
@@ -778,8 +784,8 @@ impl View {
                 self.pins.clear();
                 for a in start::apps().unwrap_or_default().into_iter().filter(|a| want.contains(&a.name)) {
                     let sides = [k.round() as u32, (k * (1.0 + GROWS[2])).round() as u32];
-                    let pics = if self.even { start::tiles(&a.item, &sides, self.night) } else { start::pixels(&a.item, &sides) };
-                    self.icons.insert(a.id.clone(), super::Icon { pics, bmp: Vec::new() });
+                    let pics = self.tile.map_or_else(|| start::pixels(&a.item, &sides), |dye| start::tiles(&a.item, &sides, dye));
+                    self.icons.insert(a.id.clone(), super::Icon::of(pics));
                     self.names.insert(a.id.clone(), a.name);
                     self.pins.push(a.id);
                 }

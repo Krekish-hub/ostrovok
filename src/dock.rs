@@ -29,8 +29,8 @@ pub enum Cmd {
     /// Windows сообщила, что с окнами что-то случилось.
     Stir,
     Off,
-    /// Значки этих программ, стороны, в которых они нужны, в пикселях, и сводить ли их к одной форме: на тёмную плитку или на светлую.
-    Icons(Vec<String>, Vec<u32>, Option<bool>),
+    /// Значки этих программ, стороны, в которых они нужны, в пикселях, и на какую плитку их ставить.
+    Icons(Vec<String>, Vec<u32>, Option<bar::Dye>),
     Show(isize),
     Min(isize),
     Close(isize),
@@ -388,15 +388,15 @@ pub fn watch(commands: Receiver<Cmd>) {
             }
             // списка ещё нет, и ответ был бы «значка нет»: такая просьба осталась от уже закрытой панели
             Ok(Cmd::Icons(..)) if !on => {}
-            Ok(Cmd::Icons(ids, sides, even)) => {
+            Ok(Cmd::Icons(ids, sides, dye)) => {
                 let one = |id: String| {
                     let item = apps.items.get(&id).map(|a| a.1.clone()).or_else(|| match crate::piles::path(&id) {
                         Some(p) => start::by_path(&p.to_string_lossy()),
                         None => unsafe { SHCreateItemFromParsingName(&HSTRING::from(&id), None).ok() },
                     });
-                    // папка узнаётся по своей форме, её на плитку не ставим
-                    let tile = even.filter(|_| !id.starts_with('*'));
-                    let pics = item.map(|i| tile.map_or_else(|| start::pixels(&i, &sides), |night| start::tiles(&i, &sides, night)));
+                    // папка узнаётся по своей форме, её на плитку не ставим. Но если все одного цвета, то и она
+                    let tile = dye.filter(|d| !id.starts_with('*') || !matches!(d, bar::Dye::Own { .. }));
+                    let pics = item.map(|i| tile.map_or_else(|| start::pixels(&i, &sides), |dye| start::tiles(&i, &sides, dye)));
                     (id, pics.unwrap_or_default())
                 };
                 bar::pics(ids.into_iter().map(one).collect());

@@ -63,6 +63,9 @@ pub(super) fn sift(v: &Value) -> Option<Value> {
     if let Some(s) = one(&v["dock"]["shape"], &["own", "even"]) {
         new["dock"]["shape"] = json!(s);
     }
+    if let Some(s) = one(&v["dock"]["paint"], &super::options::PAINTS) {
+        new["dock"]["paint"] = json!(s);
+    }
     for (k, all) in [("id", &KINDS[..]), ("wear", &WEARS[..])] {
         if let Some(s) = one(&v["pet"][k], all) {
             new["pet"][k] = json!(s);
@@ -81,7 +84,7 @@ impl Isle {
         let look: Map<_, _> = LOOK.iter().map(|(k, _)| (k.to_string(), if look[k].is_null() { json!(0) } else { look[k].clone() })).collect();
         json!({
             "это": MARK, "look": look, "pet": {"id": self.pet.id, "wear": self.pet.wear}, "wall": self.whole("wall"),
-            "dock": {"grow": dock["grow"], "shape": if dock["shape"] == "even" { "even" } else { "own" }},
+            "dock": {"grow": dock["grow"], "shape": if dock["shape"] == "even" { "even" } else { "own" }, "paint": super::options::PAINTS[self.paint_at()]},
         })
     }
 
@@ -175,8 +178,8 @@ mod tests {
     #[test]
     fn strangers() {
         let v = clean(&json!({"это": MARK, "look": {"bg": 5, "acc": 99, "form": "1", "move": 2, "size": 2, "ещё": 1}, "pet": {"id": "cat", "wear": "C:\\a"},
-            "wall": {"id": "waves", "tone": 77, "calm": 1}, "dock": {"grow": -1, "shape": "even", "stacks": ["C:\\"], "hide": true}, "pins": ["a"], "bar": "none"})).unwrap();
-        assert_eq!(v, json!({"look": {"bg": 5, "move": 2}, "pet": {"id": "cat"}, "wall": {"id": "waves", "tone": 0, "calm": false}, "dock": {"shape": "even"}}));
+            "wall": {"id": "waves", "tone": 77, "calm": 1}, "dock": {"grow": -1, "shape": "even", "paint": "glass", "stacks": ["C:\\"], "hide": true}, "pins": ["a"], "bar": "none"})).unwrap();
+        assert_eq!(v, json!({"look": {"bg": 5, "move": 2}, "pet": {"id": "cat"}, "wall": {"id": "waves", "tone": 0, "calm": false}, "dock": {"shape": "even", "paint": "glass"}}));
         assert_eq!(clean(&json!({"look": {"bg": 1}})), None, "без нашей метки");
         assert_eq!(clean(&json!({"это": MARK, "look": [1, 2], "pet": "cat"})), None, "пусто");
         assert_eq!(clean(&json!([1])), None);

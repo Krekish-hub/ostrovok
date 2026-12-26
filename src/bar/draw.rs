@@ -196,7 +196,14 @@ impl View {
                     p.cast(r(x - 18.0, base - 34.0, 36.0, 36.0), 9.0, 7.0, 0.75);
                     p.alpha = was;
                 }
-                match icons.get_mut(&i.key).and_then(|c| c.bitmap(p, k > 1.0)) {
+                let icon = icons.get_mut(&i.key);
+                let old = icon.as_ref().and_then(|c| Some((c.was.clone()?, crate::paint::ease(c.seen))));
+                match icon.and_then(|c| c.bitmap(p, k > 1.0)) {
+                    Some(b) if old.is_some() => {
+                        let (was, n) = old.unwrap();
+                        p.image(&was, a, 0.0, 1.0 - n);
+                        p.image(&b, a, 0.0, n);
+                    }
                     Some(b) if k == 1.0 && still => p.crisp(&b, a),
                     Some(b) => p.image(&b, a, 0.0, 1.0),
                     None => {
@@ -670,6 +677,10 @@ impl View {
 }
 
 impl Icon {
+    pub(super) fn of(pics: Vec<Pic>) -> Self {
+        super::Icon { pics, bmp: Vec::new(), was: None, seen: 1.0 }
+    }
+
     /// Картинка на видеокарте; создаётся при первом показе. `big`: для увеличенного значка.
     pub(super) fn bitmap(&mut self, p: &Paint, big: bool) -> Option<ID2D1Bitmap1> {
         if self.bmp.is_empty() {

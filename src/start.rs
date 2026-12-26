@@ -55,9 +55,9 @@ pub fn pixels(item: &IShellItem, sides: &[u32]) -> Vec<Pic> {
     icon(item).map_or(Vec::new(), |(px, side)| sides.iter().map(|to| bar::shrink(&px, side, *to)).collect())
 }
 
-/// То же на плитке одинаковой формы, см. `bar::plate`.
-pub fn tiles(item: &IShellItem, sides: &[u32], night: bool) -> Vec<Pic> {
-    icon(item).map(|(px, side)| bar::plate(&px, side, night)).map_or(Vec::new(), |(px, side)| sides.iter().map(|to| bar::shrink(&px, side, *to)).collect())
+/// То же на плитке, см. `bar::plate`.
+pub fn tiles(item: &IShellItem, sides: &[u32], dye: bar::Dye) -> Vec<Pic> {
+    icon(item).map(|(px, side)| bar::plate(&px, side, dye)).map_or(Vec::new(), |(px, side)| sides.iter().map(|to| bar::shrink(&px, side, *to)).collect())
 }
 
 /// Самый крупный настоящий значок, какой есть у Windows, и его сторона.

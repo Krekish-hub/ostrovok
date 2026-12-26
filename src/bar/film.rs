@@ -74,6 +74,62 @@ fn marks() {
     }
 }
 
+/// Значки одним цветом и на стекле: просим их заново, а новые проявляются поверх прежних.
+#[test]
+fn paints() {
+    let spot = Spot { x: 0, y: 0, w: 1920, h: 1080, scale: 1.5, covered: false };
+    let keep = |dock: Value| json!({"t": "keep", "pins": ["a", "b", "c", "d"], "look": {"acc": 2}, "dock": dock, "tint": null});
+    let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let log = asked.clone();
+    let mut v = View::new(HWND::default(), spot, keep(json!({})), Box::new(move |m: Value| if m["do"] == "icons" { log.lock().unwrap().push(m["tile"].as_u64().unwrap() as u32) }), true);
+    v.heard(json!({"t": "names", "map": {"a": "Paint", "b": "Word", "c": "Mail", "d": "Disc"}}));
+    v.heard(json!({"t": "run", "list": [], "alive": [], "tray": [], "front": 0, "lang": "EN"}));
+    let own = Dye::Own { night: v.night }.code();
+    for dock in [json!({"shape": "even"}), json!({"shape": "even", "paint": "one"}), json!({"shape": "even", "paint": "glass"}), json!({"shape": "own", "paint": "own"})] {
+        v.kept(&keep(dock));
+    }
+    assert_eq!(*asked.lock().unwrap(), [0, own, Dye::One(tint::ACCENTS[2] >> 8).code(), Dye::Glass.code(), 0]);
+
+    let k = v.unit();
+    let px = v.size();
+    v.p = Paint::off((px.0 as f32 / k, px.1 as f32 / k), k);
+    if v.p.is_none() {
+        return;
+    }
+    // знак на круге, знак на квадрате, рисунок без подложки, пёстрый круг
+    let draw = |f: &dyn Fn(f32, f32) -> Option<[u8; 3]>| (0..256 * 256).flat_map(|n| f((n % 256) as f32 - 127.5, (n / 256) as f32 - 127.5).map_or([0; 4], |c| [c[0], c[1], c[2], 255])).collect::<Vec<u8>>();
+    let disc = |x: f32, y: f32| x * x + y * y < 120.0 * 120.0;
+    let arts = [
+        ("a", draw(&|x, y| if x.abs() + y.abs() < 60.0 { Some([255; 3]) } else { disc(x, y).then_some([220, 150, 40]) })),
+        ("b", draw(&|x, y| if x.abs() < 70.0 && y.abs() < 24.0 { Some([250; 3]) } else { (x.abs() < 118.0 && y.abs() < 118.0).then_some([60, 40, 160]) })),
+        ("c", draw(&|x, y| (x.abs() < 100.0 && y.abs() < 70.0).then_some(if (x.abs() * 0.7 + y).abs() < 9.0 { [90, 60, 20] } else { [90, 200, 250] }))),
+        ("d", draw(&|x, y| disc(x, y).then_some(if disc(x * 2.2, y * 2.2) { [240, 130, 60] } else if x < 0.0 { [60, 60, 220] } else { [80, 190, 60] }))),
+    ];
+    let feed = |v: &mut View, dye: Option<Dye>| {
+        let side = (ICON * v.unit()).round() as u32;
+        for (key, px) in &arts {
+            let was = v.icons.get(*key).and_then(|i| i.bmp.last().cloned());
+            let (seen, pics) = (if was.is_some() { 0.0 } else { 1.0 }, vec![dye.map_or_else(|| shrink(px, 256, side), |d| { let p = plate(px, 256, d); shrink(&p.0, p.1, side) })]);
+            v.icons.insert((*key).into(), Icon { was, seen, ..Icon::of(pics) });
+        }
+    };
+    (v.up, v.slide) = (true, Glide::at(1.0));
+    v.calm = false;
+    for (what, dye) in [("own", Some(Dye::Own { night: true })), ("one", Some(Dye::One(0x6ea8ff))), ("glass", Some(Dye::Glass))] {
+        feed(&mut v, dye);
+        v.step(Instant::now(), 0.2);
+        assert_eq!(v.icons["a"].was.is_some(), what != "own", "{what}: старый ещё виден");
+        v.draw(Instant::now()).expect("кадр");
+        v.p.as_ref().unwrap().dump(&format!("dock-paint-{what}-mid"));
+        for _ in 0..20 {
+            v.step(Instant::now(), 0.05);
+        }
+        assert!(v.icons.values().all(|i| i.was.is_none()));
+        v.draw(Instant::now()).expect("кадр");
+        v.p.as_ref().unwrap().dump(&format!("dock-paint-{what}"));
+    }
+}
+
 /// Сменили тему: краски дока перетекают, а не прыгают.
 #[test]
 fn dyes() {

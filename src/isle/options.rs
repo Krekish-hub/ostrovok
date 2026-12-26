@@ -8,6 +8,8 @@ use crate::wall::sun::{ALL, COVER, DAY};
 const SMALL: S = TEXT.size(120);
 /// Фон выбранного: такой же, как у движка в `seg`.
 const PICKED: C = 0x5a5a61ff;
+/// Цвета значков в доке: свои, все одного цвета, белые на стекле.
+pub(super) const PAINTS: [&str; 3] = ["own", "one", "glass"];
 pub(super) const LOADS: &str = "*downloads";
 /// Настройка `lang`; первая: как в Windows.
 pub(super) const LANGS: [&str; 3] = ["auto", "ru", "en"];
@@ -277,7 +279,15 @@ impl Isle {
             "live" | "snow" | "pour" => self.redock(k.1, |on| json!(on == false)),
             "tall" => self.redock("size", |_| json!(n)),
             "grow" => self.redock("grow", |_| json!(n)),
+            // одного цвета значки бывают только на плитках: вернули свою форму, вернулись и цвета
+            "shape" if n == 0 && self.paint_at() > 0 => {
+                let mut dock = self.whole("dock");
+                (dock["shape"], dock["paint"]) = (json!("own"), json!("own"));
+                self.store("dock", dock);
+                self.share();
+            }
             "shape" => self.redock("shape", |_| json!(if n == 1 { "even" } else { "own" })),
+            "paint" => self.redock("paint", |_| json!(PAINTS.get(n).unwrap_or(&"own"))),
             // пока не выбирали, стоит стрелка
             "tray" => self.redock("tray", |was| if n == 1 { json!("dock") } else if was == "dock" { json!("arrow") } else { was.clone() }),
             "load" => {
@@ -386,6 +396,12 @@ impl Isle {
         dock[k] = new;
         self.store("dock", dock);
         self.share();
+    }
+
+    /// Каких цветов значки в доке, номер из `PAINTS`.
+    pub(super) fn paint_at(&self) -> usize {
+        let dock = self.whole("dock");
+        PAINTS.iter().position(|p| dock["paint"] == *p).unwrap_or(0)
     }
 
     /// Папки с диска, стоящие в доке. Пока их не трогали, там одни «Загрузки».
