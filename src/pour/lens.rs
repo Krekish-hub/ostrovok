@@ -203,6 +203,13 @@ pub fn read(d: &ID3D11Device, pic: &ID3D11Texture2D) -> Result<(Vec<u8>, usize, 
     }
 }
 
+/// Даёт ли Windows снимать такое окно. Машины Actions не дают и на своей видеокарте: проверять там нечего.
+#[cfg(test)]
+pub fn able(h: HWND) -> Result<()> {
+    let item: GraphicsCaptureItem = unsafe { factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()?.CreateForWindow(h)? };
+    item.Size().map(|_| ())
+}
+
 /// Снять само окно, каким его видит Windows.
 #[cfg(test)]
 pub fn grab(h: HWND, d: &ID3D11Device) -> Result<(Vec<u8>, usize, usize)> {

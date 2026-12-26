@@ -974,6 +974,23 @@ mod tests {
         (HWND(h as _), id)
     }
 
+    /// Без съёмки окон проверять нечего. Говорим, какие окна снять не вышло: такие же, как в проверках, обычные или никакие.
+    fn blind() -> bool {
+        let tries = [("за краем экрана", WS_EX_TOOLWINDOW, -6000), ("обычное за краем", WS_EX_APPWINDOW, -6000), ("обычное на экране", WS_EX_APPWINDOW, 60)];
+        let all = tries.map(|(what, kind, x)| {
+            let (h, id) = other(kind);
+            let _ = unsafe { SetWindowPos(h, Some(HWND_BOTTOM), x, 100, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE) };
+            std::thread::sleep(Duration::from_millis(100));
+            let got = lens::able(h);
+            let _ = unsafe { PostThreadMessageW(id, WM_QUIT, WPARAM(0), LPARAM(0)) };
+            (what, got.err().map(|e| format!("{:08X}", e.code().0)))
+        });
+        if all[0].1.is_some() {
+            println!("окна здесь не снять, пропускаем: {all:?}, съёмка вообще {:?}", windows::Graphics::Capture::GraphicsCaptureSession::IsSupported());
+        }
+        all[0].1.is_some()
+    }
+
     /// Сколько ждать картинку каждого окна, которое сейчас открыто. Окна не трогает, картинки никуда не идут.
     #[test]
     #[ignore = "меряет на окнах человека"]
@@ -1013,6 +1030,9 @@ mod tests {
         unsafe {
             SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
             let _ = RoInitialize(RO_INIT_MULTITHREADED);
+        }
+        if blind() {
+            return;
         }
         let (h, id) = other(WS_EX_TOOLWINDOW);
         let at = frame(h).unwrap();
@@ -1065,6 +1085,9 @@ mod tests {
         unsafe {
             SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
             let _ = RoInitialize(RO_INIT_MULTITHREADED);
+        }
+        if blind() {
+            return;
         }
         let (h, id) = other(WS_EX_APPWINDOW);
         let place = frame(h).unwrap();
@@ -1125,6 +1148,9 @@ mod tests {
         unsafe {
             SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
             let _ = RoInitialize(RO_INIT_MULTITHREADED);
+        }
+        if blind() {
+            return;
         }
         let (h, id) = other(WS_EX_TOOLWINDOW);
         let place = frame(h).unwrap();
