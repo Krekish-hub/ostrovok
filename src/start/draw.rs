@@ -30,7 +30,8 @@ fn get(from: &mut impl Read) -> Result<Option<Pic>> {
     if side == 0 {
         return Ok(None);
     }
-    if side != SIDE {
+    // маленький значок не растягиваем, он приходит как есть
+    if side > SIDE {
         return Err(Error::from(ErrorKind::InvalidData)); // ответил кто-то другой
     }
     let mut px = vec![0; (side * side * 4) as usize];
@@ -89,13 +90,14 @@ mod tests {
 
     #[test]
     fn talks() {
-        let pic: Pic = Arc::new(((0..SIDE * SIDE * 4).map(|n| n as u8).collect(), SIDE, SIDE));
+        let pic = |side: u32| -> Option<Pic> { Some(Arc::new(((0..side * side * 4).map(|n| n as u8).collect(), side, side))) };
+        let all = [pic(SIDE), None, pic(48), pic(SIDE)];
         let mut line = Vec::new();
-        for p in [Some(&pic), None, Some(&pic)] {
-            give(&mut line, p).unwrap();
+        for p in &all {
+            give(&mut line, p.as_ref()).unwrap();
         }
         let mut from = &line[..];
-        assert!(get(&mut from).unwrap() == Some(pic.clone()) && get(&mut from).unwrap().is_none() && get(&mut from).unwrap() == Some(pic));
+        assert!(all.iter().all(|p| get(&mut from).unwrap() == *p));
         assert!(get(&mut from).is_err(), "помощник закрылся");
         assert!(get(&mut &line[..100]).is_err(), "закрылся на полуслове");
         assert!(get(&mut &[255u8; 64][..]).is_err(), "чужой ответ");
