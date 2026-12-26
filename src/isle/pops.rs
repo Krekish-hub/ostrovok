@@ -14,6 +14,8 @@ const DOWN: &str = "M12 11.5v8M9 16.7l3 3 3-3";
 const UP: &str = "M12 19.7v-8M9 14.5l3-3 3 3";
 const TICK: &str = "m8.8 14.8 2.4 2.4 4.3-4.6";
 const INTO: &str = "M12 3.5v10M8 9.5l4 4 4-4";
+/// Окно с крестиком.
+const SHUT: &str = "M6.5 4h11A2.5 2.5 0 0 1 20 6.5v11a2.5 2.5 0 0 1-2.5 2.5h-11A2.5 2.5 0 0 1 4 17.5v-11A2.5 2.5 0 0 1 6.5 4zM9.2 9.2l5.6 5.6M14.8 9.2l-5.6 5.6";
 const TRAY: &str = "M4 14v4a2.5 2.5 0 0 0 2.5 2.5h11A2.5 2.5 0 0 0 20 18v-4";
 
 /// Дела на потом: предложить обновление снова, вернуть кнопке обычную надпись, рассказать о новой версии, качнуть колокольчик.
@@ -62,6 +64,8 @@ pub(super) enum Mode {
     /// Надели вид из файла; такой надеть не вышло.
     Look,
     Torn,
+    /// Программа не закрылась.
+    Stays,
     Ask,
     /// Можно ли отправлять отчёты.
     Share,
@@ -541,8 +545,8 @@ impl Isle {
         let (y, c, mode) = (a.y + a.h / 2.0, self.look.shelf, self.pops.mode);
         let b = r(a.x + 18.0, y - 14.0, 28.0, 28.0);
         let look = matches!(mode, Mode::Look | Mode::Torn);
-        p.icon(if look { PALETTE } else { CLOUD }, b, c, 1.8);
-        if look {
+        p.icon(if look { PALETTE } else if mode == Mode::Stays { SHUT } else { CLOUD }, b, c, 1.8);
+        if look || mode == Mode::Stays {
         } else if mode == Mode::Fresh {
             p.trace(TICK, b, GOOD, 2.2, bend(EASE_OUT, (self.ticked() - 0.25) / 0.6));
         } else {

@@ -682,6 +682,7 @@ fn main() {
                         "show" => dock::Cmd::Show(h()),
                         "min" => dock::Cmd::Min(h()),
                         "close" => dock::Cmd::Close(h()),
+                        "quit" => dock::Cmd::Quit(v["id"].as_str().unwrap_or("").into()),
                         "lang" => dock::Cmd::Lang,
                         "bare" => dock::Cmd::Bare,
                         "launch" => {

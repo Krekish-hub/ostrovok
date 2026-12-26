@@ -345,7 +345,7 @@ pub fn windows() -> Vec<(HWND, String)> {
             let mut cloaked = 0u32; // свёрнутые в фон приложения магазина и другие рабочие столы
             let _ = DwmGetWindowAttribute(h, DWMWA_CLOAKED, &mut cloaked as *mut _ as *mut c_void, 4);
             let own = GetWindow(h, GW_OWNER).is_ok_and(|o| !o.is_invalid());
-            cloaked == 0 && (pid != GetCurrentProcessId() || matches!(title(h).as_str(), "Диспетчер" | "Task manager")) && style & WS_EX_TOOLWINDOW.0 == 0
+            (cloaked == 0 || crate::pour::holds(h)) && (pid != GetCurrentProcessId() || matches!(title(h).as_str(), "Диспетчер" | "Task manager")) && style & WS_EX_TOOLWINDOW.0 == 0
                 && style & WS_EX_NOACTIVATE.0 == 0 && (!own || style & WS_EX_APPWINDOW.0 != 0)
         });
         all.into_iter().map(|h| (h, title(h))).filter(|(_, t)| !t.is_empty() && t != "Program Manager").collect()

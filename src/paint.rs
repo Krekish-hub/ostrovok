@@ -184,6 +184,8 @@ pub struct Paint {
     pub scale: f32,
     /// Общая прозрачность того, что рисуется сейчас.
     pub alpha: f32,
+    /// То, что рисуется сейчас, стоит на месте. В движении значок не прижимаем к точкам экрана: он дрожал бы.
+    pub rest: bool,
     pub frame: u32,
     /// Сколько обновлений экрана держится один кадр.
     pub pace: u32,
@@ -353,7 +355,7 @@ impl Paint {
             let fluent = fluent.as_bool();
             let ready = swap.as_ref().map_or(HANDLE::default(), |s| s.GetFrameLatencyWaitableObject());
             let mut me = Paint {
-                scale, alpha: 1.0, frame: 0, pace: 1, free: Default::default(), name: log::name(h), due: log::period(), from: Instant::now(), last: None, stood: Default::default(), took: 0.0, hush: false, #[cfg(debug_assertions)] stuck: 0, size, d2, dc, swap, ready, _hold: hold, brush, round, write, fluent,
+                scale, alpha: 1.0, rest: true, frame: 0, pace: 1, free: Default::default(), name: log::name(h), due: log::period(), from: Instant::now(), last: None, stood: Default::default(), took: 0.0, hush: false, #[cfg(debug_assertions)] stuck: 0, size, d2, dc, swap, ready, _hold: hold, brush, round, write, fluent,
                 family: if fluent { "Segoe UI Variable Text" } else { "Segoe UI" }.into(),
                 formats: HashMap::new(), words: HashMap::new(), shapes: HashMap::new(), folders: HashMap::new(), casts: HashMap::new(), stills: Default::default(), sketches: HashMap::new(), stickers: HashMap::new(), pane: None, mists: Default::default(), haze: None, plain: false, firm: false, lamps: HashMap::new(), moved: Vec::new(), clips: Default::default(), aside: None,
                 #[cfg(test)]
@@ -1144,15 +1146,15 @@ impl Paint {
         (v * self.scale).round() / self.scale
     }
 
-    /// Картинка посередине прямоугольника, точка в точку, какого бы размера он ни был.
+    /// Картинка посередине прямоугольника, точка в точку, какого бы размера он ни был. В движении едет вместе со всем вокруг.
     pub fn crisp(&self, b: &ID2D1Bitmap1, a: R) {
         let m = self.moved.last().copied().unwrap_or(Matrix3x2::identity());
         let (x, y) = a.mid();
         let own = unsafe { b.GetPixelSize() };
         let (w, h) = (own.width as f32 / self.scale, own.height as f32 / self.scale);
-        let (x, y) = (self.snap(x - w / 2.0 + m.M31) - m.M31, self.snap(y - h / 2.0 + m.M32) - m.M32);
         // с увеличением точек всё равно не сохранить
-        let plain = m.M11 == 1.0 && m.M22 == 1.0;
+        let plain = self.rest && m.M11 == 1.0 && m.M22 == 1.0;
+        let (x, y) = if plain { (self.snap(x - w / 2.0 + m.M31) - m.M31, self.snap(y - h / 2.0 + m.M32) - m.M32) } else { (x - w / 2.0, y - h / 2.0) };
         unsafe { self.dc.DrawBitmap(b, Some(&r(x, y, w, h).d2d()), self.alpha, if plain { D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR } else { D2D1_INTERPOLATION_MODE_LINEAR }, None, None) };
     }
 

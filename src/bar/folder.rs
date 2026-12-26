@@ -301,8 +301,15 @@ impl View {
                 Some(m) => p.crisp(&m, c),
                 None => p.fill(c, 0.8 * e, 0xffffff1c),
             }
-            if self.run.iter().any(|w| w.key == *key) {
-                p.fill(r(b.mid().0 - 2.0, c.bottom() + 0.18 * e, 4.0, 4.0), 2.0, 0xffffffa0);
+            // те же отметки, что под значками самой панели
+            let k = self.more();
+            let (x, y) = (b.mid().0, c.bottom() + 0.33 * e);
+            if self.wins(key).next().is_some() {
+                let (w, h) = (if self.wins(key).all(|w| w.small) { SMALL } else { OPEN } * k, SMALL * k);
+                p.fill(r(x - w / 2.0, y - h / 2.0, w, h), h / 2.0, 0xffffffc0);
+            } else if self.alive.contains(key) {
+                let d = RING * k;
+                p.border(r(x - d / 2.0, y - d / 2.0, d, d), d / 2.0, 1.6 * k, 0xffffffd0);
             }
             p.text(&name, TEXT.size((e * 8.5).round() as u16).mid(), r(b.x + 0.35 * e, b.bottom() - 1.75 * e, b.w - 0.7 * e, 1.3 * e), INK);
             p.pop();

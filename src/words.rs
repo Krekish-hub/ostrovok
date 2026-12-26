@@ -195,10 +195,13 @@ fn told(n: u64, found: Option<(Deck, bool)>) -> Value {
 /// Err: ответа нет, внутри просьба подождать столько секунд.
 fn look(song: &Song, mut deck: Deck) -> Result<Deck, Option<u64>> {
     let (title, artist) = clean(&song.title, &song.artist);
-    if title.is_empty() || artist.is_empty() {
+    if title.is_empty() {
         return Ok(Deck { whole: true, ..deck });
     }
-    let part = |t: &str| Uri::EscapeComponent(&HSTRING::from(t)).map(|t| t.to_string()).unwrap_or_default();
+    if artist.is_empty() {
+        deck.join(guess(&title, song.dur)?);
+        return Ok(deck);
+    }
     let who = format!("track_name={}&artist_name={}", part(&title), part(&artist));
     let more = !deck.list.is_empty();
     if !more && (1.0..=3600.0).contains(&song.dur) {
@@ -219,8 +222,88 @@ fn look(song: &Song, mut deck: Deck) -> Result<Deck, Option<u64>> {
         let n = found.iter().take_while(|f| matches!(f, Found::Sync(_))).count();
         found.splice(n..n, deck.list.drain(..));
     }
+    if !more && deck.list.is_empty() && found.is_empty() {
+        found = guess(&title, song.dur)?;
+    }
     deck.join(found);
     Ok(deck)
+}
+
+fn part(t: &str) -> String {
+    Uri::EscapeComponent(&HSTRING::from(t)).map(|t| t.to_string()).unwrap_or_default()
+}
+
+/// Песню выложил посторонний канал, и настоящий исполнитель остался только в названии: «анна асти царица».
+/// Где кончается имя и начинается песня, неизвестно, поэтому пробуем по очереди, а верим записи, только если имя
+/// с песней вместе звучат в точности как всё название.
+fn guess(title: &str, dur: f64) -> Result<Vec<Found>, Option<u64>> {
+    let whole = tidy(title);
+    let sound = sound(&whole);
+    for ask in tries(&whole) {
+        let all = fetch(&format!("{URL}search?{ask}"))?.unwrap_or_default();
+        let found = pick(all.as_array().map_or(&[], |l| l), dur, |t, a| fits(&sound, t, a));
+        if !found.is_empty() {
+            return Ok(found);
+        }
+    }
+    Ok(Vec::new())
+}
+
+/// Что спросить у базы, самое вероятное первым. Не больше пяти раз: база просит не спешить.
+fn tries(title: &str) -> Vec<String> {
+    let song = |t: &str| format!("track_name={}", part(t));
+    if let Some((a, b)) = halves(title) {
+        return vec![song(&b), song(&a)];
+    }
+    let words: Vec<&str> = title.split_whitespace().collect();
+    if !(2..=9).contains(&words.len()) {
+        return Vec::new();
+    }
+    let mut all = vec![format!("q={}", part(title))];
+    // имя впереди песни, имя после неё; в имени одно слово или два
+    for n in [2, 1] {
+        if words.len() > n {
+            all.push(song(&words[n..].join(" ")));
+            all.push(song(&words[..words.len() - n].join(" ")));
+        }
+    }
+    all
+}
+
+/// Название без года и слов вроде «клип» на конце.
+fn tidy(title: &str) -> String {
+    let mut words: Vec<&str> = title.split_whitespace().collect();
+    while words.len() > 2 && words.last().is_some_and(|w| noisy(w) || w.len() == 4 && w.starts_with("20") && w.parse::<u16>().is_ok()) {
+        words.pop();
+    }
+    words.join(" ")
+}
+
+/// Запись базы звучит так же, как название ролика. Исполнителей у песни бывает несколько: хватит и одного.
+fn fits(whole: &str, track: &str, artist: &str) -> bool {
+    let (track, artist) = clean(track, artist);
+    let mut each = artist.split([',', '&', ';', '/']).chain([artist.as_str()]).filter(|a| !bare(a).is_empty() && !bare(&track).is_empty());
+    each.any(|a| sound(&format!("{a} {track}")) == whole || sound(&format!("{track} {a}")) == whole)
+}
+
+/// Как это звучит, латинскими буквами: «Анна Асти» и «ANNA ASTI» совпадут.
+fn sound(t: &str) -> String {
+    let mut out = String::new();
+    for c in bare(t).chars() {
+        let like = match c {
+            'а' | 'я' => "a", 'б' => "b", 'в' | 'w' => "v", 'г' => "g", 'д' => "d", 'е' | 'э' => "e", 'ж' => "zh", 'з' => "z", 'и' | 'й' | 'ы' | 'y' | 'j' | 'і' | 'ї' => "i", 'к' | 'q' => "k",
+            'л' => "l", 'м' => "m", 'н' => "n", 'о' => "o", 'п' => "p", 'р' => "r", 'с' => "s", 'т' => "t", 'у' | 'ю' => "u", 'ф' => "f", 'х' => "h", 'ц' => "ts", 'ч' => "ch", 'ш' | 'щ' => "sh",
+            'x' => "ks", 'ъ' | 'ь' => "",
+            _ => {
+                out.push(c);
+                continue;
+            }
+        };
+        out += like;
+    }
+    let out = [("kh", "h"), ("ph", "f"), ("ck", "k"), ("ya", "a"), ("ia", "a"), ("iu", "u"), ("ie", "e")].into_iter().fold(out, |t, (a, b)| t.replace(a, b));
+    let mut last = '\0';
+    out.chars().filter(|c| std::mem::replace(&mut last, *c) != *c).collect()
 }
 
 /// None: такой песни в базе нет.
@@ -261,10 +344,15 @@ fn read(v: &Value, near: bool) -> Option<Found> {
 fn choose(all: &[Value], title: &str, artist: &str, dur: f64) -> Vec<Found> {
     let (title, artist) = (bare(title), bare(artist));
     let alike = |a: &str, b: &str| !a.is_empty() && !b.is_empty() && (a.contains(b) || b.contains(a));
+    pick(all, dur, |t, a| alike(&bare(t), &title) && alike(&bare(a), &artist))
+}
+
+/// Подходящие записи, лучшие первыми. `fits`: та ли это песня, по её названию и исполнителю.
+fn pick(all: &[Value], dur: f64, fits: impl Fn(&str, &str) -> bool) -> Vec<Found> {
     let mut list: Vec<((u8, i64), Found)> = Vec::new();
     for v in all {
-        let name = |k: &str| bare(v[k].as_str().unwrap_or(""));
-        if !alike(&name("trackName"), &title) || !alike(&name("artistName"), &artist) {
+        let name = |k: &str| v[k].as_str().unwrap_or("");
+        if !fits(name("trackName"), name("artistName")) {
             continue;
         }
         let off = (v["duration"].as_f64().unwrap_or(0.0) - dur).abs();
@@ -285,10 +373,20 @@ fn bare(t: &str) -> String {
     t.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).map(|c| if c == 'ё' { 'е' } else { c }).collect()
 }
 
+/// Есть ли в этих словах то, что к песне не относится.
+fn noisy(t: &str) -> bool {
+    const NOISE: &str = "official|video|audio|lyric|lyrics|visualizer|visualiser|remaster|remastered|hd|hq|4k|mv|m/v|clip|feat|feat.|ft|ft.|featuring|prod|prod.|explicit|клип|премьера|премьера,|текст|текст,|караоке|официальный|официальное|видео|аудио|при|уч.";
+    t.to_lowercase().split_whitespace().any(|w| NOISE.split('|').any(|n| n == w.trim_matches(|c| matches!(c, '(' | ')' | '[' | ']'))))
+}
+
+/// «Исполнитель - Песня» на две половины.
+fn halves(name: &str) -> Option<(String, String)> {
+    let two = [" - ", " – ", " — "].iter().find_map(|d| name.split_once(d)).map(|(a, b)| (a.trim().to_string(), b.trim().to_string()));
+    two.filter(|(a, b)| !a.is_empty() && !b.is_empty())
+}
+
 /// Плееры и сайты дописывают к названию лишнее: «(Official Video)», «[Lyrics]», «Исполнитель - Песня», «Исполнитель - Topic».
 fn clean(title: &str, artist: &str) -> (String, String) {
-    const NOISE: &str = "official|video|audio|lyric|lyrics|visualizer|visualiser|remaster|remastered|hd|hq|4k|mv|m/v|clip|feat|feat.|ft|ft.|featuring|prod|prod.|explicit|клип|премьера|премьера,|текст|текст,|караоке|официальный|официальное|видео|аудио|при|уч.";
-    let noisy = |t: &str| t.to_lowercase().split_whitespace().any(|w| NOISE.split('|').any(|n| n == w.trim_matches(|c| matches!(c, '(' | ')' | '[' | ']'))));
     let mut artist = artist.trim();
     for end in [" - Topic", "VEVO", " - Тема"] {
         artist = artist.strip_suffix(end).unwrap_or(artist).trim();
@@ -316,8 +414,7 @@ fn clean(title: &str, artist: &str) -> (String, String) {
         name.truncate(at);
     }
     // «Исполнитель - Песня»: исполнитель в названии вернее, чем имя канала
-    let halves = [" - ", " – ", " — "].iter().find_map(|d| name.split_once(d)).map(|(a, b)| (a.trim().to_string(), b.trim().to_string()));
-    if let Some((a, b)) = halves.filter(|(a, b)| !a.is_empty() && !b.is_empty()) {
+    if let Some((a, b)) = halves(&name) {
         let (left, who) = (bare(&a), bare(artist));
         if who.is_empty() || left.contains(&who) || who.contains(&left) {
             let lead = if who.is_empty() || who.contains(&left) { a } else { artist.into() };
@@ -450,6 +547,21 @@ mod tests {
         assert_eq!(bare("Don’t Stop, Ёж!"), "dontstopеж");
     }
 
+    /// Песню выложил посторонний канал: исполнитель и песня только в названии.
+    #[test]
+    fn strangers() {
+        let same = |whole: &str, track: &str, artist: &str| fits(&sound(&tidy(whole)), track, artist);
+        assert!(same("Анна асти царица", "Царица", "ANNA ASTI") && same("анна асти царица", "ANNA ASTI - ЦАРИЦА ( Премьера клипа 2023 )", "ANNA ASTI"));
+        assert!(same("Dream Group", "Dream", "Group") && same("Группа - Сон", "Сон", "Группа") && same("Группа Сон клип 2024", "Сон", "Группа & Другой"));
+        assert!(!same("Анна асти царица", "Царица", "Другая") && !same("Анна асти царица", "Царица (Paused)", "ANNA ASTI") && !same("Сон", "Сон", "") && !same("Царица", "Царица", "ANNA ASTI"));
+        assert_eq!([sound("Максим Щукин"), sound("Yura Khoy"), sound("Группа")], ["maksimshukin", "urahoi", "grupa"].map(String::from));
+        let part = |t: &str| super::part(t);
+        assert_eq!(tries("a b c"), ["q=a%20b%20c", "track_name=c", "track_name=a", "track_name=b%20c", "track_name=a%20b"]);
+        assert_eq!(tries("Группа - Сон"), [format!("track_name={}", part("Сон")), format!("track_name={}", part("Группа"))]);
+        assert!(tries("Сон").is_empty() && tries("а б в г д е ж з и к").is_empty());
+        assert_eq!(tidy("Группа Сон клип 2024"), "Группа Сон");
+    }
+
     fn row(title: &str, artist: &str, dur: f64, sync: Option<&str>, plain: Option<&str>) -> Value {
         json!({"trackName": title, "artistName": artist, "duration": dur, "instrumental": false, "syncedLyrics": sync, "plainLyrics": plain})
     }
@@ -530,7 +642,7 @@ mod tests {
     #[test]
     #[ignore]
     fn real() {
-        for (title, artist, dur) in [("Bohemian Rhapsody", "Queen", 354.0), ("Bohemian Rhapsody (Official Video)", "Queen", 0.0), ("Zzxqj Nothing Like This", "Nobody Zzxqj", 200.0)] {
+        for (title, artist, dur) in [("Анна асти царица", "Посторонний канал", 242.0), ("queen bohemian rhapsody", "Some Channel", 0.0), ("Bohemian Rhapsody", "Queen", 354.0), ("Bohemian Rhapsody (Official Video)", "Queen", 0.0), ("Zzxqj Nothing Like This", "Nobody Zzxqj", 200.0)] {
             match look(&Song { title: title.into(), artist: artist.into(), dur }, Deck::default()).map(|d| d.list.into_iter().next()) {
                 Ok(Some(Found::Sync(l))) => println!("в такт: {} строк, {} пустых, последняя на {:.0} с", l.len(), l.iter().filter(|l| l.1.is_empty()).count(), l[l.len() - 1].0),
                 Ok(Some(Found::Plain(l))) => println!("слова: {} строк", l.len()),

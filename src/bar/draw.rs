@@ -130,6 +130,7 @@ impl View {
         let folder = Some(self.items[n].key.clone()).filter(|k| k.starts_with('+'));
         // значок, который отпустят в папку, уменьшается под неё
         let into = self.into.is_some() && self.drag.as_ref().is_some_and(|d| d.key == self.items[n].key);
+        let more = self.more();
         let View { items, icons, blue, .. } = self;
         let (i, blue) = (&mut items[n], *blue);
         let (mut x, mut base) = (i.x + i.off.x, self.tall - 19.0);
@@ -149,15 +150,15 @@ impl View {
         }
         let dot = i.dot.x.clamp(0.0, 1.0);
         if dot > 0.01 {
-            let (tone, wide) = i.live.dot(mix(0xffffffa0, blue, (i.wide.x - 4.0) / 10.0), i.wide.x);
-            let (w, h) = (wide * dot, 4.0 * dot);
-            if i.back {
-                // работает без окон: не точка, а колечко
-                let d = 5.0 * dot;
-                p.border(r(x - d / 2.0, self.tall - 14.0 - d / 2.0, d, d), d / 2.0, 1.2, 0xffffffa0);
-            } else {
-                p.fill(r(x - w / 2.0, self.tall - 14.0 - h / 2.0, w, h), 2.0, tone);
+            // чем длиннее, тем ближе к человеку: впереди, открыто, свёрнуто (точка), работает без окон (колечко)
+            let (tone, wide) = i.live.dot(mix(0xffffffc0, blue, ((i.wide.x - OPEN) / (AHEAD - OPEN)).clamp(0.0, 1.0)), i.wide.x);
+            let k = dot * more;
+            let (w, h) = if i.back { (RING * k, RING * k) } else { (wide * k, SMALL * k) };
+            let mut a = r(x - w / 2.0, self.tall - 14.0 - h / 2.0, w, h);
+            if still && dot == 1.0 {
+                (a.x, a.y) = (p.snap(a.x), p.snap(a.y));
             }
+            if i.back { p.border(a, h / 2.0, 1.6 * more, 0xffffffd0) } else { p.fill(a, h / 2.0, tone) }
         }
         let hop = i.leap(now);
         let k = i.s * (0.4 + 0.6 * i.a) * (1.0 + 0.1 * i.lift + 0.12 * i.take + 0.13 * (i.gulp * std::f32::consts::PI).sin()) * if into { 0.6 } else { 1.0 };
@@ -209,6 +210,11 @@ impl View {
         }
         p.pop();
         p.alpha = 1.0;
+    }
+
+    /// Мелкой панели отметки под значками нужны покрупнее, иначе их не различить.
+    pub(super) fn more(&self) -> f32 {
+        (1.0 / self.z).clamp(1.0, 1.25)
     }
 
     /// Название под курсором.
@@ -331,6 +337,7 @@ impl View {
         let s = 0.94 + 0.06 * k;
         p.push((a.x + w / 2.0, a.bottom()), (s, s), (0.0, 12.0 * (1.0 - k)));
         p.alpha = (k * 1.5).min(1.0);
+        p.rest = k == 1.0 && l.x.v == 0.0 && self.slide.x == 1.0;
         p.cast(r(a.x + 0.8 * e, a.y + 1.8 * e, a.w - 1.6 * e, a.h - 1.6 * e), round - 0.8 * e, 1.4 * e, 0.8);
         p.fill(a, round, self.card);
         p.border(a, round, 1.0, 0xffffff1c);
@@ -346,7 +353,7 @@ impl View {
             Pop::Group => self.group_card(p, a, on),
             Pop::Peek => self.peek_card(p, a, on),
         }
-        p.alpha = 1.0;
+        (p.alpha, p.rest) = (1.0, true);
         p.pop();
     }
 
@@ -367,7 +374,7 @@ impl View {
                 continue;
             }
             let b = r(a.x + 0.46 * e, y, a.w - 0.92 * e, 2.3 * e);
-            let bad = matches!(self.rows[n].deed, Deed::Close);
+            let bad = matches!(self.rows[n].deed, Deed::Close | Deed::Quit);
             let k = self.glow(Id::Menu(n));
             p.fill(b, 0.77 * e, mix(if bad { WARN & !255 } else { FILL & !255 }, if bad { WARN } else { FILL }, k));
             p.text(&self.rows[n].text, s, r(b.x + 0.77 * e, b.y, b.w - 1.54 * e, b.h), INK);

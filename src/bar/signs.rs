@@ -48,7 +48,7 @@ impl Live {
 
     /// Цвет точки под значком и её ширина: зовущая программа теплее и заметнее.
     pub fn dot(&self, c: C, wide: f32) -> (C, f32) {
-        (mix(c, CALL, self.warm.x), wide + (12.0 - wide).max(0.0) * self.warm.x)
+        (mix(c, CALL, self.warm.x), wide + (14.0 - wide).max(0.0) * self.warm.x)
     }
 
     #[cfg(debug_assertions)]

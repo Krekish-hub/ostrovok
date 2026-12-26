@@ -19,6 +19,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
+mod quit;
+
 pub enum Cmd {
     /// Панель готова: прислать всё заново.
     Ready,
@@ -32,6 +34,10 @@ pub enum Cmd {
     Show(isize),
     Min(isize),
     Close(isize),
+    /// Закрыть программу целиком, даже если она работает без окон.
+    Quit(String),
+    /// Программу закрыли: сверить, что работает.
+    Gone,
     /// Следующая раскладка в активном окне.
     Lang,
     /// Свернуть все окна; всё уже свёрнуто: вернуть.
@@ -253,8 +259,8 @@ fn load() -> Apps {
 /// Программы из списка, которые работают: им нужна отметка, даже если все окна закрыты (сидят у часов).
 #[derive(Default)]
 struct Alive {
-    /// Процесс (номер и время запуска) -> программа из списка.
-    seen: HashMap<(u32, i64), Option<String>>,
+    /// Процесс (номер и время запуска) -> программа из списка и можно ли её закрывать.
+    seen: HashMap<(u32, i64), Option<(String, bool)>>,
     at: Option<Instant>,
     ids: Vec<String>,
 }
@@ -275,14 +281,28 @@ impl Alive {
                 continue;
             }
             let key = (p.pid, p.created);
-            let id = self.seen.remove(&key).unwrap_or_else(|| apps.by.get(&tasks::path(p.pid)?.to_lowercase()).cloned());
+            let id = self.seen.remove(&key).unwrap_or_else(|| {
+                let path = tasks::path(p.pid)?.to_lowercase();
+                Some((apps.by.get(&path)?.clone(), quit::may(&path, false)))
+            });
             seen.insert(key, id);
         }
         self.seen = seen;
-        self.ids = self.seen.values().flatten().cloned().collect();
+        self.ids = self.seen.values().flatten().map(|i| i.0.clone()).collect();
         self.ids.sort();
         self.ids.dedup();
     }
+}
+
+/// Значок у часов: ключ и имя программы, её процесс, если его можно закрыть.
+type Beside = (String, String, Option<(u32, i64)>);
+
+/// Процесс, чей это значок, если он не часть Windows.
+fn holder(h: HWND) -> Option<(u32, i64)> {
+    let mut pid = 0;
+    unsafe { GetWindowThreadProcessId(h, Some(&mut pid)) };
+    let path = tasks::path(pid)?.to_lowercase();
+    quit::may(&path, true).then(|| tasks::processes().into_iter().find(|p| p.pid == pid).map(|p| (p.pid, p.created)))?
 }
 
 /// Какой программе принадлежит окно: (ключ для панели, имя).
@@ -328,7 +348,7 @@ pub fn watch(commands: Receiver<Cmd>) {
     let mut loaded = Instant::now();
     let mut known: HashMap<isize, (String, String)> = HashMap::new();
     let mut last = Value::Null;
-    let mut beside: HashMap<isize, (String, String)> = HashMap::new(); // то же для окон, чьи значки стоят у часов
+    let mut beside: HashMap<isize, Beside> = HashMap::new(); // то же для окон, чьи значки стоят у часов
     let mut before = 0isize; // последнее обычное окно впереди
     let mut alive = Alive::default();
     let (mut looked, mut due) = (Instant::now(), None::<Instant>);
@@ -416,6 +436,15 @@ pub fn watch(commands: Receiver<Cmd>) {
                 sleep(Duration::from_millis(120));
             }
             Ok(Cmd::Bare) => bare(&mut laid),
+            Ok(Cmd::Quit(key)) => {
+                let mut all: Vec<(u32, i64)> = alive.seen.iter().filter(|s| s.1.as_ref().is_some_and(|i| i.1 && i.0 == key)).map(|s| *s.0).collect();
+                all.extend(beside.values().filter(|b| b.0 == key).filter_map(|b| b.2));
+                all.sort();
+                all.dedup();
+                let name = apps.items.get(&key).map(|a| a.0.clone()).or_else(|| beside.values().find(|b| b.0 == key).map(|b| b.1.clone())).unwrap_or_default();
+                quit::start(name, all);
+            }
+            Ok(Cmd::Gone) => alive.at = None,
             Ok(Cmd::Look | Cmd::Stir) | Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return,
         }
@@ -437,7 +466,7 @@ pub fn watch(commands: Receiver<Cmd>) {
             .iter()
             .map(|(h, title)| {
                 let (key, name) = known.entry(h.0 as isize).or_insert_with(|| owner(*h, &apps));
-                json!({"h": h.0 as i64, "title": title, "key": key, "name": name})
+                json!({"h": h.0 as i64, "title": title, "key": key, "name": name, "min": unsafe { IsIconic(*h) }.as_bool()})
             })
             .collect();
         if SHOWN.load(Ordering::Relaxed) || alive.at.is_none() {
@@ -450,16 +479,23 @@ pub fn watch(commands: Receiver<Cmd>) {
         let icons: Vec<_> = icons
             .into_iter()
             .filter_map(|(id, h)| {
-                let (key, name) = beside.entry(h).or_insert_with(|| {
+                let (key, name, _) = beside.entry(h).or_insert_with(|| {
                     // значки самой Windows: сеть и звук у нас есть, остальное не программы
                     let own = start::window_exe(HWND(h as _)).is_none_or(|e| e.to_lowercase().ends_with("\\explorer.exe"));
-                    if own { Default::default() } else { owner(HWND(h as _), &apps) }
+                    if own {
+                        return Default::default();
+                    }
+                    let (key, name) = owner(HWND(h as _), &apps);
+                    (key, name, holder(HWND(h as _)))
                 });
                 (!key.is_empty() && !key.starts_with('#')).then(|| json!({"id": id, "key": key, "name": name}))
             })
             .collect();
         tongue = lang();
-        let v = json!({"t": "run", "list": run, "front": before as i64, "lang": tongue, "alive": alive.ids, "tray": icons});
+        let mut ours: Vec<&String> = alive.seen.values().flatten().filter(|i| i.1).map(|i| &i.0).chain(beside.values().filter(|b| b.2.is_some()).map(|b| &b.0)).collect();
+        ours.sort();
+        ours.dedup();
+        let v = json!({"t": "run", "list": run, "front": before as i64, "lang": tongue, "alive": alive.ids, "ours": ours, "tray": icons});
         if v != last {
             bar::tell(v.clone());
             last = v;

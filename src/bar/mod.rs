@@ -60,6 +60,11 @@ pub type Pic = Arc<(Vec<u8>, u32, u32)>;
 
 const ICON: f32 = 44.0;
 const SLOT: f32 = 54.0;
+/// Ширина отметки под значком: окно впереди, открыто, свёрнуто. Без окон, но работает: колечко `RING`.
+const AHEAD: f32 = 18.0;
+const OPEN: f32 = 11.0;
+const SMALL: f32 = 6.0;
+const RING: f32 = 8.0;
 /// Как далеко от курсора значки ещё растут.
 const REACH: f32 = 135.0;
 const SIZES: [f32; 3] = [0.66, 0.8, 1.0];
@@ -160,9 +165,10 @@ struct Item {
     hop: Option<Instant>,
     jumps: u32,
     wait: Option<Instant>,
-    /// Окна есть; одно из них впереди; окон нет, но программа работает.
+    /// Окна есть; одно из них впереди; все свёрнуты; окон нет, но программа работает.
     run: bool,
     front: bool,
+    small: bool,
     back: bool,
     dot: Glide,
     wide: Glide,
@@ -178,6 +184,10 @@ impl Item {
     fn room(&self) -> f32 {
         if self.sep { 15.0 } else if self.tool == Some(Tool::Clock) { 80.0 } else { SLOT }
     }
+    /// Какой длины отметка под значком.
+    fn long(&self) -> f32 {
+        if self.front { AHEAD } else if self.run && !self.small { OPEN } else { SMALL }
+    }
     /// На сколько подпрыгнул.
     fn leap(&self, now: Instant) -> f32 {
         self.hop.map_or(0.0, |t| ((now - t).as_secs_f32() / HOP).fract() * std::f32::consts::PI).sin() * 26.0
@@ -189,6 +199,8 @@ struct Win {
     title: String,
     key: String,
     name: String,
+    /// Свёрнуто.
+    small: bool,
 }
 
 /// Значок программы или у часов: точки храним на случай, если видеокарта пропадёт.
@@ -273,6 +285,8 @@ enum Deed {
     Launch,
     Pin,
     Close,
+    /// Закрыть программу целиком, даже если она работает без окон.
+    Quit,
     /// Собственное меню программы: правая кнопка по её значку у часов.
     Own(u32),
     /// Черта справа от значка; у самой черты: убрать её.
@@ -425,6 +439,10 @@ struct View {
     pins: Vec<String>,
     run: Vec<Win>,
     alive: HashSet<String>,
+    /// Их можно закрыть целиком: это программы человека, а не части Windows.
+    ours: HashSet<String>,
+    /// Окно, к картинке которого готовимся: щелчок свернёт его (`true`) или вернёт.
+    scent: (i64, bool),
     /// Программы со значком у часов: номер значка, ключ, имя. Показываем их сами, если стрелку убрали (`strip`).
     aside: Vec<(u32, String, String)>,
     strip: bool,
@@ -568,7 +586,7 @@ impl View {
         let mut v = View {
             h, shown: false, solid: false, room: None, panes: Vec::new(), pane_k: 1.0, rear: HWND::default(), stale: Vec::new(),
             act, p: None, w: 1500.0, tall: 520.0, z: 0.8, spot, calm, hide: true, grow: GROWS[2], tint: [0x17171bf2, 0x060608f2], blue: 0x6ea8ffff, fill: 0x3b82f6ff, card: 0x0f0f12fa, dye: (1.0, [0; 5], [0; 5]), keep: Value::Null,
-            names: HashMap::new(), pins: Vec::new(), run: Vec::new(), alive: HashSet::new(), aside: Vec::new(), strip: false, bare: false, off: Vec::new(), even: false, night: night(), front: 0, signs: HashMap::new(), lively: true, stacks: Vec::new(), files: HashMap::new(), fan: Default::default(), groups: HashMap::new(), group: String::new(), into: None, near: None, snow: Default::default(), walk: Default::default(), line: Default::default(), slow: false, zero: now, lang: String::new(), ready: false, gone: false, icons: HashMap::new(), asked: HashMap::new(),
+            names: HashMap::new(), pins: Vec::new(), run: Vec::new(), alive: HashSet::new(), ours: HashSet::new(), scent: (0, false), aside: Vec::new(), strip: false, bare: false, off: Vec::new(), even: false, night: night(), front: 0, signs: HashMap::new(), lively: true, stacks: Vec::new(), files: HashMap::new(), fan: Default::default(), groups: HashMap::new(), group: String::new(), into: None, near: None, snow: Default::default(), walk: Default::default(), line: Default::default(), slow: false, zero: now, lang: String::new(), ready: false, gone: false, icons: HashMap::new(), asked: HashMap::new(),
             items: Vec::new(), order: Vec::new(), born: 0, left: 0.0, width: 0.0, left0: 0.0, width0: 0.0, tight: 1.0,
             over: false, mouse: None, at: (-1.0, -1.0), eye: None, wake: 0.0, drag: None, press: None, hot: None, warm: HashMap::new(), firm: HashMap::new(), hits: Vec::new(),
             up: false, slide: Glide::at(0.0), probe: None, held: None, area: [0; 4],
@@ -803,23 +821,24 @@ impl View {
                 self.items.push(Item {
                     key: k.clone(), tool, sep, name: tool.map(|t| t.name().into()).unwrap_or_default(), a: first as u8 as f32, gone: false, at: 0.0, born: self.born,
                     x: 0.0, w: 0.0, s: 1.0, r0: 0.0, w0: 0.0, off: Glide::at(0.0), lift: 0.0, hot: 0.0, warm: 0.0, firm: 0.0, gulp: 0.0, hop: None, jumps: 0, wait: None,
-                    run: false, front: false, back: false, dot: Glide::at(0.0), wide: Glide::at(4.0), live: Default::default(), take: 0.0,
+                    run: false, front: false, small: false, back: false, dot: Glide::at(0.0), wide: Glide::at(SMALL), live: Default::default(), take: 0.0,
                 });
             }
             if k.starts_with(['*', '+']) {
                 let name = if k.starts_with('*') { crate::piles::title(k) } else { self.inside(k) };
-                let run = self.groups.get(k).is_some_and(|l| l.iter().any(|k| self.wins(k).next().is_some()));
+                let all = || self.groups.get(k).into_iter().flatten().flat_map(|k| self.wins(k));
+                let (run, small) = (all().next().is_some(), all().all(|w| w.small));
                 if let Some(i) = self.item_mut(k) {
-                    (i.at, i.name, i.run) = (n as f32, name, run);
+                    (i.at, i.name, i.run, i.small) = (n as f32, name, run, small);
                 }
                 continue;
             }
-            let (run, front) = (self.wins(k).next().is_some(), self.wins(k).any(|w| w.h == self.front));
+            let (run, front, small) = (self.wins(k).next().is_some(), self.wins(k).any(|w| w.h == self.front), self.wins(k).all(|w| w.small));
             let name = self.names.get(k).cloned().or_else(|| self.wins(k).next().map(|w| w.name.clone())).or_else(|| self.aside.iter().find(|a| a.1 == *k).map(|a| a.2.clone())).unwrap_or_default();
             let back = !run && (self.alive.contains(k) || self.beside(k).is_some());
             let Some(i) = self.item_mut(k) else { continue };
             i.at = n as f32;
-            (i.run, i.front) = (run, front);
+            (i.run, i.front, i.small) = (run, front, small);
             if i.sep || i.tool.is_some() {
                 continue;
             }
@@ -959,12 +978,12 @@ impl View {
             near(&mut i.warm, (under.as_ref() == Some(&i.key)) as u8 as f32, 20.0);
             near(&mut i.firm, (pressed.is_some() && pressed == under.as_ref() && pressed == Some(&i.key)) as u8 as f32, 30.0);
             if calm {
-                (i.dot, i.wide) = (Glide::at((i.run || i.back) as u8 as f32), Glide::at(if i.front { 14.0 } else { 4.0 }));
+                (i.dot, i.wide) = (Glide::at((i.run || i.back) as u8 as f32), Glide::at(i.long()));
                 if !mine {
                     i.off = Glide::at(0.0);
                 }
             } else {
-                moving |= i.dot.go((i.run || i.back) as u8 as f32, dt, 16.0) | i.wide.go(if i.front { 14.0 } else { 4.0 }, dt, 16.0);
+                moving |= i.dot.go((i.run || i.back) as u8 as f32, dt, 16.0) | i.wide.go(i.long(), dt, 16.0);
                 moving |= !mine && i.off.go(0.0, dt, 19.0);
             }
             if i.wait.is_some_and(|t| now >= t) {
@@ -1109,14 +1128,27 @@ impl View {
             }
             return self.jump(key, now);
         }
-        let (what, h) = if !open.contains(&self.front) {
-            ("show", open[0])
-        } else if open.len() == 1 {
-            ("min", open[0])
-        } else {
-            ("show", open[open.len() - 1]) // по кругу: самое давнее из окон
-        };
-        self.act(json!({"t": "dock", "do": what, "h": h}));
+        if let Some((h, min)) = self.aimed(key) {
+            self.act(json!({"t": "dock", "do": if min { "min" } else { "show" }, "h": h}));
+        }
+    }
+
+    /// Какое из окон программы тронет щелчок по её значку. `true`: свернёт его, иначе покажет.
+    fn aimed(&self, key: &str) -> Option<(i64, bool)> {
+        let open: Vec<i64> = self.wins(key).map(|w| w.h).collect();
+        if !open.contains(&self.front) {
+            return Some((*open.first()?, false));
+        }
+        Some((*open.last()?, open.len() == 1)) // по кругу: самое давнее из окон
+    }
+
+    /// Курсор на значке: картинка окна будет готова ещё до щелчка, и движение начнётся сразу.
+    fn sniff(&mut self) {
+        let free = self.over && self.tall - self.at.1 < 96.0 && !self.drag.as_ref().is_some_and(|d| d.moved);
+        let to = self.under().filter(|_| free).and_then(|i| self.aimed(&i.key)).unwrap_or((0, false));
+        if std::mem::replace(&mut self.scent, to) != to {
+            crate::pour::soon(to.0 as isize, to.1);
+        }
     }
 
     fn jump(&mut self, key: &str, now: Instant) {
@@ -1268,6 +1300,10 @@ impl View {
         if let Some(id) = self.beside(key) {
             put(t!("Меню программы", "App menu"), Deed::Own(id));
         }
+        // крестик такие программы только прячет, а без окон закрывать и вовсе нечего
+        if self.ours.contains(key) && (n == 0 || self.aside.iter().any(|a| a.1 == key)) {
+            put(t!("Закрыть полностью", "Quit"), Deed::Quit);
+        }
         if let Some((g, _)) = self.groups.iter().find(|g| self.near.is_some() && g.1.iter().any(|k| k == key)) {
             if n > 0 || self.beside(key).is_some() {
                 put("", Deed::Line);
@@ -1290,6 +1326,7 @@ impl View {
             Some(Deed::Show(h)) => self.act(json!({"t": "dock", "do": "show", "h": h})),
             Some(Deed::Launch) => self.act(json!({"t": "dock", "do": "launch", "id": key})),
             Some(Deed::Close) => self.wins(&key).for_each(|w| self.act(json!({"t": "dock", "do": "close", "h": w.h}))),
+            Some(Deed::Quit) => self.act(json!({"t": "dock", "do": "quit", "id": key})),
             Some(Deed::Pin) => {
                 let (on, listed) = (self.pins.contains(&key), self.names.contains_key(&key));
                 let mut pins = self.pins.clone();
@@ -1533,6 +1570,7 @@ impl View {
             return self.drag_level(vol, x, false);
         }
         self.peer(shots);
+        self.sniff();
         let Some(d) = &self.drag else { return };
         if !d.moved && (x - d.x).hypot(y - d.y) <= 7.0 {
             return;
@@ -1824,6 +1862,7 @@ impl View {
                 self.later.leave = Some(Instant::now() + Duration::from_millis(ms));
             }
         }
+        self.sniff();
         self.reveal();
         self.live = true;
     }
@@ -1858,11 +1897,13 @@ impl View {
                 self.seat();
             }
             "run" => {
-                self.run = list("list").iter().map(|w| Win { h: w["h"].as_i64().unwrap_or(0), title: text(&w["title"]), key: text(&w["key"]), name: text(&w["name"]) }).collect();
+                self.run = list("list").iter().map(|w| Win { h: w["h"].as_i64().unwrap_or(0), title: text(&w["title"]), key: text(&w["key"]), name: text(&w["name"]), small: w["min"] == true }).collect();
                 self.alive = list("alive").iter().map(text).collect();
+                self.ours = list("ours").iter().map(text).collect();
                 self.aside = list("tray").iter().map(|i| (i["id"].as_u64().unwrap_or(0) as u32, text(&i["key"]), text(&i["name"]))).collect();
                 (self.front, self.lang) = (m["front"].as_i64().unwrap_or(0), text(&m["lang"]));
                 self.gather();
+                self.sniff();
                 if let Some(k) = self.peek.clone() {
                     let now: Vec<i64> = self.wins(&k).map(|w| w.h).collect();
                     if now.is_empty() {

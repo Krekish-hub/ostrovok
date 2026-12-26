@@ -1890,6 +1890,12 @@ impl Isle {
                 self.show(Tab::Dock);
                 self.later(Due::Forget, 12.0);
             }
+            // просили закрыть программу целиком, а она осталась
+            "stays" => {
+                let name = f!("{} не закрылась", "{} is still open", v["name"].as_str().unwrap_or(""));
+                let why = if v["why"] == "admin" { t!("Она запущена с правами администратора", "It runs as administrator") } else { t!("Просит сначала закончить дела в ней", "It wants you to finish something first") };
+                self.updated(&name, why, pops::Mode::Stays, 6.0);
+            }
             "event" => self.events_heard(v),
             "sky" => self.sky_heard(v),
             "clips" => self.clip_heard(v),
