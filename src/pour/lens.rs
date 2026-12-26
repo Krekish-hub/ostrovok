@@ -116,7 +116,6 @@ impl Lens {
         }
     }
 
-
     /// Смотреть правее и ниже на столько точек.
     pub fn shift(&mut self, by: (i32, i32)) -> Result<()> {
         self.from = (self.from.0 + by.0, self.from.1 + by.1);

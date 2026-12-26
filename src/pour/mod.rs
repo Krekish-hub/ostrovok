@@ -505,7 +505,9 @@ impl Pour {
         });
         let mut pic = pic.ok_or("картинка не пришла")?;
         // чтобы посмотреть на точки, приходится ждать видеокарту: второй раз у похожих окон не меряем
-        let empty = if known.get() { (0, 0) } else { lens.edge(&m.d, &pic).unwrap_or_default() };
+        let room = if full { i32::MAX } else { field(h) };
+        let empty = if known.get() || room == 0 { (0, 0) } else { lens.edge(&m.d, &pic).unwrap_or_default() };
+        let empty = if fits(empty, room) { empty } else { (0, 0) };
         if empty != (0, 0) && lens.shift(empty).is_ok() {
             self.gaps.insert(gap(h, (lens.size.0 as i32, lens.size.1 as i32), full), lens.from);
             // первой ещё может прийти прежняя, несдвинутая
@@ -812,6 +814,22 @@ fn screen(a: RECT) -> Option<MONITORINFO> {
     unsafe { GetMonitorInfoW(MonitorFromRect(&a, MONITOR_DEFAULTTONEAREST), &mut i) }.as_bool().then_some(i)
 }
 
+/// Ширина невидимого поля слева, за которое Windows даёт тянуть окно. 0: размер окна не меняют, и поля нет.
+fn field(h: HWND) -> i32 {
+    unsafe {
+        if GetWindowLongPtrW(h, GWL_STYLE) as u32 & WS_THICKFRAME.0 == 0 {
+            return 0;
+        }
+        let dpi = GetDpiForWindow(h);
+        GetSystemMetricsForDpi(SM_CXSIZEFRAME, dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi) - 1
+    }
+}
+
+/// Пустой край это и есть невидимое поле, а не тень, которую программа рисует внутри своего окна сама: та есть и сверху.
+fn fits(empty: (i32, i32), room: i32) -> bool {
+    room == i32::MAX || (empty.0 - room).abs() <= 1 && empty.1 <= 1
+}
+
 /// Приметы окна, по которым у него такой же пустой край, как у похожих: на сколько оно шире своей видимой части.
 fn gap(h: HWND, size: (i32, i32), full: bool) -> (bool, i32) {
     unsafe {
@@ -967,6 +985,14 @@ mod tests {
                 println!("{} свёрнуто {small}, развёрнуто {}: {} мс, {:?} {:?}", log::class(h), full.is_some(), t.elapsed().as_millis(), done.as_ref().map(|l| l.size).ok(), done.err());
             }
         }
+    }
+
+    /// Поправка только для настоящего поля Windows.
+    #[test]
+    fn whose_edge() {
+        assert!(fits((7, 0), 7) && fits((8, 1), 7) && fits((9, 0), 9), "поле, и на другом масштабе");
+        assert!(!fits((10, 10), 7) && !fits((7, 6), 7) && !fits((3, 0), 7), "своя тень программы");
+        assert!(fits((8, 8), i32::MAX), "развёрнутое выходит за экран со всех сторон");
     }
 
     /// Картинка на месте окна неотличима от самого окна: ни сдвига, ни других углов. И у открытого, и у свёрнутого.
