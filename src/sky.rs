@@ -21,6 +21,53 @@ const MOVED: Duration = Duration::from_secs(6 * 3600);
 /// Нет сети: через сколько пробовать снова.
 const AGAIN: [u64; 4] = [20, 60, 300, 900];
 
+/// Прогноз с прошлого раза старше этого уже не показываем. Столько же ему верит островок.
+const STALE: u64 = isle::SKY_STALE as u64;
+
+/// Последний прогноз лежит в папке программы: после запуска он на месте сразу, а свежий придёт следом. Только у этого
+/// человека на компьютере; выключили погоду, стёрли и его. `set`: для какой настройки и на каком языке он получен.
+mod last {
+    use super::*;
+
+    fn file() -> std::path::PathBuf {
+        sys::data_dir().join("sky")
+    }
+
+    pub fn mark(set: &Value) -> Value {
+        json!([set["auto"], set["lat"], set["lon"], set["name"], t!("ru", "en")])
+    }
+
+    pub fn keep(set: &Value, v: &Value) {
+        let _ = std::fs::write(file(), json!({"for": mark(set), "v": v}).to_string());
+    }
+
+    pub fn drop() {
+        let _ = std::fs::remove_file(file());
+    }
+
+    /// Прогноз и сколько ему.
+    pub fn read(set: &Value) -> Option<(Value, Duration)> {
+        fit(serde_json::from_slice(&std::fs::read(file()).ok()?).ok()?, set, unix())
+    }
+
+    pub fn fit(mut all: Value, set: &Value, now: u64) -> Option<(Value, Duration)> {
+        let age = now.checked_sub(all["v"]["at"].as_u64()?).filter(|a| *a < STALE)?;
+        if all["for"] != mark(set) || all["v"]["t"] != "sky" || all["v"]["state"] != "ok" {
+            return None;
+        }
+        let mut v = all["v"].take();
+        // часы, которые уже прошли
+        if let Some(h) = v["hours"].as_array_mut() {
+            h.drain(..h.len().min((age / 3_600_000) as usize));
+        }
+        Some((v, Duration::from_millis(age)))
+    }
+}
+
+fn unix() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()) * 1000
+}
+
 enum Cmd {
     /// Настройка погоды. true: Windows сейчас спрашивает человека о месте, ответ придёт как `Told`.
     Set(Value, bool),
@@ -112,10 +159,20 @@ fn serve(rx: Receiver<Cmd>) {
                 set = v;
                 (spot, got, fails, due, said) = (None, None, 0, None, None);
                 if set["on"] != true {
+                    last::drop();
                     continue;
                 }
-                tell(json!({"t": "sky", "state": "wait"}));
-                due = (!ask).then(Instant::now);
+                match last::read(&set).filter(|_| !ask) {
+                    Some((v, age)) => {
+                        tell(v);
+                        got = Instant::now().checked_sub(age);
+                        due = Some(Instant::now() + FRESH.saturating_sub(age));
+                    }
+                    None => {
+                        tell(json!({"t": "sky", "state": "wait"}));
+                        due = (!ask).then(Instant::now);
+                    }
+                }
             }
             Ok(Cmd::Told) => {
                 if set["auto"] == true && got.is_none() {
@@ -154,6 +211,7 @@ fn serve(rx: Receiver<Cmd>) {
         });
         match done {
             Ok(v) => {
+                last::keep(&set, &v);
                 tell(v);
                 (got, fails, said) = (Some(Instant::now()), 0, None);
                 due = Some(Instant::now() + FRESH);
@@ -253,8 +311,7 @@ fn forecast(s: &Spot) -> Result<Value, Fail> {
         s.lat, s.lon
     );
     let mut v = read(&fetch("forecast", &url)?).ok_or(Fail::Net)?;
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
-    (v["place"], v["rough"], v["at"]) = (json!(s.name), json!(s.rough), json!(now * 1000));
+    (v["place"], v["rough"], v["at"]) = (json!(s.name), json!(s.rough), json!(unix()));
     Ok(v)
 }
 
@@ -345,6 +402,19 @@ fn spots(v: &Value) -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Прогноз с прошлого запуска годится, пока не устарел и пока место и язык те же.
+    #[test]
+    fn keeps_last() {
+        let (own, hour) = (json!({"on": true, "auto": false, "lat": 55.65, "lon": 38.02, "name": "Малаховка", "t": "sky"}), 3_600_000u64);
+        let all = |at: u64| json!({"for": last::mark(&own), "v": {"t": "sky", "state": "ok", "at": at, "hours": [1, 2, 3, 4]}});
+        let now = 100 * hour;
+        let (v, age) = last::fit(all(now - hour * 3 / 2), &own, now).unwrap();
+        assert_eq!((v["hours"].clone(), age), (json!([2, 3, 4]), Duration::from_secs(5400)), "прошедший час убран");
+        assert!(last::fit(all(now - 3 * hour), &own, now).is_none() && last::fit(all(now + hour), &own, now).is_none(), "устарел или из будущего");
+        assert!(last::fit(all(now), &json!({"on": true, "auto": true}), now).is_none(), "другое место");
+        assert!(last::fit(json!({"for": last::mark(&own), "v": {"at": now}}), &own, now).is_none() && last::fit(json!(3), &own, now).is_none(), "испорчен");
+    }
 
     fn answer() -> Value {
         json!({

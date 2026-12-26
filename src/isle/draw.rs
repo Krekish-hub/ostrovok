@@ -498,9 +498,9 @@ impl Isle {
         let w = p.exact(date, TEXT);
         // рядом с датой градусы, если им есть место: с таймером его нет
         let sky = self.sky_brief(p).filter(|s| self.timer.is_none() && w + 10.0 + s.1 < room - 12.0);
-        let x = left + clock + (room - w - sky.as_ref().map_or(0.0, |s| s.1 + 10.0)) / 2.0;
+        let x = left + clock + (room - w - sky.as_ref().map_or(0.0, |s| (s.1 + 10.0) * s.2)) / 2.0;
         p.drift(date, TEXT, r(x, y - 10.0, w + 20.0, 20.0), by, if feast.is_some() { INK } else { DIM });
-        if let Some((t, _)) = sky {
+        if let Some((t, ..)) = sky {
             self.sky_mark(p, (x + w + 10.0, y), by, &t);
         }
         p.alpha = was;

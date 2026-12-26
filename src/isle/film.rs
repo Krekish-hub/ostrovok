@@ -53,6 +53,12 @@ impl Film {
     }
 }
 
+fn forecast() -> Value {
+    json!({"t": "sky", "state": "ok", "v": -12, "feel": -17, "code": 73, "day": true, "wind": 4, "place": "Oslo", "at": unix(),
+        "hours": [{"h": 15, "v": -12, "code": 73, "day": true}, {"h": 16, "v": -13, "code": 3, "day": false}, {"h": 17, "v": -13, "code": 61, "day": false}, {"h": 18, "v": -13, "code": 0, "day": false}, {"h": 19, "v": -13, "code": 95, "day": false}, {"h": 20, "v": -14, "code": 45, "day": false}],
+        "days": [{"d": 5, "max": -9, "min": -14, "code": 71}, {"d": 6, "max": 0, "min": -3, "code": 0}, {"d": 0, "max": 2, "min": -3, "code": 61}, {"d": 1, "max": 3, "min": -1, "code": 3}]})
+}
+
 /// Островок, на котором есть всё: музыка, погода, датчики, буфер, заметки.
 fn rich(name: &'static str) -> Option<Film> {
     let rich = json!({"pet": true, "pet.id": "cat", "sky": {"on": true, "auto": true}, "clip": true, "shot": true, "hours": true, "jot": true, "focus": true, "wall": {"id": "waves", "tone": 1}, "rings": ["cpu", "ram", "batt"]});
@@ -63,9 +69,7 @@ fn rich(name: &'static str) -> Option<Film> {
     f.tell(json!({"t": "phones", "v": 45, "name": "WH"}));
     f.tell(json!({"t": "vol", "v": 45}));
     f.tell(json!({"t": "bright", "v": 70}));
-    f.tell(json!({"t": "sky", "state": "ok", "v": -12, "feel": -17, "code": 73, "day": true, "wind": 4, "place": "Oslo", "at": unix(),
-        "hours": [{"h": 15, "v": -12, "code": 73, "day": true}, {"h": 16, "v": -13, "code": 3, "day": false}, {"h": 17, "v": -13, "code": 61, "day": false}, {"h": 18, "v": -13, "code": 0, "day": false}, {"h": 19, "v": -13, "code": 95, "day": false}, {"h": 20, "v": -14, "code": 45, "day": false}],
-        "days": [{"d": 5, "max": -9, "min": -14, "code": 71}, {"d": 6, "max": 0, "min": -3, "code": 0}, {"d": 0, "max": 2, "min": -3, "code": 61}, {"d": 1, "max": 3, "min": -1, "code": 3}]}));
+    f.tell(forecast());
     f.tell(json!({"t": "clips", "list": [
         {"id": 1, "kind": "text", "text": "ostrovok", "note": "", "at": unix() - 60e3, "pin": true}, {"id": 2, "kind": "color", "text": "#FF8800", "note": "", "at": unix() - 3600e3, "pin": false},
         {"id": 3, "kind": "link", "text": "example.com", "note": "", "at": unix() - 9e6, "pin": false}]}));
@@ -114,6 +118,25 @@ fn pages(name: &'static str) -> Option<Vec<String>> {
 fn moods(name: &'static str) -> Option<Vec<String>> {
     let mut f = rich(name)?;
     f.i.jot_away();
+    // прогноз ещё не пришёл, приходит на глазах, пришёл
+    for (what, tab) in [("sky", Some(Tab::Sky)), ("home", Some(Tab::Home)), ("peek", None)] {
+        match tab {
+            Some(t) => f.i.show(t),
+            None => (f.i.open, f.i.hover) = (false, true),
+        }
+        f.tell(json!({"t": "sky", "state": "wait"}));
+        f.i.go();
+        f.shot(&format!("wait-{what}"));
+        let size = (f.i.w.to, f.i.tall.to);
+        f.tell(forecast());
+        f.i.now += 0.2;
+        f.i.step(1.0 / 60.0);
+        f.i.frame(true).expect("кадр");
+        f.i.p.as_ref().unwrap().dump(&format!("{name}-wait-{what}-mid"));
+        f.shot(&format!("wait-{what}-done"));
+        assert_eq!((f.i.w.to, f.i.tall.to), size, "{what}: от прогноза островок не растёт");
+    }
+    f.i.hover = false;
     f.i.keep.remove("sky");
     f.i.show(Tab::Sky);
     f.shot("page-sky-new");

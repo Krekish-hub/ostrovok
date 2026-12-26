@@ -13,6 +13,8 @@ const BIG: S = TEXT.size(460).bold().show();
 const SMALL: S = TEXT.size(110);
 /// Высота карточки с часами или днями и строки с найденным местом.
 const CARD: f32 = 64.0;
+/// За сколько прогноз проявляется, если пришёл на глазах.
+const SEEN: f64 = 0.6;
 const ROW: f32 = 38.0;
 /// Сколько прогноз без свежего ответа ещё чего-то стоит, мс.
 pub(super) const STALE: f64 = 3.0 * 3600e3;
@@ -161,6 +163,8 @@ enum Look {
 #[derive(Default)]
 pub struct Sky {
     now: Option<Now>,
+    /// Когда прогноз появился там, где его не было.
+    came: f64,
     mood: Mood,
     /// Человек открыл выбор места, хотя погода уже есть.
     pick: bool,
@@ -209,6 +213,9 @@ impl Isle {
         match v["state"].as_str().unwrap_or("") {
             "ok" => {
                 if let Some(n) = Now::read(v) {
+                    if self.sky_now().is_none() {
+                        self.sky.came = self.now;
+                    }
                     (self.sky.now, self.sky.mood) = (Some(n), Mood::Wait);
                     self.rain_plan();
                 }
@@ -361,29 +368,42 @@ impl Isle {
 
     /// Большой рисунок на странице и карточка дождя движутся, но не чаще 60 кадров.
     pub(super) fn sky_spin(&self) -> bool {
-        !self.still && !self.spot.covered && (self.scene == Soon || self.scene == Open && self.tab == Tab::Sky && self.sky_look() == Look::Full)
+        !self.still && !self.spot.covered && (self.scene == Soon || self.scene == Open && self.tab == Tab::Sky && match self.sky_look() { Look::Full => true, Look::Wait => self.sky.mood == Mood::Wait, Look::Setup => false })
+    }
+
+    /// Прогноз пришёл, пока островок открыт: насколько он уже проявился.
+    fn sky_seen(&self) -> f32 {
+        if self.still { 1.0 } else { bend(EASE, ((self.now - self.sky.came) / SEEN) as f32) }
+    }
+
+    pub(super) fn sky_step(&self) -> bool {
+        self.now < self.sky.came + SEEN && (self.scene == Peek || self.scene == Open && matches!(self.tab, Tab::Home | Tab::Sky))
     }
 
     pub(super) fn sky_tall(&self) -> f32 {
         match self.sky_look() {
-            Look::Wait => 62.0,
-            Look::Full => 74.0 + CARD * 2.0 + 8.0 + 26.0,
+            // пока ждём, места столько же, сколько займёт прогноз: иначе островок рос бы рывком, когда тот придёт
+            Look::Wait | Look::Full => 74.0 + CARD * 2.0 + 8.0 + 26.0,
             Look::Setup if self.sky.field.text.is_empty() => 42.0 + 40.0 + if self.sky_trouble().is_some() { 40.0 } else { 0.0 } + 50.0,
             Look::Setup => 42.0 + self.sky.towns.as_ref().map_or(1, |t| t.len().max(1)) as f32 * ROW + 8.0,
         }
     }
 
-    /// Градусы рядом с датой: ширина вместе с рисунком.
-    pub(super) fn sky_brief(&self, p: &mut Paint) -> Option<(String, f32)> {
+    /// Градусы рядом с датой: ширина вместе с рисунком и насколько они уже проявились. Дата подвигается плавно.
+    pub(super) fn sky_brief(&self, p: &mut Paint) -> Option<(String, f32, f32)> {
         let t = deg(self.sky_now()?.v);
         let w = p.exact(&t, TEXT) + 21.0;
-        Some((t, w))
+        Some((t, w, (self.sky_seen() * 2.0).min(1.0)))
     }
 
     pub(super) fn sky_mark(&self, p: &mut Paint, (x, y): (f32, f32), by: f32, t: &str) {
         if let Some(n) = self.sky_now() {
+            let was = p.alpha;
+            // сначала дата освобождает место, потом на нём проявляются градусы
+            p.alpha *= (self.sky_seen() * 2.0 - 1.0).max(0.0);
             glyph(p, n.code, n.day, (x + 8.0, y + by), 18.0, None);
             p.drift(t, TEXT, r(x + 21.0, y - 10.0, 60.0, 20.0), by, DIM);
+            p.alpha = was;
         }
     }
 
@@ -396,34 +416,38 @@ impl Isle {
         p.fill(a, 15.0, mix(FILL, 0xffffff2e, hot));
         let y = a.mid().1;
         p.icon(NEXT, r(a.right() - 24.0 + 2.0 * hot, y - 7.0, 14.0, 14.0), DIM, 2.0);
-        match self.sky_now().cloned() {
-            Some(n) => {
-                glyph(p, n.code, n.day, (a.x + 20.0, y), 22.0, None);
-                const WARM: S = TEXT.size(140).bold().show();
-                let t = deg(n.v);
-                let x = a.x + 38.0;
-                let w = draw::wide(p, &t, WARM);
-                p.text(&t, WARM, r(x, y - 10.0 - draw::lift(WARM), w + 20.0, 20.0), INK);
-                let (x, word) = (x + w + 9.0, meaning(n.code).1);
-                let w = p.exact(word, TEXT);
-                say(p, word, TEXT, r(x, a.y, w + 2.0, a.h), DIM);
-                let left = x + w + 14.0;
-                let wide = p.exact(&n.place, TEXT).min(a.right() - 30.0 - left);
-                if wide > 20.0 {
-                    say(p, &n.place, TEXT, r(a.right() - 30.0 - wide, a.y, wide + 1.0, a.h), DIM);
-                }
-            }
-            None => {
-                p.icon(PIN, r(a.x + 12.0, y - 8.0, 16.0, 16.0), DIM, 1.8);
-                let t = match self.sky.mood {
-                    Mood::Wait => t!("Узнаю погоду…", "Checking the weather…"),
-                    // щелчок по строке открывает страницу с этим полем
-                    Mood::Denied | Mood::Lost => t!("Впишите город или посёлок", "Type a city or town"),
-                    Mood::Net => t!("Служба погоды не отвечает", "The weather service is silent"),
-                };
-                say(p, t, TEXT, r(a.x + 36.0, a.y, a.w - 70.0, a.h), DIM);
+        let (now, was) = (self.sky_now().cloned(), p.alpha);
+        let seen = if now.is_some() { self.sky_seen() } else { 0.0 };
+        // одна надпись гаснет, и только потом на её месте проявляется другая
+        if seen < 0.5 {
+            p.alpha = was * (1.0 - seen * 2.0);
+            p.icon(PIN, r(a.x + 12.0, y - 8.0, 16.0, 16.0), DIM, 1.8);
+            let t = match self.sky.mood {
+                Mood::Wait => t!("Узнаю погоду…", "Checking the weather…"),
+                // щелчок по строке открывает страницу с этим полем
+                Mood::Denied | Mood::Lost => t!("Впишите город или посёлок", "Type a city or town"),
+                Mood::Net => t!("Служба погоды не отвечает", "The weather service is silent"),
+            };
+            say(p, t, TEXT, r(a.x + 36.0, a.y, a.w - 70.0, a.h), DIM);
+        }
+        p.alpha = was * (seen * 2.0 - 1.0).max(0.0);
+        if let Some(n) = now {
+            glyph(p, n.code, n.day, (a.x + 20.0, y), 22.0, None);
+            const WARM: S = TEXT.size(140).bold().show();
+            let t = deg(n.v);
+            let x = a.x + 38.0;
+            let w = draw::wide(p, &t, WARM);
+            p.text(&t, WARM, r(x, y - 10.0 - draw::lift(WARM), w + 20.0, 20.0), INK);
+            let (x, word) = (x + w + 9.0, meaning(n.code).1);
+            let w = p.exact(word, TEXT);
+            say(p, word, TEXT, r(x, a.y, w + 2.0, a.h), DIM);
+            let left = x + w + 14.0;
+            let wide = p.exact(&n.place, TEXT).min(a.right() - 30.0 - left);
+            if wide > 20.0 {
+                say(p, &n.place, TEXT, r(a.right() - 30.0 - wide, a.y, wide + 1.0, a.h), DIM);
             }
         }
+        p.alpha = was;
         p.pop();
     }
 
@@ -432,11 +456,41 @@ impl Isle {
             Look::Setup => self.sky_setup(p, a),
             Look::Full => self.sky_full(p, a),
             Look::Wait => {
-                let t = if self.sky.mood == Mood::Net { t!("Служба погоды не отвечает, спрошу ещё раз", "The weather service is silent, will ask again") } else { t!("Узнаю погоду…", "Checking the weather…") };
-                say(p, t, TEXT, r(a.x, a.y, a.w - 40.0, 34.0), DIM);
+                p.fill(r(a.x, a.y + 74.0, a.w, CARD), 18.0, FILL);
+                p.fill(r(a.x, a.y + 82.0 + CARD, a.w, CARD), 18.0, FILL);
+                self.sky_bones(p, a);
                 self.sky_where(p, a);
             }
         }
+    }
+
+    /// Прогноза ещё нет: на его местах бледные полоски и кружки, медленно мерцают. Когда он придёт, встанет ровно на них.
+    fn sky_bones(&self, p: &mut Paint, a: R) {
+        let was = p.alpha;
+        let bone = |p: &mut Paint, x: f32, y: f32, w: f32, h: f32| p.fill(r(x - w / 2.0, y - h / 2.0, w, h), h.min(18.0) / 2.0, FILL);
+        // волна идёт слева направо
+        let beat = |p: &mut Paint, x: f32| p.alpha = was * if self.still { 0.8 } else { 0.72 + 0.28 * ((self.now * 2.6) as f32 - (x - a.x) / 90.0).sin() };
+        beat(p, a.x + 29.0);
+        p.fill(r(a.x + 7.0, a.y + 9.0, 44.0, 44.0), 22.0, FILL);
+        beat(p, a.x + 96.0);
+        bone(p, a.x + 96.0, a.y + 31.0, 56.0, 30.0);
+        for (n, w) in [104.0, 72.0, 150.0].into_iter().enumerate() {
+            beat(p, a.x + 170.0);
+            bone(p, a.x + 138.0 + w / 2.0, a.y + 13.0 + 18.0 * n as f32, w, 9.0);
+        }
+        for (row, all) in [8, 5].into_iter().enumerate() {
+            let (one, y) = (a.w / all as f32, a.y + 74.0 + (CARD + 8.0) * row as f32);
+            for n in 0..all {
+                let x = a.x + one * (n as f32 + 0.5);
+                beat(p, x);
+                bone(p, x, y + 11.0, 16.0, 7.0);
+                bone(p, x, y + 31.0, 18.0, 18.0);
+                bone(p, x, y + 51.0, if row == 0 { 20.0 } else { 36.0 }, 8.0);
+            }
+        }
+        p.alpha = was;
+        let t = if self.sky.mood == Mood::Net { t!("Служба погоды не отвечает, спрошу ещё раз", "The weather service is silent, will ask again") } else { t!("Узнаю погоду…", "Checking the weather…") };
+        say(p, t, SMALL, r(a.x + 4.0, a.y + 74.0 + CARD * 2.0 + 13.0, a.w - 8.0, 17.0), DIM);
     }
 
     pub(super) fn sky_about(&self) -> &'static str {
@@ -449,7 +503,14 @@ impl Isle {
 
     fn sky_full(&mut self, p: &mut Paint, a: R) {
         let Some(n) = self.sky_now().cloned() else { return };
-        let (was, went) = (p.alpha, self.went(Tab::Sky));
+        // пришёл на глазах: полоски гаснут, а он проявляется на их месте
+        let (was, seen) = (p.alpha, self.sky_seen());
+        let went = self.went(Tab::Sky).min((self.now - self.sky.came) as f32);
+        if seen < 1.0 {
+            p.alpha = was * (1.0 - seen);
+            self.sky_bones(p, a);
+        }
+        p.alpha = was * seen;
         let t = if self.still { None } else { Some((self.now % 3600.0) as f32) };
         glyph(p, n.code, n.day, (a.x + 29.0, a.y + 31.0), 62.0, t);
         let (big, x) = (deg(n.v), a.x + 68.0);
@@ -466,6 +527,7 @@ impl Isle {
         // в мороз и ветер чисел больше: короче, но целиком
         let more = if p.exact(&more, SMALL) > room { f!("Как {}, ветер {} м/с", "Like {}, wind {} m/s", deg(n.feel), n.wind) } else { more };
         lines(p, (x, a.y + 31.0), room, &[(&place, TEXT.size(140).bold(), INK), (meaning(n.code).1, TEXT, DIM), (&more, SMALL, DIM)]);
+        p.alpha = was;
         self.sky_where(p, a);
         // по часам, через один
         let card = r(a.x, a.y + 74.0, a.w, CARD);
@@ -498,7 +560,7 @@ impl Isle {
             p.text(&max, s, r(left, card.y + 43.0 + by, w + 4.0, 16.0), INK);
             p.text(&min, TEXT.size(120), r(left + w + 6.0, card.y + 43.0 + by, e + 4.0, 16.0), DIM);
         }
-        p.alpha = was;
+        p.alpha = was * seen;
         // ссылка на службу рядом с её данными: таково её условие
         let y = card.bottom() + 5.0;
         let key = Isle::sky_key("source", 0);
@@ -511,6 +573,7 @@ impl Isle {
         let ago = if ago < 2 { t!("только что", "just now").into() } else { f!("{ago} мин назад", "{ago} min ago") };
         let w = p.exact(&ago, SMALL);
         say(p, &ago, SMALL, r(a.right() - w - 5.0, y, w + 2.0, 17.0), DIM);
+        p.alpha = was;
     }
 
     /// Почему само не вышло.
@@ -693,10 +756,20 @@ mod tests {
         let mut i = isle(json!({"sky": {"on": true, "auto": true}}));
         i.show(Tab::Home);
         assert_eq!(i.tall.to, tall + 38.0);
+        // ждём прогноз: место под него уже занято, и островок не прыгает, когда он приходит
         i.show(Tab::Sky);
-        assert_eq!((i.sky_look(), i.from), (Look::Wait, Tab::Home));
+        assert_eq!((i.sky_look(), i.from, i.sky_spin()), (Look::Wait, Tab::Home, true));
+        let (w, h) = (i.w.to, i.tall.to);
+        i.now = 100.0;
         i.heard(&fine(json!({})));
         assert_eq!((i.sky_look(), i.sky_spin()), (Look::Full, true));
+        assert_eq!((i.w.to, i.tall.to), (w, h), "размер тот же");
+        let seen = |i: &Isle| if i.still { 0.0 } else { i.sky_seen() };
+        assert!(seen(&i) == 0.0 && i.sky_step());
+        // свежий поверх прежнего уже ничего не проявляет заново
+        i.now = 101.0;
+        i.heard(&fine(json!({"v": 3})));
+        assert!(i.sky_seen() == 1.0 && !i.sky_step());
         assert!(i.tall.to <= 292.0, "{}", i.tall.to);
         // старый прогноз не показываем
         i.heard(&fine(json!({"at": unix() - 4.0 * 3600e3})));
