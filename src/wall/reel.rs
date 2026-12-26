@@ -28,8 +28,7 @@ pub const SHEETS: usize = 3;
 pub struct Facts {
     /// Размер готовых кадров.
     pub size: (u32, u32),
-    /// На сколько четвертей оборота по часовой их повернуть: телефон снимал боком.
-    pub turn: u32,
+
     /// Сколько секунд держится кадр, если верить файлу.
     pub each: f64,
     /// Кадры разбирает видеокарта.
@@ -304,6 +303,8 @@ pub fn film(card: &Same, want: &Want, from: f64, say: SyncSender<Word>, free: Re
         (mf.manager)(&mut token, &mut manager).ok()?;
         let manager = manager.ok_or(E_FAIL)?;
         let hard = manager.ResetDevice(&press.d3, token).is_ok() && press.d3.cast::<ID3D11VideoDevice>().is_ok();
+        #[cfg(test)]
+        let hard = hard && !tests::SOFT.load(std::sync::atomic::Ordering::Relaxed);
         let open = |hard: bool| -> Result<IMFSourceReader> {
             let mut how = None;
             (mf.attributes)(&mut how, 4).ok()?;
@@ -320,17 +321,17 @@ pub fn film(card: &Same, want: &Want, from: f64, say: SyncSender<Word>, free: Re
             r.SetStreamSelection(PICS, true)?;
             Ok(r)
         };
-        // размер и поворот кадра
+        // размер кадра. Снятое телефоном боком Windows поворачивает сама, нам остаётся поменять стороны местами
         let look = |r: &IMFSourceReader| -> Result<Facts> {
             let own = r.GetNativeMediaType(PICS, 0)?;
             let (w, h) = pair(own.GetUINT64(&MF_MT_FRAME_SIZE)?);
             let (a, b) = own.GetUINT64(&MF_MT_PIXEL_ASPECT_RATIO).map_or((1, 1), pair);
             let (n, d) = own.GetUINT64(&MF_MT_FRAME_RATE).map_or((30, 1), pair);
-            let turn = own.GetUINT32(&MF_MT_VIDEO_ROTATION).unwrap_or(0) / 90 % 4;
             // точки бывают не квадратными: старые записи с телевизора
-            let wide = if a > 0 && b > 0 { w as f64 * a as f64 / b as f64 } else { w as f64 };
+            let wide = (if a > 0 && b > 0 { w as f64 * a as f64 / b as f64 } else { w as f64 }).round() as u32;
+            let size = if own.GetUINT32(&MF_MT_VIDEO_ROTATION).unwrap_or(0) / 90 % 2 == 1 { (h, wide) } else { (wide, h) };
             let rate = if d > 0 && n > 0 { (n as f64 / d as f64).clamp(1.0, 240.0) } else { 30.0 };
-            Ok(Facts { size: fitted((wide.round() as u32, h), &want.screens, want.whole, turn % 2 == 1), turn, each: 1.0 / rate, hard: false })
+            Ok(Facts { size: fitted(size, &want.screens, want.whole, false), each: 1.0 / rate, hard: false })
         };
         let aim = |r: &IMFSourceReader, size: (u32, u32)| -> Result<()> {
             let mut to = None;
@@ -425,7 +426,7 @@ pub fn gif(card: &Same, make: &IWICImagingFactory, film: &IWICBitmapDecoder, fro
             return Err(E_FAIL.into());
         }
         let mut press = Press::new(card, say, free)?;
-        press.open(Facts { size: (w as u32, h as u32), turn: 0, each: 0.1, hard: false })?;
+        press.open(Facts { size: (w as u32, h as u32), each: 0.1, hard: false })?;
         let mut desk = vec![0u8; w * h * 4];
         let (mut at, mut spot) = (-from, 0.0);
         for n in (0..all).cycle() {
@@ -490,6 +491,9 @@ unsafe fn number(m: &IWICMetadataQueryReader, name: PCWSTR) -> Option<u32> {
 #[cfg(test)]
 pub mod tests {
     use super::*;
+
+    /// Разбирать видео процессором, даже если видеокарта умеет.
+    pub static SOFT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
     /// Снимает проверочное видео: вертикальная полоса едет вправо, слева вверху красный угол, справа внизу синий.
     /// `turn`: какой поворот записать в файл.

@@ -140,7 +140,7 @@ impl Load {
         let reel = Reel::new(p, facts, all, from, self.back.clone(), first)?;
         let mut mist = None;
         if self.want.whole {
-            reel.with(None, |b| mist = blur(p, b, facts.turn).ok());
+            reel.with(None, |b| mist = blur(p, b).ok());
         }
         Ok(Own { kind: Kind::Reel(reel), whole: self.want.whole, calm: self.want.calm, mist })
     }
@@ -243,7 +243,7 @@ pub type Shared = Rc<RefCell<Own>>;
 impl Own {
     fn pic(p: &Paint, want: &Want, all: &[(Vec<u8>, u32, u32)]) -> Result<Own> {
         let pics: Vec<_> = all.iter().map(|(px, w, h)| p.bitmap(px, *w, *h)).collect::<Result<_>>()?;
-        let mist = pics.first().filter(|_| want.whole).and_then(|b| blur(p, b, 0).ok());
+        let mist = pics.first().filter(|_| want.whole).and_then(|b| blur(p, b).ok());
         Ok(Own { kind: Kind::Pic(pics), whole: want.whole, calm: want.calm, mist })
     }
 
@@ -296,7 +296,7 @@ impl View {
                 let Some(b) = all.iter().min_by_key(far) else { return };
                 let s = size(b);
                 if own.stands() {
-                    return self.put(p, b, lay((s.width as f32, s.height as f32), screen, own.whole), 0);
+                    return self.put(p, b, lay((s.width as f32, s.height as f32), screen, own.whole));
                 }
                 let (dx, dy) = DRIFT;
                 let big = 1.0 + 2.0 * (dx / self.wide).max(dy / TALL);
@@ -308,60 +308,38 @@ impl View {
                     whole + (v - whole) * (speed.abs() / 40.0).min(1.0)
                 };
                 let (x, y) = (near(a.left - x, m.sx.v), near(a.top - y, m.sy.v));
-                self.put(p, b, D2D_RECT_F { left: x, top: y, right: x + a.right - a.left, bottom: y + a.bottom - a.top }, 0);
+                self.put(p, b, D2D_RECT_F { left: x, top: y, right: x + a.right - a.left, bottom: y + a.bottom - a.top });
             }
             Kind::Reel(r) => {
-                let (w, h) = (r.facts.size.0 as f32, r.facts.size.1 as f32);
-                let size = if r.facts.turn % 2 == 1 { (h, w) } else { (w, h) };
-                r.with(Some(p), |b| self.put(p, b, lay(size, screen, own.whole), r.facts.turn));
+                let size = (r.facts.size.0 as f32, r.facts.size.1 as f32);
+                r.with(Some(p), |b| self.put(p, b, lay(size, screen, own.whole)));
             }
         }
     }
 
-    /// Картинка на своё место. `turn`: четверти оборота по часовой, `a` уже повёрнутая.
-    fn put(&self, p: &Paint, b: &ID2D1Bitmap1, a: D2D_RECT_F, turn: u32) {
+    /// Картинка на своё место.
+    fn put(&self, p: &Paint, b: &ID2D1Bitmap1, a: D2D_RECT_F) {
         unsafe {
-            let own = b.GetPixelSize();
-            let same = ((a.right - a.left) * self.k - if turn % 2 == 1 { own.height } else { own.width } as f32).abs() < 1.5;
+            let same = ((a.right - a.left) * self.k - b.GetPixelSize().width as f32).abs() < 1.5;
             let how = if same { D2D1_INTERPOLATION_MODE_LINEAR } else { D2D1_INTERPOLATION_MODE_CUBIC };
-            if turn == 0 {
-                return p.dc.DrawBitmap(b, Some(&a), 1.0, how, None, None);
-            }
-            let mut was = Matrix3x2::identity();
-            p.dc.GetTransform(&mut was);
-            let (x, y) = ((a.left + a.right) / 2.0, (a.top + a.bottom) / 2.0);
-            p.dc.SetTransform(&(spin(turn, x, y) * was));
-            let (w, h) = if turn % 2 == 1 { (a.bottom - a.top, a.right - a.left) } else { (a.right - a.left, a.bottom - a.top) };
-            p.dc.DrawBitmap(b, Some(&D2D_RECT_F { left: x - w / 2.0, top: y - h / 2.0, right: x + w / 2.0, bottom: y + h / 2.0 }), 1.0, how, None, None);
-            p.dc.SetTransform(&was);
+            p.dc.DrawBitmap(b, Some(&a), 1.0, how, None, None);
         }
     }
-}
-
-/// Поворот на четверти оборота по часовой вокруг точки.
-fn spin(turn: u32, x: f32, y: f32) -> Matrix3x2 {
-    let (s, c) = [(0.0, 1.0), (1.0, 0.0), (0.0, -1.0), (-1.0, 0.0)][turn as usize % 4];
-    Matrix3x2 { M11: c, M12: s, M21: -s, M22: c, M31: x - x * c + y * s, M32: y - x * s - y * c }
 }
 
 /// Маленькая размытая копия на весь экран.
-fn blur(p: &Paint, b: &ID2D1Bitmap1, turn: u32) -> Result<ID2D1Bitmap1> {
+fn blur(p: &Paint, b: &ID2D1Bitmap1) -> Result<ID2D1Bitmap1> {
     unsafe {
         let dc = p.dc.GetDevice()?.CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)?;
         let how = D2D1_BITMAP_PROPERTIES1 { pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED }, dpiX: 96.0, dpiY: 96.0, bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET, ..Default::default() };
         let sheet = || dc.CreateBitmap(D2D_SIZE_U { width: MIST.0, height: MIST.1 }, None, 0, &how);
         let (small, out) = (sheet()?, sheet()?);
-        let (own, to) = (b.GetPixelSize(), (MIST.0 as f32, MIST.1 as f32));
-        let lying = turn % 2 == 1;
-        let (w, h) = if lying { (own.height as f32, own.width as f32) } else { (own.width as f32, own.height as f32) };
-        let a = lay((w, h), to, false);
+        let own = b.GetPixelSize();
+        let a = lay((own.width as f32, own.height as f32), (MIST.0 as f32, MIST.1 as f32), false);
         dc.SetTarget(&small);
         dc.BeginDraw();
         dc.Clear(Some(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }));
-        let (x, y) = (to.0 / 2.0, to.1 / 2.0);
-        dc.SetTransform(&spin(turn, x, y));
-        let (w, h) = if lying { (a.bottom - a.top, a.right - a.left) } else { (a.right - a.left, a.bottom - a.top) };
-        dc.DrawBitmap(b, Some(&D2D_RECT_F { left: x - w / 2.0, top: y - h / 2.0, right: x + w / 2.0, bottom: y + h / 2.0 }), 1.0, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, None, None);
+        dc.DrawBitmap(b, Some(&a), 1.0, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, None, None);
         dc.EndDraw(None, None)?;
         let soft = dc.CreateEffect(&CLSID_D2D1GaussianBlur)?;
         soft.SetInput(0, &small, true);
@@ -370,7 +348,6 @@ fn blur(p: &Paint, b: &ID2D1Bitmap1, turn: u32) -> Result<ID2D1Bitmap1> {
         soft.SetValue(D2D1_GAUSSIANBLUR_PROP_BORDER_MODE.0 as u32, D2D1_PROPERTY_TYPE_ENUM, &D2D1_BORDER_MODE_HARD.0.to_ne_bytes())?;
         dc.SetTarget(&out);
         dc.BeginDraw();
-        dc.SetTransform(&Matrix3x2::identity());
         dc.DrawImage(&soft.GetOutput()?, None, None, D2D1_INTERPOLATION_MODE_LINEAR, D2D1_COMPOSITE_MODE_SOURCE_COPY);
         dc.EndDraw(None, None)?;
         Ok(out)
@@ -379,7 +356,7 @@ fn blur(p: &Paint, b: &ID2D1Bitmap1, turn: u32) -> Result<ID2D1Bitmap1> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::reel::tests::shoot;
+    use super::super::reel::tests::{shoot, SOFT};
     use super::*;
     use std::time::{Duration, Instant};
 
@@ -468,16 +445,19 @@ mod tests {
         let own = open(&p, &path("a.mp4"), false, 0.5).unwrap();
         let spot = own.borrow_mut().reel().unwrap().spot();
         assert!((0.45..0.6).contains(&spot), "{spot}");
-        // телефон держали стоймя: в файле кадр лежит, и показать его надо повёрнутым
+        // телефон держали стоймя: в файле кадр лежит, и показать его надо повёрнутым. И видеокартой, и процессором
         shoot(&path("b.mp4"), (640, 360), 30, 6, 90).unwrap();
-        let own = open(&p, &path("b.mp4"), true, 0.0).unwrap();
-        println!("{}", own.borrow().about());
-        draw(&mut p, &own, "видео-стоймя");
-        // стоит целиком посередине: ширина 304 точки из 960
-        let (a, b) = (dot(&p, 960 / 2 + 304 / 2 - 15, 20), dot(&p, 960 / 2 - 304 / 2 + 15, 520));
-        println!("правый верх {a:?}, левый низ {b:?}");
-        assert!(red(a) && blue(b), "{a:?} {b:?}");
-        drop(own);
+        for soft in [false, true] {
+            SOFT.store(soft, std::sync::atomic::Ordering::Relaxed);
+            let own = open(&p, &path("b.mp4"), true, 0.0).unwrap();
+            println!("{}", own.borrow().about());
+            draw(&mut p, &own, if soft { "видео-стоймя-процессором" } else { "видео-стоймя" });
+            // стоит целиком посередине: ширина 304 точки из 960
+            let ends = [dot(&p, 960 / 2 - 304 / 2 + 15, 20), dot(&p, 960 / 2 + 304 / 2 - 15, 20), dot(&p, 960 / 2 - 304 / 2 + 15, 520), dot(&p, 960 / 2 + 304 / 2 - 15, 520)];
+            println!("углы {ends:?}");
+            assert!(ends.iter().any(|c| red(*c)) && ends.iter().any(|c| blue(*c)), "{ends:?}");
+        }
+        SOFT.store(false, std::sync::atomic::Ordering::Relaxed);
         let _ = std::fs::remove_dir_all(dir);
     }
 
