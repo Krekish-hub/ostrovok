@@ -35,6 +35,15 @@ jobs:
       - name: Очередь кадров
         if: contains(github.event.head_commit.message, '[очередь]')
         run: cargo test --release --locked -- --ignored --nocapture --test-threads=1 paint::queue tray::tests::told
+      # «[окна]» в сообщении коммита: окно утекает в значок и возвращается. Сначала на своей видеокарте, потом на общей
+      - name: Окна в док
+        if: contains(github.event.head_commit.message, '[окна]')
+        run: |
+          cargo test --release --locked -- --ignored --nocapture --test-threads=1 same_pixels wakes_under_the_veil pours_for_real
+          $own = $LASTEXITCODE
+          $env:OSTROVOK_DOCK = 1
+          cargo test --release --locked -- --ignored --nocapture --test-threads=1 same_pixels wakes_under_the_veil pours_for_real
+          if ($own -or $LASTEXITCODE) { exit 1 }
       # «[оболочка]» в сообщении коммита: сколько памяти и библиотек остаётся в процессе после списка программ и значков
       - name: Вес оболочки
         if: contains(github.event.head_commit.message, '[оболочка]')

@@ -350,6 +350,23 @@ impl Card {
         Ok(Card(new))
     }
 
+    /// Общая, если она есть. Рисует процессор: делить нечего, и нет её ни у кого.
+    pub fn shared() -> Option<Card> {
+        if ONE.lock().ok()?.is_none() {
+            return None;
+        }
+        Card::wake().ok().filter(Card::common)
+    }
+
+    fn common(&self) -> bool {
+        ONE.lock().is_ok_and(|one| one.as_ref().is_some_and(|c| Arc::ptr_eq(c, &self.0)))
+    }
+
+    /// Для тех, кто рисует сам, без Direct2D. Команды `ID3D11DeviceContext` и показ кадров только под `hold`.
+    pub fn bare(&self) -> (ID3D11Device, ID3D11DeviceContext) {
+        (self.0.d3.clone(), self.0.now.clone())
+    }
+
     /// Она же для соседнего листа того же окна.
     fn twin(&self) -> Card {
         Card(self.0.clone())
@@ -367,8 +384,7 @@ impl Card {
 
     /// Сколько ещё окон на ней рисует, кроме нашего.
     fn near(&self) -> usize {
-        let shared = ONE.lock().is_ok_and(|one| one.as_ref().is_some_and(|c| Arc::ptr_eq(c, &self.0)));
-        Arc::strong_count(&self.0).saturating_sub(1 + shared as usize + self.0.folded.load(Ordering::Relaxed) as usize)
+        Arc::strong_count(&self.0).saturating_sub(1 + self.common() as usize + self.0.folded.load(Ordering::Relaxed) as usize)
     }
 
     /// Рисовать пока нечего: отдать запасы Direct2D и драйвера. Есть соседи: запасы у нас общие, им они ещё нужны.

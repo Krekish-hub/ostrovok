@@ -1,5 +1,7 @@
 //! Картинка чужого окна, даже уже свёрнутого. Свёрнутое окно снять нельзя, но Windows помнит его последний вид и отдаёт
 //! миниатюрой. Кладём её в полный размер в своё окно далеко за краем экрана и снимаем это окно.
+use super::mesh::Gpu;
+use std::time::{Duration, Instant};
 use windows::core::{factory, w, Interface, Result};
 use windows::Graphics::Capture::{Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession};
 use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
@@ -8,7 +10,7 @@ use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
-use windows::Win32::Graphics::Dxgi::IDXGIDevice;
+use windows::Win32::Graphics::Dxgi::{IDXGIDevice, DXGI_ERROR_WAS_STILL_DRAWING};
 use windows::Win32::Graphics::Gdi::{GetStockObject, BLACK_BRUSH, HBRUSH};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::WinRT::Direct3D11::{CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess};
@@ -87,7 +89,7 @@ impl Lens {
     /// Вокруг окна есть невидимое поле, за которое его тянут, а развёрнутое ещё и выходит за края экрана. Windows 11
     /// отдаёт картинку вместе с этим краем, а размер называет без него: всё сдвинуто на несколько точек, и справа с низом
     /// срезаны. Меряем этот край по самой картинке.
-    pub fn edge(&self, d: &ID3D11Device, pic: &ID3D11Texture2D) -> Result<(i32, i32)> {
+    pub fn edge(&self, gpu: &Gpu, pic: &ID3D11Texture2D) -> Result<(i32, i32)> {
         if self.size.0 <= EDGE || self.size.1 <= EDGE {
             return Ok((0, 0));
         }
@@ -103,13 +105,23 @@ impl Lens {
                 CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
                 ..Default::default()
             };
-            let mut near = None;
-            d.CreateTexture2D(&desc, None, Some(&mut near))?;
+            let (mut near, c) = (None, &gpu.c);
+            gpu.d.CreateTexture2D(&desc, None, Some(&mut near))?;
             let near = near.ok_or(E_FAIL)?;
-            let c = d.GetImmediateContext()?;
+            let mut hold = gpu.hold();
             c.CopySubresourceRegion(&near, 0, 0, 0, 0, pic, 0, Some(&D3D11_BOX { left: 0, top: 0, front: 0, right: EDGE, bottom: EDGE, back: 1 }));
+            c.Flush();
             let mut m = D3D11_MAPPED_SUBRESOURCE::default();
-            c.Map(&near, 0, D3D11_MAP_READ, 0, Some(&mut m))?;
+            let from = Instant::now();
+            // видеокарта ещё не закончила: ждём без замка, соседям надо рисовать
+            while let Err(e) = c.Map(&near, 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT.0 as u32, Some(&mut m)) {
+                drop(hold.take());
+                if e.code() != DXGI_ERROR_WAS_STILL_DRAWING || from.elapsed() > Duration::from_millis(500) {
+                    return Err(e);
+                }
+                std::thread::sleep(Duration::from_millis(1));
+                hold = gpu.hold();
+            }
             let empty = rim(|x: u32, y: u32| solid(*((m.pData as *const u8).add((y * m.RowPitch + x * 4) as usize) as *const [u8; 4])));
             c.Unmap(&near, 0);
             Ok(empty)
