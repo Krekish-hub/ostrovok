@@ -361,29 +361,34 @@ struct Sheet {
 
 /// Видеокарта: одна кисть на каждый масштаб экрана и листы.
 struct Gear {
-    card: Card,
     stage: IDCompositionDevice,
     screen: IDCompositionTarget,
     pile: Rc<Pile>,
     paints: Vec<(Paint, (u32, u32))>,
+    /// Последней: её отпускаем после всего остального.
+    card: Card,
 }
 
 impl Gear {
     fn new(h: HWND) -> Result<Gear> {
         unsafe {
             let card = Card::wake()?;
-            let stage = card.stage()?;
-            let screen = stage.CreateTargetForHwnd(h, true)?;
-            let root = stage.CreateVisual()?;
-            screen.SetRoot(&root)?;
-            Ok(Gear { card, stage, screen, pile: Rc::new(Pile { root, stale: Cell::new(false), count: Cell::new(0) }), paints: Vec::new() })
+            let make = || -> Result<_> {
+                let stage = card.stage()?;
+                let screen = stage.CreateTargetForHwnd(h, true)?;
+                let root = stage.CreateVisual()?;
+                screen.SetRoot(&root)?;
+                Ok((stage, screen, root))
+            };
+            let (stage, screen, root) = make().inspect_err(|_| card.spoil())?;
+            Ok(Gear { stage, screen, pile: Rc::new(Pile { root, stale: Cell::new(false), count: Cell::new(0) }), paints: Vec::new(), card })
         }
     }
 
-    /// Кисти долго не понадобятся: готовые листы остаются на столе, остальное драйвер отдаёт.
+    /// Кисти долго не понадобятся: готовые листы остаются на столе, остальное отпускаем.
     fn ease(&mut self) {
-        self.paints.iter().for_each(|p| p.0.trim());
         self.paints.clear();
+        self.card.trim();
     }
 
     /// Кисть под масштаб, на листе которой поместится `size`.
@@ -414,6 +419,8 @@ impl Gear {
     /// Нарисованное на листе `scale` кладёт на лист композитора.
     fn lay(&self, scale: f32, to: &IDCompositionSurface, size: (u32, u32)) -> Result<()> {
         let Some((p, _)) = self.paints.iter().find(|p| p.0.scale == scale) else { return Ok(()) };
+        // композитор на это время берёт видеокарту сам, мимо Direct2D
+        let _hold = self.card.hold();
         unsafe {
             let mut at = POINT::default();
             let own: IDXGISurface = to.BeginDraw(None, &mut at)?;

@@ -3,7 +3,9 @@
 use crate::log;
 use std::collections::HashMap;
 use std::mem::ManuallyDrop;
-use std::time::Instant;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 use windows::core::{w, Interface, Result, HSTRING, PCWSTR};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Direct2D::Common::*;
@@ -255,10 +257,53 @@ pub struct Paint {
     /// Для проверок: надписи, которые не поместились, и сколько им нужно места.
     #[cfg(test)]
     pub cut: std::collections::BTreeMap<String, (u32, u32)>,
+    /// Хоть один кадр на этой видеокарте уже вышел.
+    fine: bool,
+    /// Последнее поле: видеокарту отпускаем после всего, что на ней нарисовано.
+    card: Card,
 }
 
-/// Видеокарта. Драйвер просыпается дольше, чем открывается всё остальное окно, поэтому будим его заранее в другом потоке.
-pub struct Card(IDXGIDevice1);
+/// Видеокарта, одна на все окна процесса: каждое подключение стоит десятков мегабайт, и назад драйвер их не отдаёт.
+/// Общие у окон устройство и Direct2D, а холст и цепочка кадров у каждого свои. Без настоящей видеокарты рисует процессор,
+/// прямо в потоке окна: делить тут нечего, а ждать друг друга окнам пришлось бы, поэтому подключение у каждого своё.
+/// Драйвер просыпается дольше, чем открывается всё остальное окно: можно разбудить его заранее в другом потоке.
+pub struct Card(Arc<Core>);
+
+struct Core {
+    d3: ID3D11Device,
+    now: ID3D11DeviceContext,
+    dxgi: IDXGIDevice1,
+    d2: ID2D1Factory1,
+    dev: ID2D1Device,
+    lock: ID2D1Multithread,
+    born: Instant,
+    /// На ней не вышел и первый кадр: что-то с ней самой.
+    bad: AtomicBool,
+}
+
+// Direct2D сам пускает на устройство по одному, а прямые вызовы Direct3D и DXGI идут под его же замком, см. `Hold`
+unsafe impl Send for Core {}
+unsafe impl Sync for Core {}
+
+/// Общая видеокарта. Держим её, пока жив процесс: закрытое и открытое заново подключение памяти только прибавляет.
+static ONE: Mutex<Option<Arc<Core>>> = Mutex::new(None);
+
+/// Программа закрывается, окон больше нет: отпускаем видеокарту сами, не оставляя этого Windows.
+pub fn close() {
+    if let Ok(mut one) = ONE.lock() {
+        *one = None;
+    }
+}
+
+/// Пока он жив, видеокартой пользуется только этот поток. Direct2D берёт тот же замок сам на каждый свой вызов,
+/// а о прямых вызовах Direct3D и DXGI не знает. Ждать с ним экран или чужое окно нельзя: встали бы все наши окна.
+pub struct Hold(ID2D1Multithread);
+
+impl Drop for Hold {
+    fn drop(&mut self) {
+        unsafe { self.0.Leave() };
+    }
+}
 
 struct Held(IDXGIAdapter3);
 
@@ -266,7 +311,7 @@ struct Held(IDXGIAdapter3);
 unsafe impl Send for Held {}
 
 /// Последняя видеокарта, на которой мы рисовали.
-static CARD: std::sync::Mutex<Option<Held>> = std::sync::Mutex::new(None);
+static CARD: Mutex<Option<Held>> = Mutex::new(None);
 
 /// Сколько видеопамяти занимает эта программа, МБ.
 pub fn video() -> Option<u64> {
@@ -276,51 +321,129 @@ pub fn video() -> Option<u64> {
     Some(m.CurrentUsage >> 20)
 }
 
-// устройством пользуется один поток за раз: сначала тот, что его создал, потом окно
-unsafe impl Send for Card {}
+/// Годится ли видеокарта новому окну. Пропавшая нет. Ту, на которой не рисуется, меняем не чаще раза в десять секунд:
+/// каждое подключение навсегда оставляет за собой память.
+fn fit(alive: bool, bad: bool, age: Duration) -> bool {
+    alive && !(bad && age > Duration::from_secs(10))
+}
 
 impl Card {
-    /// Композитор на той же видеокарте: листы с карточками он возит по экрану без перерисовки.
-    pub fn stage(&self) -> Result<IDCompositionDevice> {
-        unsafe { DCompositionCreateDevice(&self.0) }
+    /// Общая видеокарта. Если она пропала, будит новую кто-то один, остальные подождут его и возьмут готовую.
+    pub fn wake() -> Result<Card> {
+        let mut one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(c) = one.as_ref().filter(|c| c.fit()) {
+            return Ok(Card(c.clone()));
+        }
+        *one = None;
+        let (new, hard) = Core::new()?;
+        let new = Arc::new(new);
+        if hard || cfg!(test) {
+            *one = Some(new.clone());
+        }
+        Ok(Card(new))
     }
 
-    pub fn wake() -> Result<Card> {
-        unsafe {
-            let mut d3 = None;
-            let make = |kind, out: &mut Option<ID3D11Device>| D3D11CreateDevice(None, kind, HMODULE::default(), D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_SINGLETHREADED | D3D11_CREATE_DEVICE_PREVENT_INTERNAL_THREADING_OPTIMIZATIONS, None, D3D11_SDK_VERSION, Some(out), None, None);
-            // без видеокарты (удалённый рабочий стол, виртуальная машина) рисует процессор
-            if make(D3D_DRIVER_TYPE_HARDWARE, &mut d3).is_err() {
-                make(D3D_DRIVER_TYPE_WARP, &mut d3)?;
-            }
-            let dxgi: IDXGIDevice1 = d3.ok_or(E_FAIL)?.cast()?;
-            dxgi.SetMaximumFrameLatency(1)?;
-            if let Ok(mut c) = CARD.lock() {
-                *c = dxgi.GetAdapter().and_then(|a| a.cast()).ok().map(Held);
-            }
-            Ok(Card(dxgi))
+    /// Она же для соседнего листа того же окна.
+    fn twin(&self) -> Card {
+        Card(self.0.clone())
+    }
+
+    /// Взять видеокарту себе, пока жив ответ.
+    pub fn hold(&self) -> Hold {
+        self.0.hold()
+    }
+
+    /// Нарисовать на ней не вышло ничего: следующему, кто попросит, дадим новую.
+    pub fn spoil(&self) {
+        self.0.bad.store(true, Ordering::Relaxed);
+    }
+
+    /// Рисовать пока нечего: отдать запасы Direct2D и драйвера. Есть соседи: запасы у нас общие, им они ещё нужны.
+    pub fn trim(&self) {
+        let shared = ONE.lock().is_ok_and(|one| one.as_ref().is_some_and(|c| Arc::ptr_eq(c, &self.0)));
+        if Arc::strong_count(&self.0) > 1 + shared as usize {
+            return;
         }
+        let _hold = self.hold();
+        unsafe {
+            let _ = self.0.dev.ClearResources(0);
+            if let Ok(d) = self.0.dxgi.cast::<IDXGIDevice3>() {
+                d.Trim();
+            }
+        }
+    }
+
+    /// Композитор на той же видеокарте: листы с карточками он возит по экрану без перерисовки.
+    pub fn stage(&self) -> Result<IDCompositionDevice> {
+        unsafe { DCompositionCreateDevice(&self.0.dxgi) }
+    }
+}
+
+/// Окно закрылось или уснуло. Direct3D откладывает расставание с картинками до ближайшей команды, а соседи могут молчать часами.
+impl Drop for Card {
+    fn drop(&mut self) {
+        let _hold = self.hold();
+        unsafe { self.0.now.Flush() };
+    }
+}
+
+impl Core {
+    /// Вместе с ответом: настоящая ли это видеокарта и можно ли её делить.
+    fn new() -> Result<(Core, bool)> {
+        unsafe {
+            let (mut d3, mut now) = (None, None);
+            // потоков своих драйвер не заводит: рисуем понемногу, и делить нечего
+            let mut make = |kind| D3D11CreateDevice(None, kind, HMODULE::default(), D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_PREVENT_INTERNAL_THREADING_OPTIMIZATIONS, None, D3D11_SDK_VERSION, Some(&mut d3), None, Some(&mut now));
+            // без видеокарты (удалённый рабочий стол, виртуальная машина) рисует процессор
+            let hard = make(D3D_DRIVER_TYPE_HARDWARE).is_ok();
+            if !hard {
+                make(D3D_DRIVER_TYPE_WARP)?;
+            }
+            let (d3, now): (ID3D11Device, ID3D11DeviceContext) = (d3.ok_or(E_FAIL)?, now.ok_or(E_FAIL)?);
+            // композитор и показ кадров зовут её и сами, мимо замка Direct2D
+            let safe = now.cast::<ID3D11Multithread>().map(|m| m.SetMultithreadProtected(true)).is_ok();
+            let dxgi: IDXGIDevice1 = d3.cast()?;
+            dxgi.SetMaximumFrameLatency(1)?;
+            let adapter = dxgi.GetAdapter()?;
+            // «базовый видеоадаптер» Windows называет себя видеокартой, а рисует тоже процессором
+            let hard = hard && safe && adapter.cast::<IDXGIAdapter1>().and_then(|a| a.GetDesc1()).is_ok_and(|d| d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 == 0);
+            if let Ok(mut c) = CARD.lock() {
+                *c = adapter.cast().ok().map(Held);
+            }
+            let d2: ID2D1Factory1 = D2D1CreateFactory(D2D1_FACTORY_TYPE_MULTI_THREADED, None)?;
+            let (dev, lock) = (d2.CreateDevice(&dxgi)?, d2.cast()?);
+            Ok((Core { d3, now, dxgi, d2, dev, lock, born: Instant::now(), bad: AtomicBool::new(false) }, hard))
+        }
+    }
+
+    fn hold(&self) -> Hold {
+        unsafe { self.lock.Enter() };
+        Hold(self.lock.clone())
+    }
+
+    fn fit(&self) -> bool {
+        fit(unsafe { self.d3.GetDeviceRemovedReason() }.is_ok(), self.bad.load(Ordering::Relaxed), self.born.elapsed())
     }
 }
 
 const FLAGS: DXGI_SWAP_CHAIN_FLAG = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
 
 impl Paint {
-    /// Отдать видеопамять, которая сейчас не нужна: рисовать пока нечего.
+    /// См. `Card::trim`.
     pub fn trim(&self) {
-        unsafe {
-            if let Ok(d) = self.dc.GetDevice() {
-                d.ClearResources(0);
-                if let Ok(d) = d.cast::<ID2D1Device2>().and_then(|d| d.GetDxgiDevice()).and_then(|d| d.cast::<IDXGIDevice3>()) {
-                    d.Trim();
-                }
-            }
-        }
+        self.card.trim();
     }
 
+    /// Окно на общей видеокарте. Не вышло: дело, скорее всего, в ней.
     pub fn new(h: HWND, size: (u32, u32), scale: f32, card: Card) -> Result<Paint> {
+        let same = card.twin();
+        Paint::open(h, size, scale, card).inspect_err(|_| same.spoil())
+    }
+
+    fn open(h: HWND, size: (u32, u32), scale: f32, card: Card) -> Result<Paint> {
+        let hold = card.hold();
         unsafe {
-            let dxgi = card.0;
+            let dxgi = &card.0.dxgi;
             let factory: IDXGIFactory2 = dxgi.GetAdapter()?.GetParent()?;
             let size = (size.0.max(1), size.1.max(1));
             let want = DXGI_SWAP_CHAIN_DESC1 {
@@ -335,21 +458,22 @@ impl Paint {
                 Flags: FLAGS.0 as u32,
                 ..Default::default()
             };
-            let swap: IDXGISwapChain2 = factory.CreateSwapChainForComposition(&dxgi, &want, None)?.cast()?;
+            let swap: IDXGISwapChain2 = factory.CreateSwapChainForComposition(dxgi, &want, None)?.cast()?;
             swap.SetMaximumFrameLatency(1)?;
-            let screen: IDCompositionDevice = DCompositionCreateDevice(&dxgi)?;
+            let screen = card.stage()?;
             let target = screen.CreateTargetForHwnd(h, true)?;
             let visual = screen.CreateVisual()?;
             visual.SetContent(&swap)?;
             target.SetRoot(&visual)?;
             screen.Commit()?;
-            Paint::ready(dxgi, (h, size, scale), Some(swap), Some((screen, target, visual)))
+            drop(hold); // дальше шрифты: они просыпаются долго, а соседи рисуют
+            Paint::ready(card, (h, size, scale), Some(swap), Some((screen, target, visual)))
         }
     }
 
     /// Без своего экрана: рисует на листе в памяти видеокарты, а готовое `lay` кладёт на чужие. Так у нескольких карточек одна кисть на всех.
     pub fn loose(size: (u32, u32), scale: f32, card: &Card) -> Result<Paint> {
-        Paint::ready(card.0.clone(), (HWND::default(), (size.0.max(1), size.1.max(1)), scale), None, None)
+        Paint::ready(card.twin(), (HWND::default(), (size.0.max(1), size.1.max(1)), scale), None, None)
     }
 
     /// Левый верхний угол своего листа, `size` пикселей, на лист `to` начиная с `at`.
@@ -362,10 +486,10 @@ impl Paint {
         }
     }
 
-    fn ready(dxgi: IDXGIDevice1, (h, size, scale): (HWND, (u32, u32), f32), swap: Option<IDXGISwapChain2>, hold: Option<(IDCompositionDevice, IDCompositionTarget, IDCompositionVisual)>) -> Result<Paint> {
+    fn ready(card: Card, (h, size, scale): (HWND, (u32, u32), f32), swap: Option<IDXGISwapChain2>, hold: Option<(IDCompositionDevice, IDCompositionTarget, IDCompositionVisual)>) -> Result<Paint> {
         unsafe {
-            let d2: ID2D1Factory1 = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
-            let dc: ID2D1DeviceContext1 = d2.CreateDevice(&dxgi)?.CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)?.cast()?;
+            let d2 = card.0.d2.clone();
+            let dc: ID2D1DeviceContext1 = card.0.dev.CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)?.cast()?;
             dc.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
             let brush = dc.CreateSolidColorBrush(&color(0, 1.0), None)?;
             let round = d2.CreateStrokeStyle(&D2D1_STROKE_STYLE_PROPERTIES1 { startCap: D2D1_CAP_STYLE_ROUND, endCap: D2D1_CAP_STYLE_ROUND, dashCap: D2D1_CAP_STYLE_ROUND, lineJoin: D2D1_LINE_JOIN_ROUND, miterLimit: 4.0, ..Default::default() }, None)?;
@@ -385,6 +509,7 @@ impl Paint {
                 formats: HashMap::new(), words: HashMap::new(), shapes: HashMap::new(), folders: HashMap::new(), casts: HashMap::new(), stills: Default::default(), sketches: HashMap::new(), stickers: HashMap::new(), pane: None, mists: Default::default(), haze: None, plain: false, firm: false, lamps: HashMap::new(), moved: Vec::new(), clips: Default::default(), aside: None,
                 #[cfg(test)]
                 cut: Default::default(),
+                fine: false, card,
             };
             me.attach()?;
             Ok(me)
@@ -392,6 +517,7 @@ impl Paint {
     }
 
     fn attach(&mut self) -> Result<()> {
+        let _hold = self.card.hold();
         unsafe {
             let dpi = self.scale * 96.0;
             let Some(swap) = &self.swap else { return self.canvas(dpi) };
@@ -426,6 +552,7 @@ impl Paint {
             self.stickers.clear();
         }
         (self.size, self.scale) = (size, scale);
+        let _hold = self.card.hold();
         unsafe {
             self.dc.SetTarget(None);
             if let Some(s) = &self.swap {
@@ -479,6 +606,7 @@ impl Paint {
     fn queue(&self) -> Option<u32> {
         let s = self.swap.as_ref()?;
         let mut done = DXGI_FRAME_STATISTICS::default();
+        let _hold = self.card.hold();
         unsafe {
             s.GetFrameStatistics(&mut done).ok()?;
             Some(s.GetLastPresentCount().ok()?.saturating_sub(done.PresentCount))
@@ -514,8 +642,19 @@ impl Paint {
             #[cfg(debug_assertions)]
             std::thread::sleep(std::time::Duration::from_millis(std::mem::take(&mut self.stuck)));
             card = Instant::now();
-            done.and_then(|_| self.swap.as_ref().map_or(Ok(()), |s| s.Present(if self.rush.take() { 0 } else { self.pace }, DXGI_PRESENT(0)).ok())).inspect_err(|e| log::note(format!("видеокарта пропала: {}, код {:08X}", self.name, e.code().0)))?;
+            // экрана уже дождались в `wait`, поэтому показ не ждёт ничего и соседей не держит
+            let show = |s: &IDXGISwapChain2| {
+                let _hold = self.card.hold();
+                s.Present(if self.rush.take() { 0 } else { self.pace }, DXGI_PRESENT(0)).ok()
+            };
+            done.and_then(|_| self.swap.as_ref().map_or(Ok(()), show)).inspect_err(|e| {
+                log::note(format!("видеокарта пропала: {}, код {:08X}", self.name, e.code().0));
+                if !self.fine {
+                    self.card.spoil();
+                }
+            })?;
         }
+        self.fine = true;
         log::DRAWN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let now = Instant::now();
         let ms = |t: Instant| (now - t).as_secs_f32() * 1000.0;
@@ -1456,7 +1595,7 @@ impl Paint {
     /// Без окна и экрана. None: Direct2D на этой машине не ответил.
     pub fn off(size: (f32, f32), scale: f32) -> Option<Paint> {
         let px = ((size.0 * scale) as u32, (size.1 * scale) as u32);
-        Paint::ready(Card::wake().ok()?.0, (HWND::default(), px, scale), None, None).ok()
+        Paint::ready(Card::wake().ok()?, (HWND::default(), px, scale), None, None).ok()
     }
 
     /// Есть ли шрифт Windows: без него ширина надписей не та.
@@ -1473,6 +1612,20 @@ impl Paint {
         }
     }
 
+    /// Точки кадра BGRA, цвет в них уже умножен на прозрачность.
+    fn dots(&self) -> Vec<[u8; 4]> {
+        let (w, h) = self.size;
+        unsafe {
+            let how = D2D1_BITMAP_PROPERTIES1 { pixelFormat: BGRA, dpiX: 96.0, dpiY: 96.0, bitmapOptions: D2D1_BITMAP_OPTIONS_CPU_READ | D2D1_BITMAP_OPTIONS_CANNOT_DRAW, ..Default::default() };
+            let b = self.dc.CreateBitmap(D2D_SIZE_U { width: w, height: h }, None, 0, &how).unwrap();
+            b.CopyFromBitmap(None, &self.dc.GetTarget().unwrap().cast::<ID2D1Bitmap1>().unwrap(), None).unwrap();
+            let m = b.Map(D2D1_MAP_OPTIONS_READ).unwrap();
+            let all = (0..h as usize).flat_map(|y| std::slice::from_raw_parts(m.bits.add(y * m.pitch as usize) as *const [u8; 4], w as usize)).copied().collect();
+            let _ = b.Unmap();
+            all
+        }
+    }
+
     /// Кадр в файл bmp на синеватом фоне, если в `OSTROVOK_FILM` названа папка.
     pub fn dump(&self, name: &str) {
         let Some(dir) = std::env::var_os("OSTROVOK_FILM") else { return };
@@ -1481,19 +1634,9 @@ impl Paint {
         for n in [54 + w * h * 4, 0, 54, 40, w, h.wrapping_neg(), 1 | 32 << 16, 0, w * h * 4, 0, 0, 0, 0] {
             out.extend(n.to_le_bytes());
         }
-        unsafe {
-            let how = D2D1_BITMAP_PROPERTIES1 { pixelFormat: BGRA, dpiX: 96.0, dpiY: 96.0, bitmapOptions: D2D1_BITMAP_OPTIONS_CPU_READ | D2D1_BITMAP_OPTIONS_CANNOT_DRAW, ..Default::default() };
-            let b = self.dc.CreateBitmap(D2D_SIZE_U { width: w, height: h }, None, 0, &how).unwrap();
-            b.CopyFromBitmap(None, &self.dc.GetTarget().unwrap().cast::<ID2D1Bitmap1>().unwrap(), None).unwrap();
-            let m = b.Map(D2D1_MAP_OPTIONS_READ).unwrap();
-            for y in 0..h as usize {
-                for c in std::slice::from_raw_parts(m.bits.add(y * m.pitch as usize), w as usize * 4).chunks(4) {
-                    // цвет уже умножен на прозрачность
-                    let on = |n: usize, back: u32| (c[n] as u32 + back * (255 - c[3] as u32) / 255).min(255) as u8;
-                    out.extend([on(0, 104), on(1, 72), on(2, 56), 255]);
-                }
-            }
-            let _ = b.Unmap();
+        for c in self.dots() {
+            let on = |n: usize, back: u32| (c[n] as u32 + back * (255 - c[3] as u32) / 255).min(255) as u8;
+            out.extend([on(0, 104), on(1, 72), on(2, 56), 255]);
         }
         std::fs::write(std::path::Path::new(&dir).join(format!("{name}.bmp")), out).unwrap();
     }
@@ -1503,6 +1646,12 @@ impl Drop for Paint {
     fn drop(&mut self) {
         unsafe {
             let _ = CloseHandle(self.ready);
+            // пока композитору не сказали, что показывать больше нечего, он держит кадры, а с ними и видеопамять
+            if let Some((screen, target, visual)) = &self._hold {
+                let _ = visual.SetContent(None);
+                let _ = target.SetRoot(None);
+                let _ = screen.Commit();
+            }
         }
     }
 }
@@ -1667,6 +1816,117 @@ mod tests {
     }
 }
 
+/// Одна видеокарта на все окна.
+#[cfg(test)]
+mod one {
+    use super::*;
+    use std::sync::atomic::AtomicU32;
+    use windows::Win32::System::Threading::CreateEventW;
+
+    #[test]
+    fn fits() {
+        let s = Duration::from_secs;
+        assert!(fit(true, false, s(0)) && fit(true, false, s(90_000)));
+        // пропавшую меняем сразу, а упрямую не чаще раза в десять секунд
+        assert!(!fit(false, false, s(0)) && !fit(false, true, s(0)));
+        assert!(fit(true, true, s(9)) && !fit(true, true, s(11)));
+    }
+
+    /// Окна открываются разом, а видеокарту будит кто-то один.
+    #[test]
+    fn single() {
+        let Ok(card) = Card::wake() else { return println!("Direct2D не ответил") };
+        let all: Vec<_> = (0..6).map(|_| std::thread::spawn(|| Card::wake().unwrap())).collect();
+        for t in all {
+            assert!(Arc::ptr_eq(&t.join().unwrap().0, &card.0));
+        }
+        // соседи на месте: их запасов не трогаем, а сами после этого рисуем как прежде
+        card.trim();
+        let mut p = Paint::off((8.0, 8.0), 1.0).unwrap();
+        p.begin();
+        p.fill(r(0.0, 0.0, 8.0, 8.0), 0.0, 0x336699ff);
+        p.end().unwrap();
+        assert_eq!(p.dots()[27], [0x99, 0x66, 0x33, 0xff]);
+    }
+
+    /// Окна рисуют одновременно, рядом открываются и закрываются другие: у каждого своя картинка и своя кисть.
+    #[test]
+    fn together() {
+        if Card::wake().is_err() {
+            return println!("Direct2D не ответил");
+        }
+        let work = |n: u32| {
+            let c = [0xc03020ff, 0x20c030ff, 0x3020c0ff, 0xc0c020ff][n as usize];
+            let mut p = Paint::off((240.0, 120.0), 1.5).unwrap();
+            for i in 0..60 {
+                p.begin();
+                p.fill(r(0.0, 0.0, 240.0, 120.0), 0.0, c);
+                p.cast(r(150.0, 40.0, 40.0, 30.0), 8.0, 4.0, 0.5);
+                p.text(&format!("Окно {n}, кадр {i}"), TEXT, r(10.0, 90.0, 220.0, 20.0), 0xffffffff);
+                p.mist(0, r(120.0, 10.0, 60.0, 20.0), 3.0, |p| p.fill(r(130.0, 14.0, 40.0, 10.0), 4.0, 0xffffffff));
+                p.still(0, i as u64 / 10, r(60.0, 10.0, 20.0, 20.0), |p| p.fill(r(60.0, 10.0, 20.0, 20.0), 0.0, 0x102030ff));
+                p.fill(r(10.0, 10.0, 20.0, 20.0), 0.0, 0x00000080);
+                p.end().unwrap();
+                if i % 12 == 11 {
+                    let dots = p.dots();
+                    let at = |x: f32, y: f32| dots[(y * 1.5) as usize * 360 + (x * 1.5) as usize];
+                    let own = |k: f32| [c >> 8, c >> 16, c >> 24].map(|v| (v as u8 as f32 * k).round() as i32);
+                    let near = |a: [u8; 4], b: [i32; 3]| (0..3).all(|i| (a[i] as i32 - b[i]).abs() < 3);
+                    assert!(near(at(100.0, 60.0), own(1.0)) && near(at(20.0, 20.0), own(0.498)) && near(at(70.0, 20.0), [0x30, 0x20, 0x10]), "окно {n}, кадр {i}");
+                }
+            }
+        };
+        std::thread::scope(|s| {
+            (0..4).for_each(|n| drop(s.spawn(move || work(n))));
+            s.spawn(|| {
+                for _ in 0..30 {
+                    let mut p = Paint::off((60.0, 60.0), 1.0).unwrap();
+                    p.begin();
+                    p.folder(r(0.0, 0.0, 60.0, 60.0), 1.0);
+                    p.end().unwrap();
+                    p.resize((90, 90), 1.5).unwrap();
+                }
+            });
+        });
+    }
+
+    /// Окно ждёт экрана, который не отвечает, а соседи тем временем рисуют.
+    #[test]
+    fn waits_alone() {
+        let Some(mut slow) = Paint::off((8.0, 8.0), 1.0) else { return println!("Direct2D не ответил") };
+        slow.ready = unsafe { CreateEventW(None, true, false, None).unwrap() };
+        // чужие проверки рисуют на той же видеокарте и могли занять её как раз в этот миг
+        let many = (0..10).any(|_| {
+            // 1: сосед готов, 2: ждём экран, 3: дождались
+            let (step, drawn) = (AtomicU32::new(0), AtomicU32::new(0));
+            let is = |n| step.load(Ordering::Acquire) == n;
+            std::thread::scope(|s| {
+                s.spawn(|| {
+                    let mut p = Paint::off((8.0, 8.0), 1.0).unwrap();
+                    step.store(1, Ordering::Release);
+                    while !is(3) {
+                        let from = is(2);
+                        p.begin();
+                        p.end().unwrap();
+                        drawn.fetch_add((from && is(2)) as u32, Ordering::Relaxed);
+                    }
+                });
+                while !is(1) {
+                    std::thread::yield_now();
+                }
+                slow.free.set(false);
+                let from = Instant::now();
+                step.store(2, Ordering::Release);
+                slow.wait();
+                step.store(3, Ordering::Release);
+                assert!(from.elapsed().as_millis() >= 50, "экран не отвечает, а его не ждали");
+            });
+            drawn.into_inner() > 1
+        });
+        assert!(many, "пока одно окно ждало экран, стояли все");
+    }
+}
+
 /// Очередь кадров к экрану. Нужен настоящий экран, поэтому сами по себе не идут: окошко 8 на 8 точек в углу.
 #[cfg(test)]
 mod queue {
@@ -1734,6 +1994,48 @@ mod queue {
             std::thread::sleep(std::time::Duration::from_millis(150));
             assert!(run(&mut p, 120) < usual + 0.5, "лишние кадры остались после перерыва");
         }
+    }
+
+    /// Два окна на одной видеокарте: одно рисует долго и пропускает кадры, второе идёт своим ходом.
+    #[test]
+    #[ignore = "нужен экран"]
+    fn pair() {
+        let from = Instant::now();
+        let lone = pace();
+        let busy = AtomicBool::new(true);
+        let both = std::thread::scope(|s| {
+            s.spawn(|| {
+                let mut p = paint();
+                while busy.load(Ordering::Relaxed) && from.elapsed().as_secs() < 60 {
+                    p.wait();
+                    p.begin();
+                    (0..40).for_each(|n| p.fill(r(0.0, 0.0, 8.0, 8.0), 2.0, 0x10101020 + n));
+                    // считает долго, а видеокарту не держит
+                    std::thread::sleep(Duration::from_millis(40));
+                    p.end().unwrap();
+                }
+            });
+            let both = pace();
+            busy.store(false, Ordering::Relaxed);
+            both
+        });
+        println!("кадр, мс, в среднем и худший из ста: одно окно {lone:?}, рядом с медленным {both:?}");
+        assert!(both.0 < lone.0 * 1.5 + 1.0, "медленное окно держит соседа");
+    }
+
+    /// Сколько миллисекунд между кадрами: в среднем и у худшего из ста.
+    fn pace() -> (f32, f32) {
+        let mut p = paint();
+        run(&mut p, 30);
+        let mut all: Vec<f32> = (0..300)
+            .map(|_| {
+                let from = Instant::now();
+                run(&mut p, 1);
+                from.elapsed().as_secs_f32() * 1000.0
+            })
+            .collect();
+        all.sort_by(f32::total_cmp);
+        (all.iter().sum::<f32>() / 300.0, all[296])
     }
 
     /// Смена размера разрешения не теряет и лишнего не даёт.

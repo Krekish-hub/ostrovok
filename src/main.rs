@@ -388,6 +388,7 @@ fn main() {
             pal = None;
             wid = None;
             wall = None;
+            paint::close();
             taskbar::restore();
             bright::restore();
             folders::unveil();

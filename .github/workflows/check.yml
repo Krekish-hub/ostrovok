@@ -30,6 +30,10 @@ jobs:
       - name: Живые ответы
         if: contains(github.event.head_commit.message, '[службы]')
         run: cargo test --release --locked -- --ignored --nocapture --exact rates::tests::real sky::tests::forecast_live
+      # «[очередь]» в сообщении коммита: кадры настоящих окошек. Не копятся ли они к экрану и не ждут ли окна друг друга
+      - name: Очередь кадров
+        if: contains(github.event.head_commit.message, '[очередь]')
+        run: cargo test --release --locked -- --ignored --nocapture --test-threads=1 paint::queue
       - name: Снимки
         if: always()
         run: |
