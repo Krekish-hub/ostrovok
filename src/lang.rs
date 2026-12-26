@@ -3,7 +3,9 @@
 
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
+use serde_json::Value;
 use windows::Win32::Globalization::GetUserDefaultUILanguage;
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyboardLayoutList, HKL};
 
 static ENGLISH: AtomicBool = AtomicBool::new(false);
 
@@ -53,10 +55,25 @@ pub fn en() -> bool {
 
 /// При запуске: и у островка, и у его окон в других процессах.
 pub fn read() {
-    set(crate::prefs::peek()["lang"].as_str());
+    set(Some(kept(&crate::prefs::peek())));
 }
 
-/// Настройка `lang`: `ru`, `en` или ничего, тогда как в Windows.
+/// Язык из настроек. До 2.13 островок говорил только по-русски: у кого он уже стоял, у того сам по-английски не заговорит.
+pub fn kept(all: &Value) -> &str {
+    match all.as_object() {
+        Some(m) => m.get("lang").and_then(Value::as_str).unwrap_or("ru"),
+        None => first(),
+    }
+}
+
+/// С чего начать новому человеку. Windows часто стоит английская и у тех, кто пишет по-русски: их выдаёт раскладка.
+pub fn first() -> &'static str {
+    let mut all = [HKL::default(); 32];
+    let n = unsafe { GetKeyboardLayoutList(Some(&mut all)) }.clamp(0, 32) as usize;
+    if all[..n].iter().any(|k| k.0 as usize & 0x3FF == 0x19) { "ru" } else { "auto" }
+}
+
+/// Настройка `lang`: `ru`, `en`, а остальное значит «как в Windows».
 pub fn set(want: Option<&str>) {
     let on = pick(want, unsafe { GetUserDefaultUILanguage() });
     ENGLISH.store(on, Relaxed);
@@ -125,6 +142,14 @@ mod tests {
         assert!(!pick(None, 0x0419) && pick(None, 0x0409) && pick(None, 0x0407), "как в Windows: русский, английский, немецкий");
         assert!(!pick(None, 0x0423) && !pick(None, 0x043F), "белорусская и казахская Windows: остаёмся на русском");
         assert!(!pick(Some("ru"), 0x0409) && pick(Some("en"), 0x0419) && pick(Some("чепуха"), 0x0409));
+    }
+
+    /// Островок обновился: язык прежний. Новому человеку подберём сами.
+    #[test]
+    fn staying() {
+        use serde_json::json;
+        assert_eq!([json!({}), json!({"mins": 5}), json!({"lang": "en"}), json!({"lang": "auto"})].map(|v| kept(&v).to_string()), ["ru", "ru", "en", "auto"]);
+        assert!(["ru", "auto"].contains(&kept(&Value::Null)));
     }
 
     #[test]

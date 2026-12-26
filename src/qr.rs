@@ -379,12 +379,15 @@ mod tests {
         let print = |c: &Code| c.dark.iter().fold(0xcbf29ce484222325u64, |h, d| (h ^ *d as u64).wrapping_mul(0x100000001b3));
         let long = |n: usize| (0..n).map(|i| (b'a' + (i * 11 % 26) as u8) as char).collect::<String>();
         let all: Vec<String> = [14, 26, 42, 62, 84, 106, 122, 152, 230, 271, 321, 367, 425, 458, 520, 586, 644, 718, 792, 858].map(|n| format!("https://ex.ru/{}", long(n - 14))).to_vec();
+        let mut sum = 0u64;
         for (n, t) in all.iter().enumerate() {
             let c = make(t).unwrap();
+            sum = sum.rotate_left(5) ^ print(&c);
             if let Some(d) = std::env::var_os("QR_DUMP") {
                 let rows: Vec<String> = (0..c.side).map(|y| (0..c.side).map(|x| if c.at(x, y) { '#' } else { '.' }).collect()).collect();
                 let _ = std::fs::write(std::path::Path::new(&d).join(format!("{:02}-{:016x}.txt", n + 1, print(&c))), format!("{t}\n{}", rows.join("\n")));
             }
         }
+        assert_eq!(sum, 0xf9ae380e596356ac, "{sum:#x}");
     }
 }

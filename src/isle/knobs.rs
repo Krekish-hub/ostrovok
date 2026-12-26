@@ -102,7 +102,7 @@ static KNOBS: [Knob; 45] = [
         (if new { t } else { crate::update::VERSION.into() }, new)
     })),
     knob("lang", Tab::Settings, L("Язык", "Language"), L("Windows: как в системе", "Windows: same as the system"), "русский|английский|english|russian|перевод|translation", Pick(&[L("Windows", "Windows"), L("Русский", "Русский"), L("English", "English")], |i| {
-        options::LANGS.iter().position(|l| *l == i.pref("lang").as_str()).unwrap_or(0)
+        options::LANGS.iter().position(|l| i.pref("lang") == *l).unwrap_or(0)
     })),
     knob("auto", Tab::Settings, L("Запускать вместе с Windows", "Start with Windows"), NONE, "автозапуск|автозагрузка|запуск|при включении|startup|autostart|launch", Flip(|i| i.opts.auto)),
     knob("meet", Tab::Settings, L("Знакомство", "Introduction"), L("Что умеет островок и как с ним быть", "What the island does and how to use it"), "что умеет|подсказки|обучение|с чего начать|помощь|help|tour|guide|tutorial|welcome", Push(|_| (t!("Показать", "Show").into(), false))),
@@ -540,7 +540,6 @@ impl Isle {
         lines(p, (left, mid), right - left, &[(&k.name, TEXT, ink), (&hint, SMALL, DIM)]);
     }
 
-    /// Строки, которые рисуют себя сами.
     /// Та же строка, но на другой странице.
     pub(super) fn knob_named(&mut self, p: &mut Paint, b: R, key: &str) {
         if let Some(n) = KNOBS.iter().position(|k| k.key == key) {
@@ -548,6 +547,7 @@ impl Isle {
         }
     }
 
+    /// Строки, которые рисуют себя сами.
     fn knob_own(&mut self, p: &mut Paint, b: R, key: &str) {
         match key {
             "rest" => self.rest_cards(p, b),

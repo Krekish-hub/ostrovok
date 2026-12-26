@@ -3,6 +3,7 @@
 #![allow(dead_code)]
 use crate::bar::when::Moment;
 use crate::days;
+use crate::lang::L;
 use crate::paint::{mix, Glide, Paint, C};
 use crate::wall::sun::{self, DAY};
 use crate::tint::{self, Tint};
@@ -189,31 +190,35 @@ impl Tab {
     }
 
     fn name(self) -> &'static str {
+        self.both().t()
+    }
+
+    fn both(self) -> L {
         match self {
-            Tab::Start => t!("Пуск", "Start"),
-            Tab::Home => t!("Обзор", "Overview"),
-            Tab::Music => t!("Музыка", "Music"),
-            Tab::Timer => t!("Таймер", "Timer"),
-            Tab::Shelf => t!("Полка", "Shelf"),
-            Tab::Notes => t!("Уведомления", "Notifications"),
-            Tab::Settings => t!("Настройки", "Settings"),
-            Tab::Look => t!("Вид", "Look"),
-            Tab::Pet => t!("Питомец", "Pet"),
-            Tab::Wall => t!("Обои", "Wallpaper"),
-            Tab::Dock => t!("Панель внизу", "Bottom bar"),
-            Tab::Alerts => t!("Уведомления и события", "Notifications and events"),
-            Tab::Rings => t!("Кружки", "Rings"),
-            Tab::Report => t!("Обновления и отчёты", "Updates and reports"),
-            Tab::Sky => t!("Погода", "Weather"),
-            Tab::Games => t!("История игр", "Game history"),
-            Tab::Mods => t!("Модули", "Modules"),
-            Tab::Hours => t!("Экранное время", "Screen time"),
-            Tab::Focus => t!("Фокус", "Focus"),
-            Tab::Clip => t!("Буфер обмена", "Clipboard"),
-            Tab::Jot => t!("Заметки", "Notes"),
-            Tab::Loud => t!("Громкость", "Volume"),
-            Tab::Code => t!("QR-код", "QR code"),
-            Tab::Meet => t!("Знакомство", "Introduction"),
+            Tab::Start => L("Пуск", "Start"),
+            Tab::Home => L("Обзор", "Overview"),
+            Tab::Music => L("Музыка", "Music"),
+            Tab::Timer => L("Таймер", "Timer"),
+            Tab::Shelf => L("Полка", "Shelf"),
+            Tab::Notes => L("Уведомления", "Notifications"),
+            Tab::Settings => L("Настройки", "Settings"),
+            Tab::Look => L("Вид", "Look"),
+            Tab::Pet => L("Питомец", "Pet"),
+            Tab::Wall => L("Обои", "Wallpaper"),
+            Tab::Dock => L("Панель внизу", "Bottom bar"),
+            Tab::Alerts => L("Уведомления и события", "Notifications and events"),
+            Tab::Rings => L("Кружки", "Rings"),
+            Tab::Report => L("Обновления и отчёты", "Updates and reports"),
+            Tab::Sky => L("Погода", "Weather"),
+            Tab::Games => L("История игр", "Game history"),
+            Tab::Mods => L("Модули", "Modules"),
+            Tab::Hours => L("Экранное время", "Screen time"),
+            Tab::Focus => L("Фокус", "Focus"),
+            Tab::Clip => L("Буфер обмена", "Clipboard"),
+            Tab::Jot => L("Заметки", "Notes"),
+            Tab::Loud => L("Громкость", "Volume"),
+            Tab::Code => L("QR-код", "QR code"),
+            Tab::Meet => L("Знакомство", "Introduction"),
         }
     }
 }
@@ -523,7 +528,6 @@ pub struct Isle {
     grab: Option<Grab>,
     /// Цветной свет слева за содержимым.
     glow: (C, Tw),
-    /// Датчики видеокарты и диска опрашивают.
     /// Просим ли показания датчиков и нужна ли среди них видеокарта.
     sensing: (bool, bool),
     /// Все настройки из `island.json`.
@@ -1048,7 +1052,7 @@ impl Isle {
         self.from = self.trail.last().copied().unwrap_or(Tab::Settings);
         // о буфере обмена в отчёт не идёт ничего, даже сколько раз его открывали
         if (self.tab != tab || !self.open) && !matches!(tab, Tab::Clip | Tab::Code) {
-            crate::log::more::used(&format!("страница {}", tab.name()));
+            crate::log::more::used(&format!("страница {}", tab.both().0));
         }
         (self.tab, self.open, self.pop) = (tab, true, None);
         self.never(Due::Pop);
@@ -1628,7 +1632,7 @@ impl Isle {
     fn clicked(&mut self, k: Key) {
         // только имя кнопки из программы: что она открывает, не записываем
         // о буфере обмена, заметках и снимках не считаем ничего: по нажатиям видно, сколько у человека дел
-        if !matches!(k.0, Part::Clip | Part::Jot | Part::Shot) {
+        if !matches!(k.0, Part::Clip | Part::Code | Part::Jot | Part::Shot) {
             crate::log::more::used(&format!("{:?}.{}", k.0, k.1));
         }
         match k.0 {

@@ -204,11 +204,14 @@ mod tests {
     }
 
     /// Настоящий компьютер: что бы ни ответила Windows, числа в своих пределах, а без видеокарты просто пусто.
+    /// Сами числа: `cargo test card::tests::here -- --nocapture`.
     #[test]
     fn here() {
         let Some(mut c) = Card::new() else { return };
+        println!("{}", c.probe());
         for _ in 0..2 {
             let v = c.read();
+            println!("{v}");
             assert!(["fan", "gpu", "vram"].iter().all(|k| v[*k].is_null() || v[*k].as_u64().unwrap() <= 100), "{v}");
         }
         assert!(!c.probe().is_empty());

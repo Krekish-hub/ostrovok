@@ -85,12 +85,33 @@ pub fn open() {
             std::thread::spawn(move || crate::legacy::tidy(&data));
         }
     }
-    // новому человеку островок представится, см. `isle/meet.rs`
-    if new && all.is_none() {
-        all = Some(Map::from_iter([("meet".into(), json!({"step": 0}))]));
+    let all = settled(all, new, SHUT.load(Ordering::Relaxed));
+    if let Some(t) = all.get("lang").and_then(Value::as_str) {
+        crate::lang::set(Some(t));
     }
-    *ALL.lock().unwrap() = all.unwrap_or_default();
+    *ALL.lock().unwrap() = all;
     ring();
+}
+
+/// Чего в настройках ещё нет. `shut`: прежних не дали прочитать, и своё поверх них не кладём.
+fn settled(all: Option<Map<String, Value>>, new: bool, shut: bool) -> Map<String, Value> {
+    match all {
+        // язык появился в 2.13: у кого островок уже стоял, у того остаётся русский
+        Some(mut m) => {
+            if !shut {
+                m.entry("lang").or_insert(json!("ru"));
+            }
+            m
+        }
+        None => {
+            let mut m = Map::from_iter([("lang".into(), json!(crate::lang::first()))]);
+            // новому человеку островок представится, см. `isle/meet.rs`
+            if new {
+                m.insert("meet".into(), json!({"step": 0}));
+            }
+            m
+        }
+    }
 }
 
 fn ring() {
@@ -152,6 +173,17 @@ mod tests {
         // испорченный файл отложен в сторону, а человек всё тот же
         assert!(read(&file).unwrap().is_none() && !file.exists() && !first(&file));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn settling() {
+        let old = |v: Value, shut| Value::Object(settled(v.as_object().cloned(), false, shut));
+        assert_eq!(old(json!({"mins": 7}), false), json!({"mins": 7, "lang": "ru"}));
+        assert_eq!(old(json!({"lang": "en"}), false), json!({"lang": "en"}));
+        // файл заняли: чего в нём, не знаем, и русский туда не дописываем
+        assert_eq!(old(json!({}), true), json!({}));
+        assert!(settled(None, true, false).contains_key("meet") && !settled(None, false, false).contains_key("meet"));
+        assert!(settled(None, false, false).contains_key("lang"));
     }
 
     #[test]

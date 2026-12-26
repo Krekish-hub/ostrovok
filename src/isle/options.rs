@@ -9,8 +9,8 @@ const SMALL: S = TEXT.size(120);
 /// Фон выбранного: такой же, как у движка в `seg`.
 const PICKED: C = 0x5a5a61ff;
 pub(super) const LOADS: &str = "*downloads";
-/// Настройка `lang`; пусто: как в Windows.
-pub(super) const LANGS: [Option<&str>; 3] = [None, Some("ru"), Some("en")];
+/// Настройка `lang`; первая: как в Windows.
+pub(super) const LANGS: [&str; 3] = ["auto", "ru", "en"];
 const BARS: [&str; 3] = ["win", "none", "dock"];
 /// Слова кнопки обновлений, пока сказать нечего.
 pub(super) const UPDATES: L = L("Обновления", "Updates");
@@ -187,7 +187,7 @@ impl Isle {
             "lang" => {
                 let want = LANGS[n.min(2)];
                 self.store("lang", json!(want));
-                crate::lang::set(want);
+                crate::lang::set(Some(want));
                 self.tick();
                 self.share();
                 self.go();

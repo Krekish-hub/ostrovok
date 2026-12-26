@@ -1,4 +1,6 @@
-//! «Дождь через 30 минут»: карточка перед осадками. Сама ничего не спрашивает: четверти часа приходят вместе с прогнозом.
+//! «Скоро дождь»: карточка перед осадками. Сама ничего не спрашивает: четверти часа приходят вместе с прогнозом.
+//! Настоящие четверти у службы только для Центральной Европы и Северной Америки, для остальных мест она высчитывает их
+//! из почасового прогноза. Поэтому минут до дождя не обещаем, а время говорим примерно.
 use super::*;
 use crate::bar::when::Moment;
 use crate::isle::launch::when;
@@ -70,7 +72,7 @@ fn soon(wet: &[Wet], unix: f64) -> Option<Soon> {
 pub(super) struct Rain {
     /// Про осадки с таким началом уже сказали.
     told: f64,
-    title: String,
+    title: &'static str,
     text: String,
     code: u32,
     bars: Vec<f32>,
@@ -114,12 +116,11 @@ impl Isle {
         }
         let Some(wet) = self.sky_now().map(|n| n.wet.clone()) else { return };
         let now = unix();
-        let mins = ((left / 300e3).round() * 5.0) as u32;
         let title = match (meaning(s.code).0, s.code) {
-            (Kindly::Storm, _) => f!("Гроза через {mins} минут", "Thunderstorm in {mins} minutes"),
-            (_, 56 | 57 | 66 | 67) => f!("Ледяной дождь через {mins} минут", "Freezing rain in {mins} minutes"),
-            (Kindly::Snow, _) => f!("Снег через {mins} минут", "Snow in {mins} minutes"),
-            _ => f!("Дождь через {mins} минут", "Rain in {mins} minutes"),
+            (Kindly::Storm, _) => t!("Скоро гроза", "Thunderstorm soon"),
+            (_, 56 | 57 | 66 | 67) => t!("Скоро ледяной дождь", "Freezing rain soon"),
+            (Kindly::Snow, _) => t!("Скоро снег", "Snow soon"),
+            _ => t!("Скоро дождь", "Rain soon"),
         };
         // часы показываем здешние, с точностью до минуты
         let here = |at: f64| -> Moment { when::moment((when::secs(&self.time()) + ((at - now) / 1e3) as i64 + 30).div_euclid(60) * 60) };
@@ -129,7 +130,7 @@ impl Isle {
         };
         let bars = wet.iter().filter(|w| w.at + PART > now).take(BARS).map(|w| w.mm).collect();
         // ширина по словам: у снега и ледяного дождя она разная
-        let words = self.p.as_mut().map_or(0.0, |p| p.exact(&title, TEXT.size(140).bold()).max(p.exact(&text, TEXT)));
+        let words = self.p.as_mut().map_or(0.0, |p| p.exact(title, TEXT.size(140).bold()).max(p.exact(&text, TEXT)));
         let wide = (TEXTS + words + 18.0 + BARS as f32 * (BAR + GAP) - GAP + 22.0).ceil().clamp(300.0, 440.0);
         self.sky.rain = Rain { told: s.at, title, text, code: s.code, bars, wide };
         self.popup(Soon, 9.0);
@@ -153,7 +154,7 @@ impl Isle {
         p.alpha = was * k;
         p.push((a.x, y), (1.0, 1.0), (-12.0 * (1.0 - k), 0.0));
         let right = a.right() - 22.0 - (BARS as f32 * (BAR + GAP) - GAP);
-        lines(p, (a.x + TEXTS, y), right - a.x - TEXTS - 8.0, &[(&n.title, TEXT.size(140).bold(), INK), (&n.text, TEXT, DIM)]);
+        lines(p, (a.x + TEXTS, y), right - a.x - TEXTS - 8.0, &[(n.title, TEXT.size(140).bold(), INK), (&n.text, TEXT, DIM)]);
         p.pop();
         // столбики поднимаются один за другим
         let tint = if meaning(n.code).0 == Kindly::Snow { WHITE } else { WATER };
@@ -215,7 +216,7 @@ mod tests {
             i
         };
         let mut i = fresh(30.0);
-        assert_eq!((i.scene, i.sky.rain.title.as_str(), i.sky.rain.text.as_str()), (Soon, "Дождь через 30 минут", "Примерно с 18:30 до 19:15"));
+        assert_eq!((i.scene, i.sky.rain.title, i.sky.rain.text.as_str()), (Soon, "Скоро дождь", "Примерно с 18:30 до 19:15"));
         // второй раз про тот же дождь молчим, даже если его начало сдвинулось
         i.unpop();
         i.heard(&sky(25.0));

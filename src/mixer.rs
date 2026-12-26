@@ -37,7 +37,7 @@ pub fn asked(v: &Value) {
             // прежний поток, если он ещё жив, увидит, что его больше не слушают, и уйдёт
             let (tx, rx) = channel();
             *line = Some(tx);
-            std::thread::spawn(move || drop(run(rx)));
+            let _ = std::thread::Builder::new().name("mixer".into()).spawn(move || drop(run(rx)));
         }
         "look" => *line = None,
         "set" => {
@@ -138,7 +138,7 @@ fn told(a: &App) -> Value {
 /// Значок программы. Оболочке нужен свой поток, а картинка приходит, когда готова.
 fn icon(id: &str, exe: &str) {
     let (id, exe) = (format!("loud:{id}"), exe.to_string());
-    std::thread::spawn(move || {
+    let _ = std::thread::Builder::new().name("mixer icon".into()).spawn(move || {
         let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
         if let Some(pic) = start::by_path(&exe).and_then(|i| start::pixels(&i, &[96]).pop()) {
             isle::pics(vec![(id, pic)]);
