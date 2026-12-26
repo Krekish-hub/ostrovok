@@ -56,6 +56,8 @@ fn blur(v: f64) -> f64 {
 }
 
 fn tell(v: Value) {
+    // карточка погоды на рабочем столе ждёт того же
+    isle::wid::feel(&v);
     isle::tell(v);
 }
 

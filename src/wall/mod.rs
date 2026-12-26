@@ -224,7 +224,7 @@ fn screens() -> (RECT, Vec<RECT>) {
 /// Впереди игра или видео на весь экран.
 unsafe fn game(all: &[RECT], desk: HWND) -> bool {
     let (front, mut f) = (GetForegroundWindow(), RECT::default());
-    !front.is_invalid() && !is_desk(front, desk) && !IsZoomed(front).as_bool() && GetWindowRect(front, &mut f).is_ok() && all.iter().any(|a| f.left <= a.left && f.top <= a.top && f.right >= a.right && f.bottom >= a.bottom)
+    !front.is_invalid() && !is_desk(front, desk) && !crate::sys::film(front) && !IsZoomed(front).as_bool() && GetWindowRect(front, &mut f).is_ok() && all.iter().any(|a| f.left <= a.left && f.top <= a.top && f.right >= a.right && f.bottom >= a.bottom)
 }
 
 /// Сколько экраны держатся не такими, под какие нарисовано. true: устоялись, пора начинать заново.
@@ -313,8 +313,9 @@ impl Want {
     }
 
     fn paints(&self) -> Tone {
-        if self.tone == sun::COVER && self.hue > 0 {
-            return scenes::cover(self.hue);
+        if self.tone == sun::COVER {
+            // песни ещё не было: синий, как на карточке, а не случайный серый
+            return scenes::cover(if self.hue > 0 { self.hue } else { 0x4a62d8ff });
         }
         if self.tone == sun::DAY {
             let (hour, day) = sun::now();

@@ -1288,12 +1288,12 @@ impl Isle {
         self.jot.card = Some(card);
     }
 
-    #[cfg(debug_assertions)]
     /// Первые `most` дел для карточки на рабочем столе.
     pub(super) fn jot_brief(&self, most: usize) -> Value {
         self.jot.list.iter().filter(|r| !r.gone).take(most).map(|r| json!({"id": r.id, "text": r.note.text.chars().take(160).collect::<String>(), "done": r.note.done})).collect()
     }
 
+    #[cfg(debug_assertions)]
     pub(super) fn jot_report(&self) -> Value {
         let (j, now) = (&self.jot, self.time());
         json!({"on": self.jot_on(), "ready": j.ready, "held": j.held, "text": j.new.string(), "edit": [j.on.0, j.edit.string()], "hint": self.jot_hint(&j.new).map(|t| (spell(t.at, t.again, &now), t.text)), "scroll": j.roll.x(),

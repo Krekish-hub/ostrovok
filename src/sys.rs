@@ -263,7 +263,14 @@ pub fn battery() -> (Option<u8>, bool) {
     (present.then_some(s.BatteryLifePercent), s.ACLineStatus == 1)
 }
 
-/// Активное окно закрывает весь свой монитор. Прозрачные оверлеи поверх экрана активными не бывают.
+/// Накладка, сквозь которую мышь проходит насквозь: подсветка записи или управления экраном. Активной она бывает,
+/// а игрой нет: без мыши не играют.
+pub fn film(w: HWND) -> bool {
+    let both = (WS_EX_TRANSPARENT | WS_EX_LAYERED).0;
+    unsafe { GetWindowLongPtrW(w, GWL_EXSTYLE) as u32 & both == both }
+}
+
+/// Активное окно закрывает весь свой монитор.
 fn foreground_covers_monitor() -> bool {
     covers_monitor(unsafe { GetForegroundWindow() })
 }
@@ -281,12 +288,13 @@ fn desk(w: HWND) -> bool {
 
 /// `shell`: окно принадлежит самой оболочке. Папку, открытую клавишей F11 на весь экран, видно должно быть целиком.
 fn scenery(class: &str, shell: bool) -> bool {
-    class == "Progman" || class == "WorkerW" || shell && class != "CabinetWClass"
+    // окно карточек занимает почти весь экран, но лежит на самом столе
+    matches!(class, "Progman" | "WorkerW" | "OstrovokWid" | "OstrovokPal") || shell && class != "CabinetWClass"
 }
 
 fn covers_monitor(w: HWND) -> bool {
     unsafe {
-        if w.is_invalid() || w == GetShellWindow() || desk(w) {
+        if w.is_invalid() || w == GetShellWindow() || desk(w) || film(w) {
             return false;
         }
         // обычное окно, развёрнутое кнопкой: без панели Windows оно тоже занимает весь экран, но это не игра
@@ -690,6 +698,7 @@ mod tests {
     fn desktop() {
         // рабочий стол после «Свернуть всё», переключатель окон, обычная игра, папка по F11
         assert!(scenery("WorkerW", true) && scenery("Progman", true) && scenery("WorkerW", false) && scenery("XamlExplorerHostIslandWindow", true));
+        assert!(scenery("OstrovokWid", false) && !scenery("OstrovokFiles", false));
         assert!(!scenery("UnityWndClass", false) && !scenery("Chrome_WidgetWin_1", false) && !scenery("CabinetWClass", true));
     }
 

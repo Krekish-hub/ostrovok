@@ -113,11 +113,10 @@ fn front() -> HWND {
 }
 
 /// Окно рабочего стола. До Windows 11 24H2 значки с живыми обоями переезжают из Progman в отдельное окно WorkerW.
+/// Карточки и питомец на столе тоже стол: когда других окон нет, Windows порой называет активным их, и док прятался.
 fn desk() -> HWND {
     let now = front();
-    let mut class = [0u16; 16];
-    let n = unsafe { GetClassNameW(now, &mut class) } as usize;
-    if String::from_utf16_lossy(&class[..n]) == "WorkerW" { now } else { unsafe { GetShellWindow() } }
+    if crate::wall::on_desk(now) { now } else { unsafe { GetShellWindow() } }
 }
 
 /// Что впереди: окно из списка, 0 (рабочий стол) или -1 (ничего из этого). Окно свернули, а нового активного Windows

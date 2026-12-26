@@ -606,7 +606,8 @@ fn own(kind: usize, text: &str, wait: u32) -> bool {
 /// Ждёт вестей из окна проводника.
 pub fn watch() {
     // проверочная копия записей не трогает: иначе папки человека открывались бы ею, а не его островком
-    if !view::window::quiet() {
+    let own = !cfg!(debug_assertions) || std::env::var_os("OSTROVOK_SIDE").is_none();
+    if own && !view::window::quiet() {
         refresh();
         ON.store(replaced(), Ordering::Relaxed);
     }

@@ -112,13 +112,28 @@ fn hand(i: In, wake: bool) {
     }
 }
 
+/// Последнее каждого рода: с ним карточки откроются, когда модуль включат. Прогноз и то, почему свежего нет, живут порознь:
+/// пропала связь, а прежний прогноз ещё годится.
+fn save(all: &mut BTreeMap<String, Value>, v: &Value) {
+    let t = v["t"].as_str().unwrap_or("");
+    if t == "sky" && v["state"] != "ok" && v["state"] != "wait" {
+        all.insert("sky-no".into(), v.clone());
+    } else {
+        if t == "sky" {
+            all.remove("sky-no");
+        }
+        all.insert(t.into(), v.clone());
+    }
+}
+
 /// Всё, что слышит островок, проходит и здесь: берём только своё.
 pub fn feel(v: &Value) {
     let t = v["t"].as_str().unwrap_or("");
-    if v["part"] == true || !["media", "sky", "sys", "sense", "mouse", "keys", "phones", "keep"].contains(&t) {
+    // список городов карточкам ни к чему
+    if v["part"] == true || v["state"] == "found" || !["media", "sky", "sys", "sense", "mouse", "keys", "phones", "keep"].contains(&t) {
         return;
     }
-    LAST.lock().unwrap().insert(t.into(), v.clone());
+    save(&mut LAST.lock().unwrap(), v);
     hand(In::Feel(v.clone(), Instant::now()), !matches!(t, "sys" | "sense") || LOADS.load(Ordering::Relaxed));
 }
 
@@ -1812,4 +1827,27 @@ fn monitors() -> Vec<Screen> {
 fn aside() -> Vec<Screen> {
     let scale = std::env::var("OSTROVOK_SCALE").ok().and_then(|s| s.parse().ok()).unwrap_or(1.0);
     vec![Screen { name: "A".into(), x: -12000, y: 0, w: 1920, h: 1032, scale }]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Модуль включили позже, чем пришёл прогноз: карточка обязана его знать.
+    #[test]
+    fn remembers() {
+        let after = |all: &[Value]| {
+            let (mut kept, mut f) = (BTreeMap::new(), Feed::default());
+            all.iter().for_each(|v| save(&mut kept, v));
+            kept.values().for_each(|v| { f.heard(v, 0.0); });
+            f.heard(&json!({"t": "wid", "off": []}), 0.0);
+            f.sky().map(|n| n.v)
+        };
+        let ok = json!({"t": "sky", "state": "ok", "v": 5, "feel": 4, "code": 0, "day": true, "at": crate::isle::unix()});
+        let say = |state: &str| json!({"t": "sky", "state": state});
+        assert_eq!(after(&[say("wait"), ok.clone()]), Some(5));
+        assert_eq!(after(&[ok.clone(), say("net")]), Some(5), "связь пропала, прогноз ещё годится");
+        assert_eq!(after(&[ok.clone(), say("wait")]), None, "город сменили");
+        assert_eq!(after(&[say("net"), ok]), Some(5));
+    }
 }
