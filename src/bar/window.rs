@@ -3,7 +3,7 @@ use super::*;
 use crate::paint::Card;
 use crate::view::window::{quiet, still};
 use crate::{dock, start, Hit as Zone};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU8, Ordering};
 use std::sync::mpsc::channel;
@@ -159,6 +159,8 @@ pub(super) fn double_time() -> Duration {
 /// Док. Пока он жив, окно открыто; `drop` закрывает его и ждёт, пока поток закончит.
 pub struct Bar {
     thread: Option<JoinHandle<()>>,
+    /// Место, о котором док уже знает.
+    last: Cell<Option<Spot>>,
 }
 
 impl Bar {
@@ -177,13 +179,15 @@ impl Bar {
             LIVE.store(false, Ordering::Release);
             WINDOW.store(0, Ordering::Release);
         });
-        let bar = Bar { thread: Some(thread.ok()?) };
+        let bar = Bar { thread: Some(thread.ok()?), last: Default::default() };
         told.recv().unwrap_or(false).then_some(bar)
     }
 
-    /// Зовётся раз в секунду и при переездах; окно трогает, только если место сменилось.
+    /// Зовётся раз в секунду и при переездах; окно трогает, только если место сменилось. Под игрой и поток его не будим.
     pub fn place(&self, spot: Spot) {
-        hand(In::Place(spot));
+        if self.last.replace(Some(spot)) != Some(spot) || !spot.covered {
+            hand(In::Place(spot));
+        }
     }
 }
 

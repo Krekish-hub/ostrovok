@@ -4,7 +4,7 @@ use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 use tao::event_loop::EventLoopProxy;
@@ -519,19 +519,34 @@ pub fn watch(p: EventLoopProxy<Msg>, commands: Receiver<Cmd>) {
     }
 }
 
+/// Поток, который держит Alt + Пробел.
+static KEYS: AtomicU32 = AtomicU32::new(0);
+const FULL: u32 = WM_APP + 1;
+
+/// Игра развернулась на весь экран или ушла с него.
+pub fn full(on: bool) {
+    let _ = unsafe { PostThreadMessageW(KEYS.load(Ordering::Relaxed), FULL, WPARAM(on as usize), LPARAM(0)) };
+}
+
 /// Alt + Пробел. В игре на весь экран сочетание отпускаем: оно может быть нужно самой игре.
 pub fn watch_hotkey(p: EventLoopProxy<Msg>) {
     unsafe {
-        let (mut on, mut told) = (false, false);
-        let _ = SetTimer(None, 0, 1000, None);
-        let mut m = MSG { message: WM_TIMER, ..Default::default() };
+        let (mut on, mut told, mut timer) = (false, false, 0);
+        let mut m = MSG::default();
+        let _ = PeekMessageW(&mut m, None, 0, 0, PM_NOREMOVE); // заводит очередь: дальше потоку можно писать
+        KEYS.store(GetCurrentThreadId(), Ordering::Relaxed);
+        let mut game = sys::fullscreen();
+        m.message = WM_TIMER;
         loop {
             if m.message == WM_HOTKEY {
                 if p.send_event(Msg::ToUi(json!({"t": "hotkey"}))).is_err() {
                     return;
                 }
-            } else if m.message == WM_TIMER {
-                let want = !sys::fullscreen();
+            } else if m.message == WM_TIMER || m.message == FULL {
+                if m.message == FULL {
+                    game = m.wParam.0 != 0;
+                }
+                let want = !game;
                 if want && !on {
                     let got = RegisterHotKey(None, 1, MOD_ALT | MOD_NOREPEAT, VK_SPACE.0 as u32);
                     on = got.is_ok();
@@ -541,6 +556,12 @@ pub fn watch_hotkey(p: EventLoopProxy<Msg>) {
                 } else if !want && on {
                     let _ = UnregisterHotKey(None, 1);
                     on = false;
+                }
+                // сочетание занято другой программой: пробуем раз в секунду, вдруг отпустит. Иначе часы не нужны
+                if want && !on && timer == 0 {
+                    timer = SetTimer(None, 0, 1000, None);
+                } else if (on || !want) && timer != 0 {
+                    let _ = KillTimer(None, std::mem::take(&mut timer));
                 }
             }
             if GetMessageW(&mut m, None, 0, 0).0 <= 0 {

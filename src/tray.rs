@@ -2,7 +2,7 @@
 //! окна Проводника, запоминаем значок и передаём каждое сообщение дальше. У Windows остаётся полная копия:
 //! выключили панель или упали, и её значки на месте.
 use crate::{band, bar, start, taskbar, tasks};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::{Arc, Mutex};
 use windows::core::{w, GUID};
@@ -10,6 +10,7 @@ use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 pub enum Cmd {
@@ -25,6 +26,8 @@ pub static WANT: AtomicBool = AtomicBool::new(false);
 /// Чьи значки стоят у часов: номер значка и окно программы. Доку это нужно и тогда, когда сами значки за стрелкой:
 /// по ним видно, что программа без окон на самом деле работает.
 pub static OWNERS: Mutex<Vec<(u32, isize)>> = Mutex::new(Vec::new());
+/// Об окнах панели Windows сообщает сама: спрашивать о них часто незачем.
+pub static TOLD: AtomicBool = AtomicBool::new(false);
 static HOST: AtomicIsize = AtomicIsize::new(0);
 static QUEUE: Mutex<Vec<Cmd>> = Mutex::new(Vec::new());
 const WAKE: u32 = WM_APP + 1;
@@ -91,6 +94,8 @@ struct State {
     created: u32,
     /// Список уже скоро уйдёт панели.
     soon: bool,
+    /// На экране игра, и своё место проверяем реже.
+    slow: bool,
 }
 
 /// Нужен ли панели список значков. Живёт дольше окна: его могли пересоздать, а панель повторно не попросит.
@@ -306,15 +311,19 @@ impl State {
 }
 
 /// Окно Проводника могло смениться: тогда программы заново пришлют значки, и важно успеть встать первыми.
-fn stay_first(host: HWND) {
+/// `anew`: Проводник сам сказал, что открылся заново.
+fn stay_first(host: HWND, anew: bool) {
     let old = with(|s| s.explorer).unwrap_or(0);
-    let now = taskbar::main_bar().map_or(0, |h| h.0 as isize);
+    let same = !anew && unsafe { IsWindow(Some(HWND(old as _))) }.as_bool();
+    let now = if same { old } else { taskbar::main_bar().map_or(0, |h| h.0 as isize) };
     unsafe {
         if FindWindowW(w!("Shell_TrayWnd"), None).ok() != Some(host) {
             let _ = SetWindowPos(host, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         }
         if now != old {
             with(|s| s.explorer = now);
+            listen(now);
+            taskbar::look();
             if let (true, Some(b)) = (now != 0, with(|s| s.band).flatten()) {
                 band::aim(host, b, HWND(GetPropW(HWND(now as _), band::BAND).0));
             }
@@ -325,6 +334,32 @@ fn stay_first(host: HWND) {
             let created = with(|s| s.created).unwrap_or(0);
             let _ = SendNotifyMessageW(HWND_BROADCAST, created, WPARAM(0), LPARAM(0));
         }
+    }
+}
+
+thread_local! {
+    static HOOK: Cell<HWINEVENTHOOK> = const { Cell::new(HWINEVENTHOOK(std::ptr::null_mut())) };
+}
+
+/// Просим Windows говорить, когда Проводник показывает свои окна: среди них и панель, которую он достал сам. Ноль: больше не говорить.
+unsafe fn listen(explorer: isize) {
+    let was = HOOK.replace(Default::default());
+    if !was.is_invalid() {
+        let _ = UnhookWinEvent(was);
+    }
+    let mut pid = 0;
+    if explorer != 0 {
+        GetWindowThreadProcessId(HWND(explorer as _), Some(&mut pid));
+    }
+    if pid != 0 {
+        HOOK.set(SetWinEventHook(EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW, None, Some(shown), pid, 0, WINEVENT_OUTOFCONTEXT));
+    }
+    TOLD.store(!HOOK.get().is_invalid(), Ordering::Relaxed);
+}
+
+unsafe extern "system" fn shown(_: HWINEVENTHOOK, _: u32, h: HWND, object: i32, child: i32, _: u32, _: u32) {
+    if object == OBJID_WINDOW.0 && child == 0 && matches!(crate::log::class(h).as_str(), "Shell_TrayWnd" | "Shell_SecondaryTrayWnd") {
+        taskbar::look();
     }
 }
 
@@ -385,7 +420,14 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESU
                 TOP if !WANT.load(Ordering::Relaxed) => {
                     let _ = DestroyWindow(h);
                 }
-                TOP => stay_first(h),
+                TOP => {
+                    stay_first(h, false);
+                    // под игрой значков никто не видит
+                    let slow = crate::HIDDEN.load(Ordering::Relaxed);
+                    if with(|s| std::mem::replace(&mut s.slow, slow) != slow) == Some(true) {
+                        SetTimer(Some(h), TOP, if slow { 2000 } else { 500 }, None);
+                    }
+                }
                 SAY => {
                     let _ = KillTimer(Some(h), SAY);
                     with(|s| {
@@ -406,6 +448,8 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESU
                 let _ = HOST.compare_exchange(h.0 as isize, 0, Ordering::Relaxed, Ordering::Relaxed);
                 PostQuitMessage(0);
             }
+            // «TaskbarCreated»: Проводник открылся заново, и первым сейчас стоит его окно
+            _ if msg >= 0xC000 && with(|s| s.created) == Some(msg) => stay_first(h, true),
             // команды панели задач: «показать рабочий стол» и другие. Сообщения всем окнам Проводник получает и сам
             WM_COMMAND | WM_USER..=0x7FFF => return forward(msg, w, l),
             _ => return DefWindowProcW(h, msg, w, l),
@@ -430,20 +474,22 @@ pub fn watch() {
         RegisterClassW(&class); // при повторном включении класс уже есть
         let (wide, high) = (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
         let created = RegisterWindowMessageW(w!("TaskbarCreated"));
-        STATE.with(|s| *s.borrow_mut() = Some(State { list: Vec::new(), next: 0, open: OPENED.load(Ordering::Relaxed), at: POINT::default(), explorer: 0, band: None, created, soon: false }));
+        STATE.with(|s| *s.borrow_mut() = Some(State { list: Vec::new(), next: 0, open: OPENED.load(Ordering::Relaxed), at: POINT::default(), explorer: 0, band: None, created, soon: false, slow: false }));
         let Ok(host) = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, w!("Shell_TrayWnd"), None, WS_POPUP, 0, high - 48, wide, 48, None, None, Some(module.into()), None) else { return };
         // программы с меньшими правами тоже должны достучаться
         let _ = ChangeWindowMessageFilterEx(host, WM_COPYDATA, MSGFLT_ALLOW, None);
+        let _ = ChangeWindowMessageFilterEx(host, created, MSGFLT_ALLOW, None);
         HOST.store(host.0 as isize, Ordering::Relaxed);
         let own = band::make(host);
         with(|s| s.band = own);
-        stay_first(host);
+        stay_first(host, true);
         SetTimer(Some(host), TOP, 500, None);
         let _ = PostMessageW(Some(host), WAKE, WPARAM(0), LPARAM(0));
         let mut m = MSG::default();
         while GetMessageW(&mut m, None, 0, 0).as_bool() {
             DispatchMessageW(&m);
         }
+        listen(0);
         STATE.with(|s| *s.borrow_mut() = None);
         OWNERS.lock().unwrap().clear();
     }
@@ -458,6 +504,34 @@ mod tests {
         assert_eq!(size_of::<Notify>(), 964); // столько присылает shell32
         assert_eq!(size_of::<Where>(), 40);
         assert_eq!(text(&"Почта\r\n\r\n3 новых\0мусор".encode_utf16().collect::<Vec<_>>()), "Почта · 3 новых");
+    }
+
+    /// Панель этого компьютера прячется и показывается: `cargo test tray::tests::told -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn told() {
+        let Some(bar) = taskbar::main_bar() else { return println!("Проводника нет") };
+        let (tell, heard) = std::sync::mpsc::channel();
+        let _ = taskbar::BELL.set(tell);
+        unsafe {
+            let visible = IsWindowVisible(bar).as_bool();
+            listen(bar.0 as isize);
+            assert!(TOLD.load(Ordering::Relaxed), "Windows не согласилась");
+            for how in [SW_HIDE, SW_SHOWNA, SW_HIDE, SW_SHOWNA] {
+                let _ = ShowWindowAsync(bar, how);
+                let from = std::time::Instant::now();
+                let mut m = MSG::default();
+                while from.elapsed().as_millis() < 500 {
+                    while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
+                        DispatchMessageW(&m);
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+            }
+            listen(0);
+            let _ = ShowWindowAsync(bar, if visible { SW_SHOWNA } else { SW_HIDE });
+        }
+        assert_eq!(heard.try_iter().count(), 2, "показали дважды, спрятали дважды");
     }
 
     #[test]

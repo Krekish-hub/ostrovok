@@ -2,7 +2,7 @@
 use super::*;
 use crate::paint::Card;
 use crate::view::window::{calm, easy, eyes, late, quiet, still};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::mpsc::channel;
@@ -106,6 +106,8 @@ pub fn share<T>(f: impl FnOnce() -> T) -> T {
 /// Островок. Пока он жив, окно открыто; `drop` закрывает его и ждёт, пока поток закончит.
 pub struct Host {
     thread: Option<JoinHandle<()>>,
+    /// Место, о котором островок уже знает.
+    last: Cell<Option<Spot>>,
 }
 
 impl Host {
@@ -123,12 +125,15 @@ impl Host {
             LIVE.store(false, Ordering::Release);
             WINDOW.store(0, Ordering::Release);
         });
-        let host = Host { thread: Some(thread.ok()?) };
+        let host = Host { thread: Some(thread.ok()?), last: Default::default() };
         told.recv().unwrap_or(false).then_some(host)
     }
 
+    /// Зовётся раз в секунду и при переездах. Под игрой окна не видно, и ради того же места его поток не будим.
     pub fn place(&self, spot: Spot) {
-        hand(In::Place(spot));
+        if self.last.replace(Some(spot)) != Some(spot) || !spot.covered {
+            hand(In::Place(spot));
+        }
     }
 }
 
@@ -408,8 +413,9 @@ impl Isle {
     /// Зовётся раз в секунду: окно трогаем, только если что-то сменилось.
     fn place(&mut self, spot: Spot) {
         let new = self.spot != spot;
-        self.spot = spot;
-        if spot.covered {
+        // об игре говорят дважды: когда началась и когда кончилась
+        let game = std::mem::replace(&mut self.spot, spot).covered || spot.covered;
+        if game {
             self.strain.game = Some(Instant::now());
         }
         // прозрачность выключают в настройках Windows, пока островок работает

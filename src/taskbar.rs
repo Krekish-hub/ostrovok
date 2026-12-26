@@ -4,8 +4,8 @@
 use crate::{log, start, sys, tray, Msg};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, RecvTimeoutError};
-use std::sync::Mutex;
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tao::event_loop::EventLoopProxy;
 use windows::core::w;
@@ -19,6 +19,16 @@ pub enum Cmd {
     Hide(bool),
     /// Показать ненадолго: понадобились значки у часов.
     Peek,
+    /// Windows показала своё окно или открыла Проводник заново.
+    Look,
+}
+
+/// Сюда `tray` шлёт известия о панели Windows.
+pub static BELL: OnceLock<Sender<Cmd>> = OnceLock::new();
+
+/// Панель показалась: посмотреть на неё сейчас, а не по часам.
+pub fn look() {
+    let _ = BELL.get().map(|b| b.send(Cmd::Look));
 }
 
 /// Панель сейчас прячем мы. Замок не даёт спрятать её снова, пока программа закрывается.
@@ -161,6 +171,17 @@ fn away(dock: bool, over: bool, flyout: bool, gone: bool, since: Duration) -> bo
     (dock || !over && !flyout) && (gone || since > Duration::from_millis(1500))
 }
 
+/// Как часто смотреть на панель. `calm`: она спрятана, и край экрана ей не нужен; `told`: о её окне скажет сама Windows;
+/// `game`: на экране игра, и у края панель всё равно не покажем.
+fn pace(calm: bool, told: bool, game: bool) -> Duration {
+    Duration::from_millis(match (calm, told, game) {
+        (true, true, _) => 5000,
+        (true, false, false) => 400,
+        (_, _, true) => 1000,
+        _ => 80,
+    })
+}
+
 pub fn watch(_: EventLoopProxy<Msg>, commands: Receiver<Cmd>) {
     let mut said: Option<Instant> = None;
     let mut on = false;
@@ -170,7 +191,7 @@ pub fn watch(_: EventLoopProxy<Msg>, commands: Receiver<Cmd>) {
     let mut calm = false; // панель спрятана, и за краем экрана следить не нужно
     loop {
         // выключено: просто ждём и ничего не тратим
-        let pace = Duration::from_millis(if calm { 400 } else { 80 });
+        let pace = pace(calm, tray::TOLD.load(Ordering::Relaxed), peek.is_none() && crate::HIDDEN.load(Ordering::Relaxed));
         let cmd = if on { commands.recv_timeout(pace) } else { commands.recv().map_err(|_| RecvTimeoutError::Disconnected) };
         calm = false;
         match cmd {
@@ -193,7 +214,7 @@ pub fn watch(_: EventLoopProxy<Msg>, commands: Receiver<Cmd>) {
                     }
                 }
             }
-            Ok(Cmd::Peek) | Err(RecvTimeoutError::Timeout) => {}
+            Ok(Cmd::Peek | Cmd::Look) | Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return,
         }
         if !on {
@@ -251,6 +272,15 @@ pub fn watch(_: EventLoopProxy<Msg>, commands: Receiver<Cmd>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn paces() {
+        let ms = |calm, told, game| pace(calm, told, game).as_millis();
+        // курсор у края ждём часто, а спрятанную рядом с доком панель стережёт сама Windows
+        assert_eq!((ms(false, true, false), ms(true, true, false), ms(true, true, true)), (80, 5000, 5000));
+        // не взялась: смотрим сами, как раньше
+        assert_eq!((ms(true, false, false), ms(true, false, true), ms(false, false, true)), (400, 1000, 1000));
+    }
 
     #[test]
     fn leaving() {

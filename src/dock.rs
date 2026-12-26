@@ -1,6 +1,6 @@
 //! Нижняя панель вместо панели задач: какие окна открыты, какой программе они принадлежат,
 //! место внизу экрана (его по нашей заявке выделяет сама Windows) и область мыши.
-use crate::sys::Pace;
+use crate::sys::{away, Pace};
 use crate::{bar, start, tasks, tray, Hit};
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
@@ -93,7 +93,9 @@ pub fn watch_cursor() {
             continue;
         }
         let mut c = POINT::default();
+        let mut far = 0;
         if unsafe { GetCursorPos(&mut c) }.is_ok() {
+            far = [&AREA, &PET, &EDGE].iter().map(|a| away(c, &a.lock().unwrap())).min().unwrap_or(0);
             let moved = std::mem::replace(&mut was, c) != c;
             if moved {
                 tick();
@@ -113,7 +115,7 @@ pub fn watch_cursor() {
         if down.is_some() {
             sleep(Duration::from_millis(20)); // курсор ждёт у края
         } else {
-            pace.rest(c, 20);
+            pace.rest(c, 20, far);
         }
     }
 }

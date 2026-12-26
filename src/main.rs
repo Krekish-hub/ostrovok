@@ -191,9 +191,9 @@ fn aside() -> bool {
     cfg!(debug_assertions) && std::env::var("OSTROVOK_SIDE").is_ok_and(|v| v == "2")
 }
 
-/// Где островку стоять. None: экранов сейчас нет совсем.
-fn stand(window: &Window) -> Option<isle::Spot> {
-    let (m, covered) = monitor(window)?;
+/// Где островку стоять. None: экранов сейчас нет совсем. `on`: ответ `monitor`, он один на всех, кто живёт на этом экране.
+fn stand(on: Option<(Area, bool)>) -> Option<isle::Spot> {
+    let (m, covered) = on?;
     HIDDEN.store(covered, Ordering::Relaxed);
     let scale = zoom() * m.scale;
     let room = (m.w / 2 - (212.0 * scale) as i32).max(0);
@@ -227,8 +227,8 @@ fn catch_falls() {
 }
 
 /// Экран для нижней панели: тот же, что у островка.
-fn spot(window: &Window) -> Option<bar::Spot> {
-    monitor(window).map(|(m, covered)| bar::Spot { x: m.x, y: m.y, w: m.w, h: m.h, scale: m.scale, covered })
+fn spot(on: Option<(Area, bool)>) -> Option<bar::Spot> {
+    on.map(|(m, covered)| bar::Spot { x: m.x, y: m.y, w: m.w, h: m.h, scale: m.scale, covered })
 }
 
 /// Собирать значки у часов, если ещё не собираем.
@@ -336,7 +336,7 @@ fn main() {
     *SCREEN.lock().unwrap() = own.get("screen").and_then(Value::as_str).unwrap_or_default().into();
     set_zoom(isle::zoom(&own));
     // экранов может не быть совсем: ждём спрятанными, пока не появятся
-    let mut at = stand(&window).unwrap_or(isle::Spot { x: 960, y: 0, scale: 1.0, covered: true });
+    let mut at = stand(monitor(&window)).unwrap_or(isle::Spot { x: 960, y: 0, scale: 1.0, covered: true });
     let hit = Arc::new(Mutex::new(hit_area(&at, size)));
     let (brightness, wanted) = std::sync::mpsc::channel::<u32>();
     let (player, commands) = std::sync::mpsc::channel::<media::Cmd>();
@@ -346,6 +346,7 @@ fn main() {
     let (hider, hides) = std::sync::mpsc::channel::<taskbar::Cmd>();
     let (docker, docks) = std::sync::mpsc::channel::<dock::Cmd>();
     let _ = dock::BELL.set(docker.clone());
+    let _ = taskbar::BELL.set(hider.clone());
     let mut queues = Some((wanted, commands, files, updates, starts, hides, docks));
     let mut dock: Option<bar::Bar> = None;
     let mut keep = Value::Null; // закреплённые программы и вид для нижней панели
@@ -402,8 +403,10 @@ fn main() {
         }
         let Event::UserEvent(msg) = event else { return };
         let move_to = |at: &mut isle::Spot| {
-            *at = stand(&window).unwrap_or(isle::Spot { covered: true, ..*at });
+            let on = monitor(&window);
+            *at = stand(on).unwrap_or(isle::Spot { covered: true, ..*at });
             isle.iter().for_each(|i| i.place(*at));
+            on
         };
         match msg {
             // островок спрятан под игрой: предупреждение о заряде никто не увидит, через минуту придёт новое
@@ -437,18 +440,18 @@ fn main() {
             Msg::Reposition => {
                 log::alive();
                 wall::Wall::look(&mut wall);
-                move_to(&mut at);
+                let room = spot(move_to(&mut at));
                 let on = HIDDEN.load(Ordering::Relaxed);
                 if on != fullscreen {
                     fullscreen = on;
                     sys::METER.set((meter || beat || hear) && !on);
                 }
                 wid.iter().for_each(|w| w.cover(on));
-                if let (Some(p), Some(s)) = (&pal, spot(&window)) {
+                if let (Some(p), Some(s)) = (&pal, room) {
                     p.place(s, at.x);
                 }
                 *hit.lock().unwrap() = hit_area(&at, size);
-                if let (Some(d), Some(at)) = (&dock, spot(&window)) {
+                if let (Some(d), Some(at)) = (&dock, room) {
                     d.place(at);
                     collect(&proxy); // при быстром переключении возврат панели Windows мог остановить и новый сбор
                 }
@@ -500,11 +503,11 @@ fn main() {
                 }
                 "drag" => {
                     drag(&window, v["grab"].as_f64().unwrap_or(0.0) * zoom());
-                    move_to(&mut at);
+                    let room = spot(move_to(&mut at));
                     *hit.lock().unwrap() = hit_area(&at, size);
                     if v["end"] == true {
                         to_ui(json!({"t": "place", "x": SHIFT.load(Ordering::Relaxed), "screen": *SCREEN.lock().unwrap()}));
-                        if let (Some(d), Some(at)) = (&dock, spot(&window)) {
+                        if let (Some(d), Some(at)) = (&dock, room) {
                             d.place(at); // нижняя панель переезжает вместе с островком
                         }
                     }
@@ -560,7 +563,7 @@ fn main() {
                 // питомец на рабочем столе: просьбы островка ему и его новости островку
                 "roam" => {
                     let ask = main_proxy.clone();
-                    isle::roam::Host::hang(&mut pal, &v, spot(&window).map(|s| (s, at.x)), move |v| drop(ask.send_event(Msg::Ipc(v))));
+                    isle::roam::Host::hang(&mut pal, &v, spot(monitor(&window)).map(|s| (s, at.x)), move |v| drop(ask.send_event(Msg::Ipc(v))));
                 }
                 "pal" => to_ui(v),
                 // карточки на рабочем столе: просьбы островка им, а их просьбы островку и сторожам
@@ -606,7 +609,7 @@ fn main() {
                         }
                     } else if dock.is_none() {
                         // экранов сейчас нет совсем: ждёт спрятанной, пока не появятся
-                        let at = spot(&window).unwrap_or(bar::Spot { x: 0, y: 0, w: 1920, h: 1080, scale: 1.0, covered: true });
+                        let at = spot(monitor(&window)).unwrap_or(bar::Spot { x: 0, y: 0, w: 1920, h: 1080, scale: 1.0, covered: true });
                         let ask = main_proxy.clone();
                         dock = bar::Bar::open(at, keep.clone(), move |v| drop(ask.send_event(Msg::Ipc(v))));
                         quick::send(quick::Cmd::Net);
