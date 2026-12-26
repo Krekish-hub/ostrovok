@@ -653,6 +653,74 @@ pub fn probe() -> String {
 mod tests {
     use super::*;
 
+    /// Своя память, МБ, и какие библиотеки сейчас в процессе.
+    fn weight() -> (f32, Vec<String>) {
+        use windows::Win32::System::ProcessStatus::*;
+        unsafe {
+            let me = GetCurrentProcess();
+            let mut m = PROCESS_MEMORY_COUNTERS_EX { cb: size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32, ..Default::default() };
+            GetProcessMemoryInfo(me, &mut m as *mut _ as *mut PROCESS_MEMORY_COUNTERS, m.cb).unwrap();
+            let (mut all, mut need) = (vec![HMODULE::default(); 1024], 0);
+            EnumProcessModules(me, all.as_mut_ptr(), 8192, &mut need).unwrap();
+            let mut names: Vec<_> = all[..need as usize / 8].iter().map(|h| {
+                let mut n = [0u16; 260];
+                let len = GetModuleBaseNameW(me, Some(*h), &mut n) as usize;
+                String::from_utf16_lossy(&n[..len])
+            }).collect();
+            names.sort();
+            (m.PrivateUsage as f32 / 1048576.0, names)
+        }
+    }
+
+    /// Сколько весит оболочка Windows внутри нас: список программ, их значки и что остаётся, когда всё отпустили.
+    /// Второй замер: то же по одним путям к файлам, без списка, так значки берут события, полка и громкость.
+    #[test]
+    #[ignore = "замер, нужна настоящая Windows"]
+    fn weighs() {
+        let mut was = weight();
+        let mut say = |what: &str, t: Instant| {
+            let ms = t.elapsed().as_millis();
+            std::thread::sleep(Duration::from_millis(1500));
+            let now = weight();
+            let new: Vec<_> = now.1.iter().filter(|n| !was.1.contains(n)).cloned().collect();
+            println!("{what}: {ms} мс, память {:.1} МБ ({:+.1}), библиотек {} ({:+}) {}", now.0, now.0 - was.0, now.1.len(), now.1.len() as i32 - was.1.len() as i32, new.join(" "));
+            was = now;
+        };
+        std::thread::scope(|s| {
+            s.spawn(|| unsafe {
+                let t = Instant::now();
+                let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+                say("пусто", t);
+                if std::env::var_os("OSTROVOK_FILES").is_some() {
+                    let dir = sys::windows() + "\\System32\\";
+                    for n in ["notepad.exe", "mspaint.exe", "cmd.exe", "taskmgr.exe"] {
+                        let t = Instant::now();
+                        let got = by_path(&(dir.clone() + n)).map_or(0, |i| pixels(&i, &[80]).len());
+                        say(&format!("значок {n}, вышло {got}"), t);
+                    }
+                    CoUninitialize();
+                    return say("отпустили COM", t);
+                }
+                let t = Instant::now();
+                let all = apps().unwrap_or_default();
+                say(&format!("список, программ {}", all.len()), t);
+                let t = Instant::now();
+                let got = all.iter().filter(|a| !pixels(&a.item, &[80]).is_empty()).count();
+                say(&format!("значки, вышло {got}"), t);
+                let t = Instant::now();
+                let again = apps().unwrap_or_default().len();
+                say(&format!("список ещё раз, программ {again}"), t);
+                let t = Instant::now();
+                drop(all);
+                CoFreeUnusedLibrariesEx(0, None);
+                say("отпустили список", t);
+                let t = Instant::now();
+                CoUninitialize();
+                say("отпустили COM", t);
+            });
+        });
+    }
+
     #[test]
     fn pinned_come_first() {
         let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };

@@ -35,6 +35,13 @@ jobs:
       - name: Очередь кадров
         if: contains(github.event.head_commit.message, '[очередь]')
         run: cargo test --release --locked -- --ignored --nocapture --test-threads=1 paint::queue tray::tests::told
+      # «[оболочка]» в сообщении коммита: сколько памяти и библиотек остаётся в процессе после списка программ и значков
+      - name: Вес оболочки
+        if: contains(github.event.head_commit.message, '[оболочка]')
+        run: |
+          cargo test --release --locked -- --ignored --nocapture --exact start::tests::weighs
+          $env:OSTROVOK_FILES = 1
+          cargo test --release --locked -- --ignored --nocapture --exact start::tests::weighs
       - name: Снимки
         if: always()
         run: |
