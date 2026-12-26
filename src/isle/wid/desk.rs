@@ -40,6 +40,8 @@ const KEEP: SET_WINDOW_POS_FLAGS = SET_WINDOW_POS_FLAGS(SWP_NOMOVE.0 | SWP_NOSIZ
 const EDIT: f64 = 40.0;
 /// Как часто смотрим, не открылся ли стол, если часть карточек закрыта окнами: не о каждом окне Windows сообщает.
 const PEEK: f64 = 2.0;
+/// Столько никого не видно, и видеокарту отдаём совсем.
+const LONG: f64 = 300.0;
 /// Чаще этого карточка компьютера не меняется: датчики шлют раз в секунду, а глазу хватает половины.
 const LOAD: f64 = 1.9;
 /// Пружина карточки, которую несут: почти без отскока и сразу за курсором.
@@ -327,7 +329,7 @@ struct Sheet {
 struct Gear {
     card: Card,
     stage: IDCompositionDevice,
-    _screen: IDCompositionTarget,
+    screen: IDCompositionTarget,
     root: IDCompositionVisual,
     paints: Vec<(Paint, (u32, u32))>,
 }
@@ -340,8 +342,14 @@ impl Gear {
             let screen = stage.CreateTargetForHwnd(h, true)?;
             let root = stage.CreateVisual()?;
             screen.SetRoot(&root)?;
-            Ok(Gear { card, stage, _screen: screen, root, paints: Vec::new() })
+            Ok(Gear { card, stage, screen, root, paints: Vec::new() })
         }
+    }
+
+    /// Кисти долго не понадобятся: готовые листы остаются на столе, остальное драйвер отдаёт.
+    fn ease(&mut self) {
+        self.paints.iter().for_each(|p| p.0.trim());
+        self.paints.clear();
     }
 
     /// Кисть под масштаб, на листе которой поместится `size`.
@@ -392,6 +400,18 @@ impl Gear {
             // без соседа `false` значит поверх всех, `true`: под всеми
             self.root.AddVisual(&visual, !top, None)?;
             Ok(Sheet { face, visual, fog, size, scale, strip: None, put: None })
+        }
+    }
+}
+
+/// Пока композитору не сказали, что показывать больше нечего, он держит всю видеокарту: каждый сон под игрой
+/// оставлял бы за собой двадцать мегабайт.
+impl std::ops::Drop for Gear {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = self.root.RemoveAllVisuals();
+            let _ = self.screen.SetRoot(None);
+            let _ = self.stage.Commit();
         }
     }
 }
@@ -961,14 +981,7 @@ impl Desk {
             let _ = SetWindowPos(self.h, Some(HWND_BOTTOM), 0, 0, 0, 0, KEEP | SWP_SHOWWINDOW);
         }
         self.stack();
-        let long = if self.still { 0.0 } else { 0.35 };
-        for t in self.tiles.iter_mut().filter(|t| !t.gone && t.sheet.is_none() && t.face.since < self.now) {
-            // вернулись после игры: просто проступают на своих местах
-            (t.shown, t.dirty) = (true, true);
-            t.seen = Tw::at(0.0);
-            t.seen.go(self.now, 1.0, long, 0.0, EASE);
-        }
-        self.looks.push_front(self.now);
+        self.look();
     }
 
     /// Ловушки сразу над сценой.
@@ -995,12 +1008,18 @@ impl Desk {
             self.sink();
         }
         let held = self.carry.as_ref().filter(|c| c.moved && !c.left).map(|c| c.id);
+        let (now, long) = (self.now, if self.still { 0.0 } else { 0.35 });
         for t in self.tiles.iter_mut().filter(|t| !t.gone) {
             let id = t.slot.id;
             let seen = held == Some(id) || !shut && if quiet() { !self.blind.contains(&id) } else { open(&t.screen, t.area()) };
             if seen && !t.shown {
                 // пока её не видели, время шло: рисуем сразу как есть
                 t.dirty = true;
+                if t.sheet.is_none() && t.face.since < now {
+                    // вернулись после игры или долгой работы: проступает на своём месте
+                    t.seen = Tw::at(0.0);
+                    t.seen.go(now, 1.0, long, 0.0, EASE);
+                }
             }
             if !seen {
                 t.rest();
@@ -1009,11 +1028,11 @@ impl Desk {
         }
         let bare = self.tiles.iter().all(|t| !t.shown);
         self.hidden = bare.then(|| self.hidden.unwrap_or(self.now));
-        if bare && self.hidden.is_some_and(|t| self.now - t > 60.0) {
-            // минуту никого не видно: кисти не нужны, готовые листы остаются
-            if let Some(g) = &mut self.gear {
-                g.paints.clear();
-            }
+        match self.hidden.map_or(0.0, |t| now - t) {
+            // давно никого не видно: видеокарта целиком не нужна
+            LONG.. => self.drop_gear(),
+            60.0.. => self.gear.iter_mut().for_each(Gear::ease),
+            _ => {}
         }
     }
 
@@ -1082,6 +1101,9 @@ impl Desk {
     /// Двигает и рисует всё, что пора. Ответ: когда прийти снова.
     fn step(&mut self, dt: f32) -> Result<Next> {
         let now = self.now;
+        if self.tiles.iter().all(|t| !t.shown && !t.gone) {
+            return Ok(Next::Sleep(self.wait()));
+        }
         if self.gear.is_none() {
             if now - self.failed < 2.0 {
                 return Ok(Next::Sleep(500));
@@ -1691,12 +1713,14 @@ impl Desk {
             one["sheet"] = json!(t.sheet.as_ref().map(|s| [s.size.0, s.size.1]));
             one["by"] = json!(t.face.by);
             one["bars"] = json!(t.face.bars);
-            one["busy"] = json!([t.rolls, t.face.ui.busy(), t.face.edit.busy(self.now), t.face.rolls.iter().any(|r| r.busy(self.now)), t.face.went(self.now), t.tone.2.busy(self.now)]);
+            // обои и питомец должны принимать карточку за рабочий стол
+            one["desk"] = json!(on_desk(under((a.left + a.right) / 2, (a.top + a.bottom) / 2)));
             one["hits"] = t.face.ui.hits.iter().map(|h| json!([h.1 .1, h.1 .2])).collect();
             one
         }).collect();
         let all = json!({"tiles": tiles, "count": self.count, "sent": self.sent, "edit": self.edit.is_some(), "asleep": self.asleep, "gear": self.gear.is_some(), "paints": self.gear.as_ref().map_or(0, |g| g.paints.len()), "moving": self.moving,
             "wants": [self.wants.0, self.wants.1], "nest": self.carry.as_ref().and_then(|c| c.to.as_ref()).map(|t| json!([t.0.name, t.1 .0, t.1 .1])), "root": [self.root.0, self.root.1], "light": self.light, "scene": rect(self.h), "wait": self.wait(),
+            "load": self.feed.load, "timer": self.feed.timer.is_some(), "notes": self.feed.notes.len(), "aside": on_desk(under(self.root.0 + 3, self.root.1 + 3)),
             "visible": unsafe { IsWindowVisible(self.h).as_bool() }, "clicks": unsafe { GetWindowLongPtrW(self.h, GWL_EXSTYLE) } & WS_EX_TRANSPARENT.0 as isize == 0, "songs": self.feed.song.as_ref().map(|s| s.place(unix()))});
         let _ = std::fs::write(to, all.to_string());
     }
