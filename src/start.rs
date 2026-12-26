@@ -672,8 +672,32 @@ mod tests {
         }
     }
 
+    /// Из чего своя память: отдельные куски (кучи, стеки) и правленые страницы библиотек, МБ.
+    fn parts() -> (f32, f32) {
+        use windows::Win32::System::Memory::*;
+        let (mut at, mut heaps) = (0usize, 0usize);
+        let mut m = MEMORY_BASIC_INFORMATION::default();
+        while unsafe { VirtualQuery(Some(at as *const c_void), &mut m, size_of_val(&m)) } > 0 {
+            if m.State == MEM_COMMIT && m.Type == MEM_PRIVATE {
+                heaps += m.RegionSize;
+            }
+            at = m.BaseAddress as usize + m.RegionSize;
+        }
+        let heaps = heaps as f32 / 1048576.0;
+        (heaps, weight().0 - heaps)
+    }
+
+    /// Попросить кучи отдать пустые страницы.
+    fn squeeze() {
+        use windows::Win32::System::Memory::*;
+        #[repr(C)]
+        struct Info(u32, u32);
+        let i = Info(1, 0);
+        let _ = unsafe { HeapSetInformation(None, HeapOptimizeResources, Some(&i as *const _ as _), size_of::<Info>()) };
+    }
+
     /// Сколько весит оболочка Windows внутри нас: список программ, их значки и что остаётся, когда всё отпустили.
-    /// Второй замер: то же по одним путям к файлам, без списка, так значки берут события, полка и громкость.
+    /// `OSTROVOK_FILES`: то же по одним путям к файлам, без списка, так значки берут события, полка и громкость.
     #[test]
     #[ignore = "замер, нужна настоящая Windows"]
     fn weighs() {
@@ -681,9 +705,9 @@ mod tests {
         let mut say = |what: &str, t: Instant| {
             let ms = t.elapsed().as_millis();
             std::thread::sleep(Duration::from_millis(1500));
-            let now = weight();
+            let (now, (heaps, books)) = (weight(), parts());
             let new: Vec<_> = now.1.iter().filter(|n| !was.1.contains(n)).cloned().collect();
-            println!("{what}: {ms} мс, память {:.1} МБ ({:+.1}), библиотек {} ({:+}) {}", now.0, now.0 - was.0, now.1.len(), now.1.len() as i32 - was.1.len() as i32, new.join(" "));
+            println!("{what}: {ms} мс, память {:.1} МБ ({:+.1}): кучи {heaps:.1}, библиотеки {books:.1}. Библиотек {} ({:+}) {}", now.0, now.0 - was.0, now.1.len(), now.1.len() as i32 - was.1.len() as i32, new.join(" "));
             was = now;
         };
         std::thread::scope(|s| {
@@ -693,32 +717,42 @@ mod tests {
                 say("пусто", t);
                 if std::env::var_os("OSTROVOK_FILES").is_some() {
                     let dir = sys::windows() + "\\System32\\";
-                    for n in ["notepad.exe", "mspaint.exe", "cmd.exe", "taskmgr.exe"] {
+                    let store = "shell:AppsFolder\\windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel";
+                    for path in [dir.clone() + "notepad.exe", dir.clone() + "mspaint.exe", dir + "taskmgr.exe", store.into(), store.into()] {
                         let t = Instant::now();
-                        let got = by_path(&(dir.clone() + n)).map_or(0, |i| pixels(&i, &[80]).len());
-                        say(&format!("значок {n}, вышло {got}"), t);
+                        let got = by_path(&path).map_or(0, |i| pixels(&i, &[80]).len());
+                        say(&format!("значок {}, вышло {got}", stem(&path)), t);
                     }
-                    CoUninitialize();
-                    return say("отпустили COM", t);
+                    return;
                 }
                 let t = Instant::now();
                 let all = apps().unwrap_or_default();
                 say(&format!("список, программ {}", all.len()), t);
+                let draw = |all: &[App]| all.iter().filter(|a| !pixels(&a.item, &[80]).is_empty()).count();
+                let (few, rest) = all.split_at(all.len().min(20));
+                for (what, list) in [("первые", few), ("остальные", rest), ("первые ещё раз", few), ("остальные ещё раз", rest)] {
+                    let t = Instant::now();
+                    let got = draw(list);
+                    say(&format!("значки, {what}, вышло {got}"), t);
+                }
                 let t = Instant::now();
-                let got = all.iter().filter(|a| !pixels(&a.item, &[80]).is_empty()).count();
-                say(&format!("значки, вышло {got}"), t);
-                let t = Instant::now();
-                let again = apps().unwrap_or_default().len();
-                say(&format!("список ещё раз, программ {again}"), t);
+                squeeze();
+                say("попросили кучи ужаться", t);
                 let t = Instant::now();
                 drop(all);
                 CoFreeUnusedLibrariesEx(0, None);
-                say("отпустили список", t);
+                squeeze();
+                say("отпустили список и попросили снова", t);
                 let t = Instant::now();
                 CoUninitialize();
+                squeeze();
                 say("отпустили COM", t);
             });
         });
+        // во что обойдётся короткий помощник: сам запуск процесса
+        let t = Instant::now();
+        let ok = std::process::Command::new(std::env::current_exe().unwrap()).args(["--list", "--exact", "нет такого"]).output().is_ok();
+        println!("запуск процесса {} мс, вышло {ok}", t.elapsed().as_millis());
     }
 
     #[test]
