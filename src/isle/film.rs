@@ -59,6 +59,31 @@ fn forecast() -> Value {
         "days": [{"d": 5, "max": -9, "min": -14, "code": 71}, {"d": 6, "max": 0, "min": -3, "code": 0}, {"d": 0, "max": 2, "min": -3, "code": 61}, {"d": 1, "max": 3, "min": -1, "code": 3}]})
 }
 
+/// Дата и градусы при наведении стоят на месте, какие бы проценты ни были рядом и когда бы ни пришёл прогноз.
+#[test]
+fn peek_stands() {
+    let Some(mut f) = Film::new("peek", json!({"pet": true, "pet.id": "cat", "sky": {"on": true, "auto": true}, "rings": ["cpu", "ram"]})) else { return };
+    f.i.fixed = Moment::of("2026-12-27T14:05:00");
+    f.i.tick();
+    f.tell(json!({"t": "sky", "state": "wait"}));
+    f.tell(json!({"t": "hover", "on": true}));
+    let mut all = Vec::new();
+    for (n, cpu) in [3, 9, 12, 47, 100, 8].into_iter().enumerate() {
+        if n == 2 {
+            f.tell(forecast());
+        }
+        if n == 4 {
+            let mut warm = forecast();
+            warm["v"] = json!(3);
+            f.tell(warm);
+        }
+        f.tell(json!({"t": "sys", "cpu": cpu, "ram": 50}));
+        f.shot(&format!("{n}-{cpu}"));
+        all.push(f.i.ui.seen(Key(Part::Home, "date", 0), 0));
+    }
+    assert!(all[0] > 0.0 && all.iter().all(|x| *x == all[0]), "дата вздрагивает: {all:?}");
+}
+
 /// Островок, на котором есть всё: музыка, погода, датчики, буфер, заметки.
 fn rich(name: &'static str) -> Option<Film> {
     let rich = json!({"pet": true, "pet.id": "cat", "sky": {"on": true, "auto": true}, "clip": true, "shot": true, "hours": true, "jot": true, "focus": true, "wall": {"id": "waves", "tone": 1}, "rings": ["cpu", "ram", "batt"]});

@@ -389,22 +389,31 @@ impl Isle {
         }
     }
 
-    /// Градусы рядом с датой: ширина вместе с рисунком и насколько они уже проявились. Дата подвигается плавно.
-    pub(super) fn sky_brief(&self, p: &mut Paint) -> Option<(String, f32, f32)> {
-        let t = deg(self.sky_now()?.v);
-        let w = p.exact(&t, TEXT) + 21.0;
-        Some((t, w, (self.sky_seen() * 2.0).min(1.0)))
+    /// Градусы рядом с датой и место под них вместе с рисунком. Место одно и то же для любых чисел и пока прогноза
+    /// ещё ждём: дата рядом не двигается, что бы ни пришло.
+    pub(super) fn sky_brief(&self, p: &mut Paint) -> Option<(String, f32)> {
+        let t = match self.sky_now() {
+            Some(n) => deg(n.v),
+            None if self.sky_on() && self.sky.mood == Mood::Wait => String::new(),
+            None => return None,
+        };
+        let w = p.exact(&t, TEXT).max(p.exact("−20°", TEXT)) + 21.0;
+        Some((t, w))
     }
 
     pub(super) fn sky_mark(&self, p: &mut Paint, (x, y): (f32, f32), by: f32, t: &str) {
+        let (was, seen) = (p.alpha, if self.sky_now().is_some() { self.sky_seen() } else { 0.0 });
+        if seen < 1.0 {
+            p.alpha = was * (1.0 - seen);
+            p.fill(r(x + 1.0, y + by - 7.0, 14.0, 14.0), 7.0, FILL);
+            p.fill(r(x + 21.0, y + by - 4.0, 22.0, 8.0), 4.0, FILL);
+        }
         if let Some(n) = self.sky_now() {
-            let was = p.alpha;
-            // сначала дата освобождает место, потом на нём проявляются градусы
-            p.alpha *= (self.sky_seen() * 2.0 - 1.0).max(0.0);
+            p.alpha = was * seen;
             glyph(p, n.code, n.day, (x + 8.0, y + by), 18.0, None);
             p.drift(t, TEXT, r(x + 21.0, y - 10.0, 60.0, 20.0), by, DIM);
-            p.alpha = was;
         }
+        p.alpha = was;
     }
 
     /// Строка в «Обзоре», высотой 30.

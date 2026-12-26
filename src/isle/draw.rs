@@ -490,7 +490,8 @@ impl Isle {
             let w = wide(p, &t, LARGE);
             p.drift(&t, LARGE, r(right - 23.0 - w, y - 10.0 - lift(LARGE), w + 20.0, 20.0), by, INK);
             ring(p, (right - 8.0, y + by), self.ring.0.x(now) / 100.0 * part, self.ring.1);
-            w + 23.0
+            // место всегда под «100%»: иначе от «9» к «10» дата рядом вздрагивала бы
+            w.max(wide(p, "100%", LARGE)) + 23.0
         };
         let by = rise(p, 0.09);
         let room = right - left - clock - tail;
@@ -500,9 +501,15 @@ impl Isle {
         let w = p.exact(date, TEXT);
         // рядом с датой градусы, если им есть место: с таймером его нет
         let sky = self.sky_brief(p).filter(|s| self.timer.is_none() && w + 10.0 + s.1 < room - 12.0);
-        let x = left + clock + (room - w - sky.as_ref().map_or(0.0, |s| (s.1 + 10.0) * s.2)) / 2.0;
+        let x = left + clock + (room - w - sky.as_ref().map_or(0.0, |s| s.1 + 10.0)) / 2.0;
+        // сменилось само наполнение (погоду выключили, начался новый день): переезжает плавно
+        let key = ui::Key(ui::Part::Home, "date", 0);
+        if went < 0.1 {
+            self.ui.put(key, 0, x);
+        }
+        let x = self.ui.tw(key, 0, x, 0.35, OUT);
         p.drift(date, TEXT, r(x, y - 10.0, w + 20.0, 20.0), by, if feast.is_some() { INK } else { DIM });
-        if let Some((t, ..)) = sky {
+        if let Some((t, _)) = sky {
             self.sky_mark(p, (x + w + 10.0, y), by, &t);
         }
         p.alpha = was;
