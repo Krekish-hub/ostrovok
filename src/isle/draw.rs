@@ -371,7 +371,7 @@ impl Isle {
                 Tab::Timer => self.timer_page(p, a),
                 Tab::Shelf => self.shelf_page(p, a),
                 Tab::Notes => self.notes_page(p, a),
-                Tab::Settings | Tab::Look | Tab::Wall | Tab::Dock | Tab::Alerts | Tab::Report => self.knobs_page(p, t, a),
+                Tab::Settings | Tab::Look | Tab::Wall | Tab::Dock | Tab::Alerts | Tab::Report | Tab::Sets => self.knobs_page(p, t, a),
                 Tab::Pet => self.pet_page(p, a),
                 Tab::Rings => self.rings_page(p, a),
                 Tab::Sky => self.sky_page(p, a),

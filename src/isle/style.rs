@@ -13,7 +13,7 @@ const MARK: &str = "вид островка";
 const MOST: u64 = 64 * 1024;
 
 /// Из чего состоит вид: сколько вариантов у каждой настройки. Размера нет: он зависит от экрана.
-const LOOK: [(&str, u64); 6] = [("bg", 7), ("acc", 7), ("form", 2), ("round", 2), ("light", 3), ("move", 3)];
+pub(super) const LOOK: [(&str, u64); 6] = [("bg", 7), ("acc", 7), ("form", 2), ("round", 2), ("light", 3), ("move", 3)];
 
 pub fn is(path: &str) -> bool {
     path.to_lowercase().ends_with(EXT)
@@ -43,11 +43,13 @@ pub fn open(path: &str) -> Value {
     }
 }
 
-/// Оставляет только то, что умеем сами.
+/// Вид из файла: только наш и только то, что умеем.
 fn clean(v: &Value) -> Option<Value> {
-    if v["это"] != MARK {
-        return None;
-    }
+    if v["это"] == MARK { sift(v) } else { None }
+}
+
+/// Оставляет только то, что умеем сами. Через это же сито проходят и темы из настроек, см. `looks.rs`.
+pub(super) fn sift(v: &Value) -> Option<Value> {
     let mut new = json!({});
     for (k, all) in LOOK {
         if let Some(n) = v["look"][k].as_u64().filter(|n| *n < all) {
@@ -74,7 +76,7 @@ fn clean(v: &Value) -> Option<Value> {
 
 impl Isle {
     /// Как всё выглядит сейчас.
-    fn style_now(&self) -> Value {
+    pub(super) fn style_now(&self) -> Value {
         let (look, dock) = (self.whole("look"), self.whole("dock"));
         let look: Map<_, _> = LOOK.iter().map(|(k, _)| (k.to_string(), if look[k].is_null() { json!(0) } else { look[k].clone() })).collect();
         json!({
@@ -101,7 +103,13 @@ impl Isle {
         if v["bad"] == true {
             return self.updated(t!("Вид не прочитался", "Couldn’t read the look"), t!("Нужен файл, который собрал островок", "It takes a file made by Ostrovok"), Mode::Torn, 6.0);
         }
-        let (was, new) = (self.style_now(), &v["v"]);
+        let name = v["name"].as_str().filter(|n| !n.is_empty()).unwrap_or(t!("Из файла", "From a file")).to_string();
+        self.style_put(&v["v"], &name);
+    }
+
+    /// Надеть и предложить вернуть, как было.
+    pub(super) fn style_put(&mut self, new: &Value, name: &str) {
+        let was = self.style_now();
         self.style_wear(new);
         if self.style_now() == was {
             return self.updated(t!("Такой вид уже стоит", "This look is already on"), t!("Менять нечего", "Nothing to change"), Mode::Torn, 5.0);
@@ -110,8 +118,7 @@ impl Isle {
         if self.pops.was.is_null() || self.pop != Some(Update) {
             self.pops.was = was;
         }
-        let name = v["name"].as_str().filter(|n| !n.is_empty()).unwrap_or(t!("Из файла", "From a file")).to_string();
-        self.updated(t!("Новый вид", "New look"), &name, Mode::Look, 20.0);
+        self.updated(t!("Новый вид", "New look"), name, Mode::Look, 20.0);
     }
 
     /// Вернуть, как было до файла.
@@ -121,7 +128,7 @@ impl Isle {
         self.unpop();
     }
 
-    fn style_wear(&mut self, v: &Value) {
+    pub(super) fn style_wear(&mut self, v: &Value) {
         let mix = |mut all: Value, new: &Value| {
             new.as_object().into_iter().flatten().for_each(|(k, v)| all[k] = v.clone());
             all
@@ -145,6 +152,7 @@ impl Isle {
         if v["wall"].is_object() && wall != self.whole("wall") {
             self.ask(json!({"t": "wall", "id": wall["id"], "tone": wall["tone"], "calm": wall["calm"]}));
             self.store("wall", wall);
+            self.wall_sing();
         }
         self.dress_up(true);
         self.share();

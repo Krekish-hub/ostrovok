@@ -184,10 +184,43 @@ fn lyrics(name: &'static str) -> Option<Vec<String>> {
     }
     f.i.frame(true)?;
     f.i.p.as_ref()?.dump(&format!("{name}-words-free"));
+    // кнопки внизу: курсор над страницей, и ничего само не уходит
+    let tools = |f: &mut Film, name: &str| {
+        f.i.hover = true;
+        f.i.words_near();
+        [4, 5].into_iter().for_each(|k| f.i.never(Due::Own(Part::Words, k)));
+        f.shot(name);
+    };
+    let tap = |f: &mut Film, key: &'static str| f.i.words_click(Key(Part::Words, key, 0));
+    f.tell(song(65));
+    tools(&mut f, "words-tools");
+    (0..3).for_each(|_| tap(&mut f, "bar.late"));
+    tools(&mut f, "words-late");
+    (0..40).for_each(|_| tap(&mut f, "bar.early"));
+    tools(&mut f, "words-most");
+    for (n, (at, of, end)) in [(2, 10, false), (1, 5, true), (1, 1, true)].into_iter().enumerate() {
+        tap(&mut f, "bar.other");
+        tools(&mut f, "words-other");
+        let id = f.i.words_report()["n"].clone();
+        f.tell(json!({"t": "words", "n": id, "state": "ok", "list": list, "at": at, "of": of, "end": end}));
+        tools(&mut f, &format!("words-other-{n}"));
+        f.i.words_due(5);
+    }
+    tap(&mut f, "bar.other");
+    f.run();
+    let id = f.i.words_report()["n"].clone();
+    f.tell(json!({"t": "words", "n": id, "state": "net"}));
+    tools(&mut f, "words-other-net");
+    f.i.words_due(5);
     for (what, list) in [("plain", json!((0..14).map(|n| json!([0, if n % 5 == 4 { "" } else { verse(n) }])).collect::<Vec<_>>())), ("still", json!(null)), ("none", json!(null)), ("net", json!(null))] {
         tell(&mut f, what, list);
         f.shot(&format!("words-{what}"));
+        if what == "plain" {
+            f.i.words_scroll(-3000.0);
+            tools(&mut f, "words-plain-end");
+        }
     }
+    f.i.hover = false;
     f.i.show(Tab::Music);
     f.shot("words-door");
     // в покое
@@ -242,6 +275,50 @@ fn knobs(name: &'static str) -> Option<Vec<String>> {
         f.i.knobs_key(VK_A, true, false);
         q.encode_utf16().for_each(|c| f.i.knobs_letter(c));
         f.shot(&format!("knobs-find-{n}"));
+    }
+    Some(f.cut)
+}
+
+/// Темы: карточки, примерка, своё имя, вечером другая.
+fn themes(name: &'static str) -> Option<Vec<String>> {
+    let mut f = rich(name)?;
+    f.i.jot_away();
+    let tap = |f: &mut Film, key: &'static str, n: usize| f.i.options_click(Key(Part::Options, key, n));
+    f.i.show(Tab::Look);
+    f.i.show(Tab::Sets);
+    f.shot("sets");
+    // надеты по очереди: видно, как на островке смотрится каждая
+    for n in 0..11 {
+        tap(&mut f, "set", n);
+        f.i.ui.over = Some(Key(Part::Options, "set", n));
+        f.shot(&format!("sets-{n}"));
+    }
+    // играет песня с красной обложкой: «В такт музыке» берёт её цвет
+    f.i.wall_dress(0xd23a2cff);
+    f.shot("sets-cover");
+    tap(&mut f, "set", 2);
+    for (k, n) in [("bg", 2), ("acc", 4), ("round", 1)] {
+        tap(&mut f, k, n);
+    }
+    tap(&mut f, "set.new", 0);
+    tap(&mut f, "tone", 1);
+    tap(&mut f, "set.new", 0);
+    tap(&mut f, "wall", 0);
+    f.shot("sets-own");
+    tap(&mut f, "set.bin", 11);
+    f.i.scrolled(Key(Part::Options, "list", 0), -260.0);
+    f.shot("sets-gone");
+    tap(&mut f, "set.name", 12);
+    f.shot("sets-name");
+    tap(&mut f, "dusk", 0);
+    f.i.scrolled(Key(Part::Options, "list", 0), -3000.0);
+    f.shot("sets-dusk");
+    f.i.show(Tab::Start);
+    f.shot("sets-start");
+    for (n, q) in ["тема", "theme", "ночной"].into_iter().enumerate() {
+        f.i.launch_key(VK_A, true, false);
+        q.encode_utf16().for_each(|c| f.i.launch_letter(c));
+        f.shot(&format!("sets-find-{n}"));
     }
     Some(f.cut)
 }
@@ -301,6 +378,11 @@ fn fits(all: fn(&'static str) -> Option<Vec<String>>) {
 #[test]
 fn lyrics_fit() {
     fits(lyrics);
+}
+
+#[test]
+fn themes_fit() {
+    fits(themes);
 }
 
 #[test]

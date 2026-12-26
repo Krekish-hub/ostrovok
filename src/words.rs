@@ -18,6 +18,8 @@ const LONG: Duration = Duration::from_secs(20);
 const HUSH: u64 = 60;
 /// Сколько песен помним.
 const KEPT: usize = 24;
+/// Сколько вариантов слов держим для одной песни.
+const VARY: usize = 10;
 /// Насколько может отличаться длина песни, чтобы строки не разошлись с музыкой.
 const NEAR: f64 = 3.0;
 
@@ -41,15 +43,80 @@ enum Found {
     Plain(Vec<String>),
     /// Музыка без слов.
     Still,
-    None,
+}
+
+/// Всё, что знаем о словах песни.
+#[derive(Clone, Default, PartialEq, Debug)]
+struct Deck {
+    /// Варианты, лучшие первыми. Пусто: слов в базе нет.
+    list: Vec<Found>,
+    /// Какой показываем: человек мог выбрать не первый.
+    at: usize,
+    /// Поиск уже спрашивали, новых вариантов не будет.
+    whole: bool,
+}
+
+impl Deck {
+    /// Есть ли за нынешним ещё один, о котором уже знаем.
+    fn more(&self) -> bool {
+        self.at + 1 < self.list.len()
+    }
+
+    /// К следующему варианту, а от последнего снова к первому. true: варианты кончились.
+    fn turn(&mut self) -> bool {
+        self.at = if self.more() { self.at + 1 } else { 0 };
+        self.at == 0
+    }
+
+    /// Добавить найденное поиском. Нынешний вариант остаётся первым, за ним те, где слова другие.
+    fn join(&mut self, more: Vec<Found>) {
+        for f in more {
+            // музыка без слов вместо слов никому не нужна
+            if self.list.is_empty() || f != Found::Still && !self.list.iter().any(|o| o.covers(&f)) {
+                self.list.push(f);
+            }
+        }
+        let Some(first) = self.list.first().map(Found::text) else { return };
+        self.list[1..].sort_by_key(|f| f.text() == first);
+        self.list.truncate(VARY);
+        self.whole = true;
+    }
+}
+
+impl Found {
+    /// Все слова подряд, без знаков и больших букв.
+    fn text(&self) -> String {
+        match self {
+            Found::Sync(l) => l.iter().map(|l| bare(&l.1)).collect(),
+            Found::Plain(l) => l.iter().map(|l| bare(l)).collect(),
+            _ => String::new(),
+        }
+    }
+
+    /// В `other` ничего нового: те же слова, а время строк то же или его нет.
+    fn covers(&self, other: &Found) -> bool {
+        let close = match (self, other) {
+            (Found::Sync(a), Found::Sync(b)) => a.len() == b.len() && a.iter().zip(b).all(|(a, b)| (a.0 - b.0).abs() < 0.5),
+            (_, Found::Sync(_)) => false,
+            _ => true,
+        };
+        close && self.text() == other.text()
+    }
+}
+
+struct Want {
+    n: u64,
+    song: Song,
+    /// «Не те слова»: нужен следующий вариант.
+    other: bool,
 }
 
 #[derive(Default)]
 struct Desk {
-    /// Последняя просьба: её номер и песня.
-    want: Option<(u64, Song)>,
+    /// Последняя просьба.
+    want: Option<Want>,
     busy: bool,
-    kept: Vec<(Song, Found)>,
+    kept: Vec<(Song, Deck)>,
     hush: Option<Instant>,
 }
 
@@ -60,7 +127,7 @@ pub fn asked(v: &Value) {
     let t = |k: &str| v[k].as_str().unwrap_or("").to_string();
     let song = Song { title: t("title"), artist: t("artist"), dur: v["dur"].as_f64().unwrap_or(0.0).round() };
     let mut d = DESK.lock().unwrap();
-    d.want = Some((v["n"].as_u64().unwrap_or(0), song));
+    d.want = Some(Want { n: v["n"].as_u64().unwrap_or(0), song, other: v["other"] == true });
     if d.busy {
         return;
     }
@@ -72,28 +139,24 @@ pub fn asked(v: &Value) {
 
 fn work() {
     loop {
-        let (n, song, had, hush) = {
+        let (Want { n, song, other }, had, hush) = {
             let mut d = DESK.lock().unwrap();
-            let Some((n, song)) = d.want.take() else {
+            let Some(want) = d.want.take() else {
                 d.busy = false;
                 return;
             };
-            let had = d.kept.iter().find(|k| k.0 == song).map(|k| k.1.clone());
-            (n, song, had, d.hush.is_some_and(|t| Instant::now() < t))
+            let had = d.kept.iter().find(|k| k.0 == want.song).map(|k| k.1.clone());
+            (want, had, d.hush.is_some_and(|t| Instant::now() < t))
         };
-        let found = match had {
-            Some(f) => Ok(f),
-            None if hush => Err(None),
-            None => look(&song),
-        };
+        let found = answer(had, other, |deck| if hush { Err(None) } else { look(&song, deck) });
         let mut d = DESK.lock().unwrap();
         match &found {
-            Ok(f) => {
+            Ok((deck, _)) => {
                 d.kept.retain(|k| k.0 != song);
                 if d.kept.len() >= KEPT {
                     d.kept.remove(0);
                 }
-                d.kept.push((song, f.clone()));
+                d.kept.push((song, deck.clone()));
             }
             Err(Some(wait)) => d.hush = Some(Instant::now() + Duration::from_secs((*wait).clamp(HUSH, 3600))),
             Err(None) => {}
@@ -103,41 +166,61 @@ fn work() {
     }
 }
 
-/// Ответ островку. None: база не ответила.
-fn told(n: u64, found: Option<Found>) -> Value {
-    let (state, list) = match found {
-        Some(Found::Sync(l)) => ("ok", json!(l)),
-        Some(Found::Plain(l)) => ("plain", json!(l.into_iter().map(|t| (0.0, t)).collect::<Vec<_>>())),
-        Some(Found::Still) => ("still", Value::Null),
-        Some(Found::None) => ("none", Value::Null),
-        None => ("net", Value::Null),
+/// Что показать: из памяти, а если там не хватает, спросив базу через `ask`. true: варианты кончились, снова первый.
+fn answer(had: Option<Deck>, other: bool, ask: impl Fn(Deck) -> Result<Deck, Option<u64>>) -> Result<(Deck, bool), Option<u64>> {
+    let mut deck = match had {
+        Some(d) => d,
+        None => ask(Deck::default())?,
     };
-    json!({"t": "words", "n": n, "state": state, "list": list})
+    if other && !deck.more() && !deck.whole {
+        deck = ask(deck)?;
+    }
+    let end = other && deck.turn();
+    Ok((deck, end))
 }
 
-/// Сначала сама песня, а если её нет или в ней нет времени, похожие. Err: ответа нет, внутри просьба подождать столько секунд.
-fn look(song: &Song) -> Result<Found, Option<u64>> {
+/// Ответ островку. None: база не ответила.
+fn told(n: u64, found: Option<(Deck, bool)>) -> Value {
+    let Some((deck, end)) = found else { return json!({"t": "words", "n": n, "state": "net", "list": null}) };
+    let (state, list) = match deck.list.get(deck.at) {
+        Some(Found::Sync(l)) => ("ok", json!(l)),
+        Some(Found::Plain(l)) => ("plain", json!(l.iter().map(|t| (0.0, t)).collect::<Vec<_>>())),
+        Some(Found::Still) => ("still", Value::Null),
+        None => ("none", Value::Null),
+    };
+    json!({"t": "words", "n": n, "state": state, "list": list, "at": deck.at + 1, "of": deck.list.len(), "end": end})
+}
+
+/// Сначала сама песня, а если её нет или в ней нет времени, похожие. В `deck` что-то уже есть: его не хватило, нужны похожие.
+/// Err: ответа нет, внутри просьба подождать столько секунд.
+fn look(song: &Song, mut deck: Deck) -> Result<Deck, Option<u64>> {
     let (title, artist) = clean(&song.title, &song.artist);
     if title.is_empty() || artist.is_empty() {
-        return Ok(Found::None);
+        return Ok(Deck { whole: true, ..deck });
     }
     let part = |t: &str| Uri::EscapeComponent(&HSTRING::from(t)).map(|t| t.to_string()).unwrap_or_default();
     let who = format!("track_name={}&artist_name={}", part(&title), part(&artist));
-    let mut first = Found::None;
-    if (1.0..=3600.0).contains(&song.dur) {
-        first = fetch(&format!("{URL}get?{who}&duration={}", song.dur))?.map_or(Found::None, |v| read(&v, true));
-        if matches!(first, Found::Sync(_) | Found::Still) {
-            return Ok(first);
+    let more = !deck.list.is_empty();
+    if !more && (1.0..=3600.0).contains(&song.dur) {
+        deck.list.extend(fetch(&format!("{URL}get?{who}&duration={}", song.dur))?.and_then(|v| read(&v, true)));
+        if matches!(deck.list[..], [Found::Sync(_) | Found::Still]) {
+            return Ok(deck);
         }
     }
     let all = match fetch(&format!("{URL}search?{who}")) {
         Ok(v) => v.unwrap_or_default(),
         // слова без времени уже есть: они лучше, чем ничего
-        Err(_) if first != Found::None => return Ok(first),
+        Err(_) if !more && !deck.list.is_empty() => return Ok(deck),
         Err(e) => return Err(e),
     };
-    let more = choose(all.as_array().map_or(&[], |l| l), &title, &artist, song.dur);
-    Ok(if matches!(more, Found::Sync(_)) || first == Found::None { more } else { first })
+    let mut found = choose(all.as_array().map_or(&[], |l| l), &title, &artist, song.dur);
+    // первый раз слова со временем важнее тех, что без него
+    if !more && matches!(found.first(), Some(Found::Sync(_))) {
+        let n = found.iter().take_while(|f| matches!(f, Found::Sync(_))).count();
+        found.splice(n..n, deck.list.drain(..));
+    }
+    deck.join(found);
+    Ok(deck)
 }
 
 /// None: такой песни в базе нет.
@@ -159,46 +242,42 @@ fn fetch(url: &str) -> Result<Option<Value>, Option<u64>> {
     }
 }
 
-/// Одна запись базы. `near`: длина та же, времени строк можно верить.
-fn read(v: &Value, near: bool) -> Found {
+/// Одна запись базы. `near`: длина та же, времени строк можно верить. None: в ней пусто.
+fn read(v: &Value, near: bool) -> Option<Found> {
     let text = |k: &str| v[k].as_str().unwrap_or("");
     let sync = lrc(text("syncedLyrics"));
     let sung = |l: &[Line]| l.iter().filter(|l| !l.1.is_empty()).count();
     if sung(&sync) > 1 {
-        return if near { Found::Sync(sync) } else { Found::Plain(sync.into_iter().map(|l| l.1).collect()) };
+        return Some(if near { Found::Sync(sync) } else { Found::Plain(sync.into_iter().map(|l| l.1).collect()) });
     }
     let plain = plain(text("plainLyrics"));
     match plain.is_empty() {
-        false => Found::Plain(plain),
-        true if v["instrumental"] == true => Found::Still,
-        true => Found::None,
+        false => Some(Found::Plain(plain)),
+        true => (v["instrumental"] == true).then_some(Found::Still),
     }
 }
 
-/// Лучшее из найденного: тот же исполнитель и та же песня, со временем и ближе всех по длине.
-fn choose(all: &[Value], title: &str, artist: &str, dur: f64) -> Found {
+/// Лучшее из найденного первым: тот же исполнитель и та же песня, со временем и ближе всех по длине.
+fn choose(all: &[Value], title: &str, artist: &str, dur: f64) -> Vec<Found> {
     let (title, artist) = (bare(title), bare(artist));
     let alike = |a: &str, b: &str| !a.is_empty() && !b.is_empty() && (a.contains(b) || b.contains(a));
-    let mut best: Option<((u8, i64), Found)> = None;
+    let mut list: Vec<((u8, i64), Found)> = Vec::new();
     for v in all {
         let name = |k: &str| bare(v[k].as_str().unwrap_or(""));
         if !alike(&name("trackName"), &title) || !alike(&name("artistName"), &artist) {
             continue;
         }
         let off = (v["duration"].as_f64().unwrap_or(0.0) - dur).abs();
-        let found = read(v, dur > 0.0 && off <= NEAR);
+        let Some(found) = read(v, dur > 0.0 && off <= NEAR) else { continue };
         let rank = match found {
             Found::Sync(_) => 0,
             Found::Plain(_) => 1,
             Found::Still => 2,
-            Found::None => continue,
         };
-        let rank = (rank, (off * 100.0) as i64);
-        if best.as_ref().is_none_or(|b| rank < b.0) {
-            best = Some((rank, found));
-        }
+        list.push(((rank, (off * 100.0) as i64), found));
     }
-    best.map_or(Found::None, |b| b.1)
+    list.sort_by_key(|f| f.0);
+    list.into_iter().map(|f| f.1).collect()
 }
 
 /// Только буквы и цифры, строчные: «Don’t Stop!» и «dont stop» это одно и то же.
@@ -379,12 +458,7 @@ mod tests {
     fn best() {
         const A: &str = "[00:01.00]раз\n[00:02.00]два";
         const B: &str = "[00:01.00]три\n[00:02.00]четыре";
-        let first = |f: Found| match f {
-            Found::Sync(l) => format!("в такт {}", l[0].1),
-            Found::Plain(l) => format!("слова {}", l[0]),
-            Found::Still => "без слов".into(),
-            Found::None => "нет".into(),
-        };
+        let first = |l: Vec<Found>| name(l.first());
         let all = [row("Сон", "Другие", 200.0, Some(A), None), row("Сон", "Группа", 230.0, Some(A), None), row("Сон (Live)", "Группа & Ко", 202.0, Some(B), None), row("Сон", "Группа", 200.0, None, Some("просто"))];
         assert_eq!(first(choose(&all, "сон", "группа", 200.0)), "в такт три", "длина почти та же и есть время");
         assert_eq!(first(choose(&all[..2], "сон", "группа", 200.0)), "слова раз", "другая запись: время строк ей не подходит");
@@ -393,10 +467,63 @@ mod tests {
         assert_eq!(first(choose(&[json!({"trackName": "Сон", "artistName": "Группа", "instrumental": true})], "сон", "группа", 200.0)), "без слов");
         assert_eq!(first(choose(&[json!(1), json!(null)], "сон", "группа", 200.0)), "нет");
         // одна строка со временем это ошибка в базе, а не текст
-        assert_eq!(first(read(&row("а", "б", 1.0, Some("[00:01.00]раз"), Some("раз\nдва")), true)), "слова раз");
-        let v = told(7, Some(Found::Sync(lrc(A))));
+        assert_eq!(name(read(&row("а", "б", 1.0, Some("[00:01.00]раз"), Some("раз\nдва")), true).as_ref()), "слова раз");
+        let v = told(7, Some((Deck { list: vec![Found::Sync(lrc(A))], ..Default::default() }, false)));
         assert_eq!((v["n"].as_u64(), v["state"].as_str(), v["list"][1][0].as_f64(), v["list"][1][1].as_str()), (Some(7), Some("ok"), Some(2.0), Some("два")));
-        assert_eq!(told(1, None)["state"], "net");
+        assert_eq!((&told(1, None)["state"], &told(1, Some(Default::default()))["state"]), (&json!("net"), &json!("none")));
+    }
+
+    fn name(f: Option<&Found>) -> String {
+        match f {
+            Some(Found::Sync(l)) => format!("в такт {}", l[0].1),
+            Some(Found::Plain(l)) => format!("слова {}", l[0]),
+            Some(Found::Still) => "без слов".into(),
+            None => "нет".into(),
+        }
+    }
+
+    /// «Не те слова»: по кругу, и в базу только за тем, чего ещё не спрашивали.
+    #[test]
+    fn others() {
+        let sync = |t: &str| Found::Sync(lrc(t));
+        let one = sync("[00:01.00]раз\n[00:02.00]два");
+        let more = vec![
+            sync("[00:01.20]Раз!\n[00:02.10]два"),
+            sync("[00:05.00]раз\n[00:06.00]два"),
+            sync("[00:01.00]три\n[00:02.00]четыре"),
+            Found::Plain(vec!["раз".into(), "два".into()]),
+            Found::Plain(vec!["пять".into()]),
+            Found::Still,
+        ];
+        let asked = std::cell::Cell::new(0);
+        let ask = |mut d: Deck| {
+            asked.set(asked.get() + 1);
+            if d.list.is_empty() { d.list.push(one.clone()) } else { d.join(more.clone()) }
+            Ok(d)
+        };
+        let (mut deck, end) = answer(None, false, ask).unwrap();
+        assert_eq!((name(deck.list.first()), deck.at, end, asked.get()), ("в такт раз".into(), 0, false, 1));
+        // сначала другие слова, потом те же с другим временем. Повторы и «без слов» не нужны
+        let mut seen = Vec::new();
+        for _ in 0..5 {
+            let (d, end) = answer(Some(deck), true, ask).unwrap();
+            seen.push((name(d.list.get(d.at)), end));
+            deck = d;
+        }
+        let want = [("в такт три", false), ("слова пять", false), ("в такт раз", false), ("в такт раз", true), ("в такт три", false)];
+        assert_eq!(seen, want.map(|(t, e)| (t.to_string(), e)));
+        assert_eq!((asked.get(), deck.list.len()), (2, 4), "поиск спросили один раз");
+        // выбранное помним: та же песня заиграла снова
+        assert_eq!(told(3, Some(answer(Some(deck.clone()), false, ask).unwrap()))["at"], 2);
+        // база молчит: выбор прежний, спросим ещё раз
+        let lone = Deck { list: vec![one.clone()], ..Default::default() };
+        assert_eq!(answer(Some(lone.clone()), true, |_| Err(Some(5))), Err(Some(5)));
+        // и ничего другого нет
+        let (d, end) = answer(Some(lone), true, |mut d| { d.join(vec![one.clone()]); Ok(d) }).unwrap();
+        assert_eq!((d.list.len(), d.whole, end), (1, true, true));
+        let mut many = Deck::default();
+        many.join((0..30).map(|n| Found::Plain(vec![n.to_string()])).collect());
+        assert_eq!(many.list.len(), VARY);
     }
 
     /// Настоящий ответ базы, печатает только числа: `cargo test words::tests::real -- --ignored --nocapture`.
@@ -404,10 +531,11 @@ mod tests {
     #[ignore]
     fn real() {
         for (title, artist, dur) in [("Bohemian Rhapsody", "Queen", 354.0), ("Bohemian Rhapsody (Official Video)", "Queen", 0.0), ("Zzxqj Nothing Like This", "Nobody Zzxqj", 200.0)] {
-            match look(&Song { title: title.into(), artist: artist.into(), dur }) {
-                Ok(Found::Sync(l)) => println!("в такт: {} строк, {} пустых, последняя на {:.0} с", l.len(), l.iter().filter(|l| l.1.is_empty()).count(), l[l.len() - 1].0),
-                Ok(Found::Plain(l)) => println!("слова: {} строк", l.len()),
-                Ok(f) => println!("{f:?}"),
+            match look(&Song { title: title.into(), artist: artist.into(), dur }, Deck::default()).map(|d| d.list.into_iter().next()) {
+                Ok(Some(Found::Sync(l))) => println!("в такт: {} строк, {} пустых, последняя на {:.0} с", l.len(), l.iter().filter(|l| l.1.is_empty()).count(), l[l.len() - 1].0),
+                Ok(Some(Found::Plain(l))) => println!("слова: {} строк", l.len()),
+                Ok(Some(Found::Still)) => println!("без слов"),
+                Ok(None) => println!("нет"),
                 Err(e) => println!("нет ответа {e:?}"),
             }
         }
