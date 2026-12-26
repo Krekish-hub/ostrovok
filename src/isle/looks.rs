@@ -886,6 +886,10 @@ mod tests {
             assert_eq!(first(&i, q), want, "{q}");
         }
         assert_eq!(i.looks_find("тема").len(), 3);
+        // вставили в поиск целую страницу текста: ищут на каждую букву, поэтому отвечаем сразу
+        let since = std::time::Instant::now();
+        assert!((0..40).all(|_| i.looks_find(&"тема в ".repeat(50)).is_empty()));
+        assert!(since.elapsed().as_millis() < 200, "{:?}", since.elapsed());
         // из поиска тема надевается сразу, а плашка предлагает вернуть
         i.looks_put(0);
         assert_eq!((i.looks_worn(), i.pop, i.pops.mode, i.open), (Some(0), Some(Update), super::super::pops::Mode::Look, true));

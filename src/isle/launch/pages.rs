@@ -214,11 +214,14 @@ fn called(name: &str, also: &str, q: &str) -> u32 {
     list.into_iter().map(one).min().unwrap_or(0)
 }
 
+/// Длиннее этого названий не ищут.
+pub const LONG: usize = 40;
+
 /// Номера страниц в `PAGES`, лучшие первыми. `q` маленькими буквами. `has`: есть ли сейчас такая вкладка.
 pub fn find(q: &str, has: impl Fn(Tab) -> bool) -> Vec<usize> {
     let q = q.trim().replace('ё', "е");
     // длинное это уже не название страницы
-    if !(2..=40).contains(&q.chars().count()) {
+    if !(2..=LONG).contains(&q.chars().count()) {
         return Vec::new();
     }
     let mut all: Vec<(u32, usize)> = PAGES

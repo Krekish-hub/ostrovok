@@ -171,9 +171,10 @@ fn swap(q: &str) -> String {
 }
 
 /// Подходит ли название к набранному, тем же умом, каким ищет «Пуск»: чем больше, тем лучше, 0: совсем нет.
+/// Длинное это уже не название: сравнивать его со всем списком на каждую букву слишком долго.
 pub(super) fn fits(name: crate::lang::L, also: &str, q: &str) -> u32 {
     let q = q.trim().to_lowercase().replace('ё', "е");
-    if q.is_empty() { 0 } else { pages::rate(name, also, &q) }
+    if q.is_empty() || q.chars().count() > pages::LONG { 0 } else { pages::rate(name, also, &q) }
 }
 
 /// То же для имени, которое человек придумал сам: второго языка у него нет.
