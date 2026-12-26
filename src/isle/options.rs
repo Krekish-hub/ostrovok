@@ -164,6 +164,10 @@ impl Isle {
                 self.mod_turn("notes");
             }
             "notes" | "track" => drop(self.flip(k.1, true)),
+            "words.rest" => {
+                self.flip("words.rest", false);
+                self.go();
+            }
             "rain" => {
                 self.flip("rain", true);
                 self.rain_plan();

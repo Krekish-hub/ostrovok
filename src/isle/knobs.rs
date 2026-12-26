@@ -74,7 +74,7 @@ const APPS: &str = "Q4 4 6.500 6.500 2Q13.500 4 6.500 6.500 2Q4 13.500 6.500 6.5
 const FRESH: &str = "M19 12a7 7 0 1 1-2-4.900L19.500 9.500M19.500 5v4.500H15";
 pub(super) const NEXT: &str = "M9.500 6l6 6-6 6";
 
-static KNOBS: [Knob; 45] = [
+static KNOBS: [Knob; 46] = [
     // первая страница: разделы, а под ними то, что ни к какому разделу не относится
     knob("to", Tab::Settings, L("Вид", "Look"), NONE, "внешний вид|тема|оформление|цвет|appearance|theme|style", Go(Tab::Look, BRUSH, 0x6ea8ffff, |i| {
         let form = if i.look.notch { t!("Вырез", "Notch") } else { t!("Капсула", "Capsule") };
@@ -109,6 +109,7 @@ static KNOBS: [Knob; 45] = [
     knob("quit", Tab::Settings, L("Выключить островок", "Turn the island off"), NONE, "выход|выйти|закрыть|остановить|quit|exit|close|stop", Push(|_| (t!("Выход", "Quit").into(), false))),
     // «Вид»
     knob("rest", Tab::Look, L("В покое", "At rest"), NONE, "скрыть островок|спрятать|капелька|часы|только питомец|невидимый|hide|drop|clock|invisible", Own(82.0)),
+    Knob { seen: |i| i.has("words"), ..knob("words.rest", Tab::Look, L("Слова песни в покое", "Lyrics at rest"), L("Строка рядом с часами, пока играет музыка", "A line by the clock while music plays"), "текст песни|караоке|строка|lyrics|karaoke", Flip(|i| i.flag("words.rest", false))) },
     knob("bg", Tab::Look, L("Цвет островка", "Island color"), NONE, "фон|черный|прозрачный|стекло|от обоев|background|black|glass|transparent|colour", Dots(|i| {
         let mut all = BG.to_vec();
         all.push(i.paints().deep);
@@ -615,7 +616,7 @@ mod tests {
     /// Каждая строка меняет то, что показывает.
     #[test]
     fn answering() {
-        let mut i = isle(json!({"bar": "dock", "wall": {"id": "waves", "tone": 1}, "share": true, "sky": {"on": true}}));
+        let mut i = isle(json!({"bar": "dock", "wall": {"id": "waves", "tone": 1}, "share": true, "sky": {"on": true}, "words": true}));
         for k in KNOBS.iter().filter(|k| k.key != "bar") {
             assert!((k.seen)(&i) || k.key == "dockless", "{}", k.key);
             match k.how {

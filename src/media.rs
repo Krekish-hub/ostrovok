@@ -9,6 +9,7 @@ use windows::Media::Control::{
     GlobalSystemMediaTransportControlsSession as Session, GlobalSystemMediaTransportControlsSessionManager as Manager,
     GlobalSystemMediaTransportControlsSessionPlaybackStatus as Status,
 };
+use windows::Media::MediaPlaybackType;
 use windows::Win32::Foundation::E_FAIL;
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
 
@@ -44,6 +45,7 @@ fn snapshot(s: &Session) -> Result<Value> {
         "t": "media",
         "title": title,
         "artist": props.Artist()?.to_string(),
+        "sung": sung(&s.SourceAppUserModelId().unwrap_or_default().to_string(), &props.AlbumTitle().unwrap_or_default().to_string(), props.PlaybackType().and_then(|t| t.Value()).is_ok_and(|t| t == MediaPlaybackType::Video)),
         "playing": info.PlaybackStatus()? == Status::Playing,
         "pos": secs(time.Position()?.Duration),
         "dur": secs(time.EndTime()?.Duration),
@@ -52,6 +54,13 @@ fn snapshot(s: &Session) -> Result<Value> {
         "next": can.IsNextEnabled()?,
         "prev": can.IsPreviousEnabled()?,
     }))
+}
+
+/// Играет песня, а не ролик или фильм: плеер, а в браузере сайт, который назвал альбом. Только такие сами ищут себе слова.
+fn sung(app: &str, album: &str, video: bool) -> bool {
+    const WEB: &str = "chrome|msedge|firefox|308046b0af4a39cb|opera|brave|vivaldi|browser|chromium|iexplore";
+    let app = app.to_lowercase();
+    !video && (!album.is_empty() || !WEB.split('|').any(|w| app.contains(w)))
 }
 
 /// Кого показывать, когда плееров несколько. Обычно решает Windows, но её выбор бывает на паузе
@@ -145,5 +154,16 @@ pub fn watch(p: EventLoopProxy<Msg>, commands: Receiver<Cmd>) {
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn songs() {
+        let sung = |app: &str, album: &str| super::sung(app, album, false);
+        assert!(sung("Spotify.exe", "") && sung("ru.yandex.desktop.music", "") && sung("Chrome", "Альбом") && sung("", ""));
+        assert!(!sung("Chrome", "") && !sung("MSEdge", "") && !sung("308046B0AF4A39CB", "") && !sung("YandexBrowser.exe", ""));
+        assert!(!super::sung("VLC", "Альбом", true));
     }
 }

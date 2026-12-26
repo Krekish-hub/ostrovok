@@ -51,6 +51,7 @@ mod tray;
 mod update;
 mod view;
 mod wall;
+mod words;
 
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
@@ -515,6 +516,7 @@ fn main() {
                 "sky" => sky::asked(&v),
                 "mixer" => mixer::asked(&v),
                 "rates" => rates::asked(),
+                "words" => words::asked(&v),
                 "shelf" => match v["do"].as_str().unwrap_or("") {
                     // сетевая папка может отвечать минуту, островок её ждать не должен
                     "open" => {

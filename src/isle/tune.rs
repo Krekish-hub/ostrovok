@@ -35,6 +35,8 @@ struct Song {
     next: bool,
     prev: bool,
     seek: bool,
+    /// Песня, а не ролик в браузере.
+    sung: bool,
     base: f64,
     since: f64,
 }
@@ -42,7 +44,7 @@ struct Song {
 impl Song {
     fn read(v: &Value) -> Song {
         let (t, n, b) = (|k: &str| v[k].as_str().unwrap_or("").to_string(), |k: &str| v[k].as_f64().unwrap_or(0.0), |k: &str| v[k] == true);
-        Song { title: t("title"), artist: t("artist"), playing: b("playing"), pos: n("pos"), at: n("at"), dur: n("dur"), next: b("next"), prev: b("prev"), seek: b("seek"), base: 0.0, since: 0.0 }
+        Song { title: t("title"), artist: t("artist"), playing: b("playing"), pos: n("pos"), at: n("at"), dur: n("dur"), next: b("next"), prev: b("prev"), seek: b("seek"), sung: v["sung"] != false, base: 0.0, since: 0.0 }
     }
 
     /// Где сейчас трек, секунды. `unix`: который час в миллисекундах.
@@ -227,7 +229,37 @@ impl Isle {
 
     /// На экране музыка: вид при наведении или страница.
     fn tune_shown(&self) -> bool {
-        self.scene == Track || self.scene == Open && self.tab == Tab::Music
+        self.scene == Track || self.scene == Open && matches!(self.tab, Tab::Music | Tab::Words)
+    }
+
+    /// Название и исполнитель.
+    pub(super) fn tune_named(&self) -> (String, String) {
+        (self.tune.song.title.clone(), self.tune.song.artist.clone())
+    }
+
+    /// Длина песни в секундах, 0: неизвестна.
+    pub(super) fn tune_long(&self) -> f64 {
+        self.tune.song.dur
+    }
+
+    /// Какая секунда звучит.
+    pub(super) fn tune_place(&self) -> f64 {
+        self.tune.song.place(unix())
+    }
+
+    pub(super) fn tune_sung(&self) -> bool {
+        self.tune.song.sung
+    }
+
+    /// Плеер умеет перематывать.
+    pub(super) fn tune_seeks(&self) -> bool {
+        self.tune.song.seek
+    }
+
+    pub(super) fn tune_seek(&mut self, to: f64) {
+        self.tune.song.rebase(to, unix());
+        self.ask(json!({"t": "media", "do": "seek", "to": to}));
+        self.march();
     }
 
     /// На паузе обложка чуть меньше.
@@ -278,9 +310,8 @@ impl Isle {
             return;
         }
         if let Some(to) = self.tune.seek.take().filter(|_| self.media) {
-            song.rebase(to, unix());
-            self.ask(json!({"t": "media", "do": "seek", "to": to}));
-            self.march();
+            self.tune_seek(to);
+            self.words_march();
         }
     }
 
@@ -346,6 +377,7 @@ impl Isle {
             (Idle, _, true) => Some((to(18.0 - self.w.to / 2.0, 17.0, 22.0, 6.0), 1.0)),
             (Track, ..) => Some((to(-153.0, 28.0, 36.0, 9.0), 1.0)),
             (Open, Tab::Music, _) => Some((to(-152.0, 82.0, 64.0, 13.0), if self.playing { 1.0 } else { 0.9 })),
+            (Open, Tab::Words, _) if self.words_head() => Some((to(-164.0, 70.0, 40.0, 10.0), if self.playing { 1.0 } else { 0.9 })),
             _ => None,
         }
     }
@@ -353,17 +385,17 @@ impl Isle {
     /// Где обложка вида `at` на экране прямо сейчас, вместе со всеми его движениями. `sat`: на виду был кружок сбоку.
     fn perch(&self, at: Option<(Scene, Tab, bool)>, sat: bool) -> Option<Perch> {
         let now = self.now;
-        let (scene, k, by) = match at? {
-            (Idle, _, true) => (Idle, 1.0, (self.w.to - self.w.x) / 2.0),
-            (Track, ..) => (Track, self.popped(), 0.0),
-            (Open, Tab::Music, _) => (Open, self.tune.rest.x(now), self.pages[Tab::Music as usize].by.x(now)),
+        let (scene, tab, k, by) = match at? {
+            (Idle, _, true) => (Idle, Tab::Music, 1.0, (self.w.to - self.w.x) / 2.0),
+            (Track, ..) => (Track, Tab::Music, self.popped(), 0.0),
+            (Open, tab @ (Tab::Music | Tab::Words), _) => (Open, tab, self.tune.rest.x(now), self.pages[tab as usize].by.x(now)),
             _ => {
                 let out = self.sat.x / 100.0;
                 let k = 0.45 + 0.55 * out;
                 return (sat && out > 0.02).then_some(Perch { x: self.w.x / 2.0 - 21.0 + 46.0 * out, y: TOP + 17.0 + events::sat_low(self.tall.x, self.edge.x(now)), side: 24.0 * k, round: 12.0 * k });
             }
         };
-        let to = self.goal(Some((scene, Tab::Music, true)))?.0;
+        let to = self.goal(Some((scene, tab, true)))?.0;
         let all = self.views[scene as usize].size.x(now) * self.press.x(now);
         Some(Perch { x: (to.x + by) * all, y: TOP + (to.y - TOP) * all, side: to.side * k * all, round: to.round * k * all })
     }
@@ -502,9 +534,22 @@ impl Isle {
         for (n, name) in ["prev", "toggle", "next"].into_iter().enumerate() {
             self.ctl(p, name, 1, r(a.x + 110.0 + 54.0 * n as f32, y, 40.0, 40.0));
         }
+        self.words_door(p, r(a.right() - 37.0, y + 1.0, 38.0, 38.0));
         self.vol_row(p, r(a.x, a.y + 156.0, a.w, 22.0));
         if self.clip_on() {
             self.clip_door(p, (a.right() - 15.0, a.y + 167.0), 30.0);
+        }
+    }
+
+    /// Шапка страницы со словами: обложка, названия и кнопки в одну строку.
+    pub(super) fn tune_head(&mut self, p: &mut Paint, a: R) {
+        let (k, art) = (self.tune.rest.x(self.now), r(a.x, a.y, 40.0, 40.0));
+        p.push(art.mid(), (k, k), (0.0, 0.0));
+        self.art(p, art, 10.0);
+        p.pop();
+        names(p, &self.tune, self.now, r(a.x + 52.0, a.y, 200.0, a.h), TEXT.size(145).bold(), 0.0);
+        for (n, name) in ["prev", "toggle", "next"].into_iter().enumerate() {
+            self.ctl(p, name, 2, r(a.x + 262.0 + 36.0 * n as f32, a.y + 3.0, 34.0, 34.0));
         }
     }
 

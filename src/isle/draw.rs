@@ -383,6 +383,7 @@ impl Isle {
                 Tab::Jot => self.jot_page(p, a),
                 Tab::Loud => self.mixer_page(p, a),
                 Tab::Code => self.code_page(p, a),
+                Tab::Words => self.words_page(p, a),
                 Tab::Meet => self.meet_page(p, a),
             });
             p.pop();
@@ -444,6 +445,8 @@ impl Isle {
             let was = self.clip_aside(p);
             self.waves(p, (right - 19.5, y), 16.0, 2.5);
             p.alpha = was;
+            let x = x + wide(p, "00:00", CLOCK) + 9.0 + if self.pet_in() { 29.0 } else { 0.0 };
+            self.words_idle(p, r(x, TOP, right - 30.0 - x, 34.0));
         } else {
             let was = self.clip_aside(p);
             ring(p, (right - 8.0, y), self.ring.0.x(now) / 100.0, self.ring.1);

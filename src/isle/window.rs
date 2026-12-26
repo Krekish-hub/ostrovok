@@ -709,6 +709,7 @@ impl Isle {
         all["clip"] = self.clip_report();
         all["mixer"] = self.mixer_report();
         all["code"] = self.code_report();
+        all["words"] = self.words_report();
         all["jot"] = self.jot_report();
         all["mods"] = self.mods_report();
         all["knobs"] = self.knobs_report();

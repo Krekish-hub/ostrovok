@@ -8,6 +8,7 @@ Ostrovok (Russian “Островок”, “little island”) is a free, open s
 - Capsule: clock, music controls, volume and brightness, timer, notifications, download progress, a microphone switch during calls, weather with a card half an hour before rain
 - Rings on the Overview page: CPU, memory, GPU, fan, disk, device batteries and network speed (download and upload)
 - A volume slider for every app that plays sound: turn a game down and a call up. The page opens from the three-slider button next to the volume
+- Song lyrics that follow the music line by line, off until you add them: click a line to jump to it, or keep the current line in the closed capsule. Words come from the open database lrclib.net, and not every song is there
 - A QR code for any link, to open it on your phone: paste the link into search or press the button next to it in clipboard history. The code is made on your computer, nothing goes online
 - Battery level of wireless mice, keyboards and headsets: Bluetooth ones, and many models with their own USB receiver (Logitech, Razer, SteelSeries, HyperX, AJAZZ and others). Ostrovok only asks known models for the battery level and link state and never changes device settings. Only an AJAZZ mouse has been tested on real hardware
 - Shelf: drop files on the capsule and drag them out later
@@ -45,13 +46,14 @@ The installer also registers the `.ostrov` file type, a small file with Ostrovok
 Ostrovok requests administrator rights for one action at a time, and Windows asks you each time: replacing Task Manager, changing a startup entry that belongs to all users, ending a process that runs with such rights, or opening a program as administrator.
 
 ## Privacy
-Ostrovok sends nothing about you without your consent. There are no accounts, ads or analytics. Settings, the log, the game history and the screen time (if you add them) stay in `%LOCALAPPDATA%\Ostrovok`; names of games and programs never go to the log or the reports. Four features use the network:
+Ostrovok sends nothing about you without your consent. There are no accounts, ads or analytics. Settings, the log, the game history and the screen time (if you add them) stay in `%LOCALAPPDATA%\Ostrovok`; names of games and programs never go to the log or the reports. Five features use the network:
 - **Updates.** Shortly after the computer starts and every six hours Ostrovok asks github.com for a new release and downloads it from there. It sends no information about you. Installing updates without asking can be turned off in the settings.
 - **Diagnostic reports.** Off until you agree. Ostrovok asks at most twice a day and stops once you answer. It goes to the author once a day or after a crash through a Google Form and holds no names, window titles, files, programs or networks. You can read the report and withdraw consent in the settings.
   - The basic report holds the Windows version, CPU, memory, GPU, displays, appearance settings, a random computer number and the log (smoothness, load, crash codes; only Windows and graphics driver libraries are named in them).
   - The detailed report adds USB device models (mouse, keyboard, headset) without serial numbers, the replies of the mouse and headset to the battery question, display layout and HDR, the system drive type and free space, the Windows edition, theme, power plan and uptime, which Ostrovok features are on (weather without the place), and how many times Ostrovok's own buttons and pages were used. What you opened, typed or searched for is never recorded. It has its own switch. If you agreed before 2.7.0, only the basic report is sent until you answer again.
 - **Weather.** Off until you turn it on. It sends coordinates rounded to about a kilometre, or the place name you search for, to open-meteo.com, and coordinates to bigdatacloud.net for the place name.
 - **Exchange rates.** Off until you turn them on in Modules or press Enter on the offer in search. The list of Bank of Russia rates is downloaded from cbr.ru only when you type an amount (“100 dollars”), at most every three hours. The request is always the same and never contains the amount, the currency or anything you typed.
+- **Lyrics.** Off until you add them in Modules or agree on their page. The title, the artist and the length of the song go to lrclib.net, only while the lyrics page is open or, if you turned on lyrics in the closed capsule, for each new song. Videos in a browser are not looked up on their own. The words stay in memory only and never go to the log or the reports.
 
 Like any website, these services see the IP address a request comes from. The installer shows this policy (in Russian) before installation: [PRIVACY.md](PRIVACY.md).
 

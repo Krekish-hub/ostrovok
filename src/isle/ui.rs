@@ -47,6 +47,8 @@ pub enum Part {
     /// Знакомство (`meet.rs`).
     Meet,
     Code,
+    /// Слова песни (`words.rs`).
+    Words,
 }
 
 /// Имя кнопки: чья, какая и которая по счёту.
@@ -301,6 +303,7 @@ impl Isle {
             (Part::Shot, name, _) => self.shot_about(name)?,
             (Part::Focus, "quiet", _) => t!("Откроется «Не беспокоить» в Windows", "Opens Do Not Disturb in Windows"),
             (Part::Jot, "drop", _) => t!("Убрать", "Remove"),
+            (Part::Words, "open", _) => t!("Слова песни", "Lyrics"),
             _ => return None,
         })
     }

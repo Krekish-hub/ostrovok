@@ -154,6 +154,54 @@ fn moods(name: &'static str) -> Option<Vec<String>> {
     Some(f.cut)
 }
 
+/// Слова песни. Строки придуманы здесь же: чужих стихов в проекте не держим.
+fn lyrics(name: &'static str) -> Option<Vec<String>> {
+    let mut f = rich(name)?;
+    f.i.jot_away();
+    let verse = |n: usize| [t!("Город гасит огни не спеша", "The city slowly dims its lights"), t!("Мы идём, и под ногами вода", "We walk along the water’s edge"), t!("Где-то музыка, но где, не понять, и никто не спешит домой", "Somewhere a song I can’t quite place, and nobody is going home"), t!("Подожди", "Wait"), t!("Я запомню этот вечер таким", "I will keep this evening as it was")][n % 5];
+    let list: Vec<Value> = (0..24).map(|n| json!([20.0 + 4.0 * n as f64, if n == 14 { "" } else { verse(n) }])).chain([json!([140.0, verse(0)])]).collect();
+    let tell = |f: &mut Film, state: &str, list: Value| {
+        f.i.words_scene();
+        let n = f.i.words_report()["n"].clone();
+        f.tell(json!({"t": "words", "n": n, "state": state, "list": list}));
+    };
+    let song = |at: u32| json!({"t": "media", "title": "Nocturne", "artist": "Chopin", "playing": true, "pos": at, "at": unix(), "dur": 270, "seek": true, "next": true, "prev": true});
+    f.i.keep.insert("words".into(), json!(true));
+    f.i.show(Tab::Words);
+    f.shot("words-quiet");
+    f.tell(song(65));
+    f.shot("words-wait");
+    tell(&mut f, "ok", json!(list));
+    f.shot("words-on");
+    f.tell(song(78));
+    f.shot("words-dots");
+    f.tell(song(20));
+    f.shot("words-first");
+    f.i.words_scroll(-600.0);
+    for _ in 0..20 {
+        f.i.now += 1.0 / 30.0;
+        f.i.step(1.0 / 30.0);
+    }
+    f.i.frame(true)?;
+    f.i.p.as_ref()?.dump(&format!("{name}-words-free"));
+    for (what, list) in [("plain", json!((0..14).map(|n| json!([0, if n % 5 == 4 { "" } else { verse(n) }])).collect::<Vec<_>>())), ("still", json!(null)), ("none", json!(null)), ("net", json!(null))] {
+        tell(&mut f, what, list);
+        f.shot(&format!("words-{what}"));
+    }
+    f.i.show(Tab::Music);
+    f.shot("words-door");
+    // в покое
+    tell(&mut f, "ok", json!(list));
+    f.i.keep.insert("words.rest".into(), json!(true));
+    f.i.hover(false);
+    f.i.shut();
+    for (what, at) in [("rest", 20), ("rest-long", 28), ("rest-dots", 79)] {
+        f.tell(song(at));
+        f.shot(&format!("words-{what}"));
+    }
+    Some(f.cut)
+}
+
 /// Знакомство: четыре шага, и как второй отвечает на курсор.
 fn meets(name: &'static str) -> Option<Vec<String>> {
     let mut f = rich(name)?;
@@ -248,6 +296,11 @@ fn pops(name: &'static str) -> Option<Vec<String>> {
 /// Один и тот же набор на обоих языках.
 fn fits(all: fn(&'static str) -> Option<Vec<String>>) {
     crate::paint::judge(all("ru"), lang::english(|| all("en")));
+}
+
+#[test]
+fn lyrics_fit() {
+    fits(lyrics);
 }
 
 #[test]

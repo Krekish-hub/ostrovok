@@ -64,7 +64,7 @@ const PIC: &str = "Q4 5 16 14 2.500M4 16l5-5 5 5 2.500-2.500L20 17O15.500 9 1.30
 const NOTE: &str = "M9 17.500V6l10-2v11.500O6.500 17.500 2.500O16.500 15.500 2.500";
 
 /// Порядок важен: из одинаково подходящих выше тот, что выше здесь.
-pub const PAGES: [Page; 93] = [
+pub const PAGES: [Page; 94] = [
     // сам островок
     i(L("Живые обои", "Live wallpaper"), "обои|фон|заставка|рабочий стол|картинка|wallpaper|background", Tab::Wall, PIC),
     i(L("Питомец", "Pet"), "питомец|зверь|облачко|кот|наряд|pet|гуляет|танец|автомат|cat|dance", Tab::Pet, PAW),
@@ -84,6 +84,7 @@ pub const PAGES: [Page; 93] = [
     i(L("Скриншоты", "Screenshots"), "снимок экрана|снимки экрана|ножницы|принтскрин|print screen|screenshot|snipping|prtscn", Tab::Mods, super::super::shot::FRAME),
     i(L("Заметки", "Notes"), "дела|список дел|напоминания|что сделать|notes|todo|to do|reminders|list", Tab::Jot, TICKS),
     i(L("Музыка", "Music"), "плеер|трек|песня|music|player|track|song", Tab::Music, NOTE),
+    i(L("Слова песни", "Song lyrics"), "текст песни|тексты песен|караоке|lyrics|karaoke|song text", Tab::Words, super::super::words::ICON),
     i(L("Уведомления островка", "Notifications on the island"), "сообщения|notifications|messages", Tab::Notes, BELL),
     i(L("Настройки островка", "Ostrovok settings"), "настройки|параметры|островок|запуск|settings|options|preferences|ostrovok", Tab::Settings, GEAR),
     Page { name: L("Автозагрузка", "Startup apps"), also: "автозапуск|запуск|при включении|вместе с windows|startup|autostart|start with windows", go: Go::Boot, icon: CHART },

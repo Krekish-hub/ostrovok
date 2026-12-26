@@ -1326,7 +1326,8 @@ impl Paint {
         }
         let Some(l) = self.words(t, s, a.w, a.h, 0) else { return };
         unsafe {
-            let (mut m, mut line, mut n) = (DWRITE_TEXT_METRICS::default(), [DWRITE_LINE_METRICS::default()], 0);
+            // места мало: Windows не скажет ничего и о первой строке
+            let (mut m, mut line, mut n) = (DWRITE_TEXT_METRICS::default(), [DWRITE_LINE_METRICS::default(); 16], 0);
             let _ = l.GetMetrics(&mut m);
             let _ = l.GetLineMetrics(Some(&mut line), &mut n);
             // стоящую надпись Windows ставит нижней линией букв на целую точку: туда же и приезжаем

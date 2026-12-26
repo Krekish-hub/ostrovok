@@ -16,7 +16,7 @@ use windows::Security::Cryptography::CryptographicBuffer;
 use windows::Storage::Streams::{DataReader, IBuffer};
 use windows::Web::Http::Filters::{HttpBaseProtocolFilter, HttpCacheReadBehavior, HttpCacheWriteBehavior};
 use windows::Web::Http::HttpClient;
-use windows::Win32::Foundation::POINT;
+use windows::Win32::Foundation::{ERROR_TIMEOUT, POINT};
 use windows::Win32::Security::Cryptography::*;
 use windows::Win32::System::SystemInformation::{GetTickCount, GetTickCount64};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
@@ -107,6 +107,35 @@ pub fn get(url: &str, pack: bool) -> Result<IBuffer> {
     filter.CacheControl()?.SetWriteBehavior(HttpCacheWriteBehavior::NoCache)?;
     let answer = HttpClient::Create(&filter)?.GetAsync(&Uri::CreateUri(&HSTRING::from(url))?)?.join()?;
     answer.EnsureSuccessStatusCode()?.Content()?.ReadAsBufferAsync()?.join()
+}
+
+/// Ответ чужой службы: код, просьба подождать столько секунд и само содержимое.
+pub struct Reply {
+    pub code: i32,
+    pub wait: Option<u64>,
+    pub body: Vec<u8>,
+}
+
+/// Спросить и не ждать ответа дольше `long`. `who`: как представляемся, `most`: больше этого не берём.
+pub fn reply(url: &str, who: &str, long: Duration, most: u32) -> Result<Reply> {
+    let filter = HttpBaseProtocolFilter::new()?;
+    filter.CacheControl()?.SetReadBehavior(HttpCacheReadBehavior::MostRecent)?;
+    filter.CacheControl()?.SetWriteBehavior(HttpCacheWriteBehavior::NoCache)?;
+    let client = HttpClient::Create(&filter)?;
+    client.DefaultRequestHeaders()?.UserAgent()?.TryParseAdd(&HSTRING::from(who))?;
+    let (ask, since) = (client.GetAsync(&Uri::CreateUri(&HSTRING::from(url))?)?, Instant::now());
+    // 0: ещё не ответили
+    while ask.Status()?.0 == 0 {
+        if since.elapsed() > long {
+            let _ = ask.Cancel();
+            return Err(ERROR_TIMEOUT.to_hresult().into());
+        }
+        std::thread::sleep(Duration::from_millis(40));
+    }
+    let answer = ask.GetResults()?;
+    let wait = answer.Headers()?.RetryAfter().and_then(|w| w.Delta()).and_then(|d| d.Value()).ok().map(|d| (d.Duration / 10_000_000).max(0) as u64);
+    let b = answer.Content()?.ReadAsBufferAsync()?.join()?;
+    Ok(Reply { code: answer.StatusCode()?.0, wait, body: if b.Length()? > most { Vec::new() } else { bytes(&b)? } })
 }
 
 pub fn bytes(b: &IBuffer) -> Result<Vec<u8>> {
