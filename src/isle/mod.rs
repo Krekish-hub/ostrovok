@@ -58,10 +58,11 @@ mod yard;
 pub use cover::{square, Cover};
 use ui::{Carry, Key, Kind, Part, Ui};
 #[cfg(debug_assertions)]
-/// Сколько верим прогнозу погоды, мс.
-pub const SKY_STALE: f64 = sky::STALE;
 pub use window::serve;
 pub use window::{art, pics, share, tell, Host};
+
+/// Сколько верим прогнозу погоды, мс.
+pub const SKY_STALE: f64 = sky::STALE;
 
 /// Отступ от верха экрана.
 pub const TOP: f32 = 8.0;
