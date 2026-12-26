@@ -367,6 +367,11 @@ impl Isle {
         self.live = false;
         let busy = self.step(dt.clamp(0.0, 0.05));
         self.live |= busy;
+        if seen {
+            // под игрой окно сворачивали: разворачиваем
+            let (size, scale) = (self.size(), self.spot.scale);
+            self.p.take_if(|p| p.resize(size, scale).is_err());
+        }
         if seen && (self.p.is_none() && self.renew(None).is_none() || self.frame(busy).is_none() && self.renew(None).is_none()) {
             // видеокарты пока нет: попробуем ещё раз через секунду
             self.live = false;
@@ -390,12 +395,7 @@ impl Isle {
     /// Новая видеокарта: картинки на ней создаются заново.
     fn renew(&mut self, card: Option<Card>) -> Option<()> {
         self.p = None;
-        self.pet.fresh();
-        if let Some(c) = &mut self.cover {
-            c.fresh();
-        }
-        self.tune.turn = None;
-        self.pics.fresh();
+        self.bare();
         let card = card.or_else(|| Card::wake().ok())?;
         self.p = Some(Paint::new(self.h, self.size(), self.spot.scale, card).ok()?);
         self.p.iter_mut().for_each(|p| (p.plain, p.firm) = (self.lite, true));
@@ -405,19 +405,37 @@ impl Isle {
         Some(())
     }
 
+    /// Готовые картинки больше не нужны: понадобятся, создадим снова.
+    fn bare(&mut self) {
+        self.pet.fresh();
+        if let Some(c) = &mut self.cover {
+            c.fresh();
+        }
+        self.tune.turn = None;
+        self.pics.fresh();
+    }
 
-    fn size(&self) -> (u32, u32) {
+    /// Нас давно не видно за игрой, видеопамять ей нужнее.
+    pub(super) fn fold(&mut self) {
+        if self.spot.covered {
+            self.bare();
+            self.p.take_if(|p| !p.fold());
+        }
+    }
+
+    pub(super) fn size(&self) -> (u32, u32) {
         ((STAGE.0 * self.spot.scale).round() as u32, (STAGE.1 * self.spot.scale).round() as u32)
     }
 
     /// Зовётся раз в секунду: окно трогаем, только если что-то сменилось.
-    fn place(&mut self, spot: Spot) {
+    pub(super) fn place(&mut self, spot: Spot) {
         let new = self.spot != spot;
         // об игре говорят дважды: когда началась и когда кончилась
         let game = std::mem::replace(&mut self.spot, spot).covered || spot.covered;
         if game {
             self.strain.game = Some(Instant::now());
         }
+        if self.spot.covered { self.later(Due::Fold, crate::paint::AWAY.as_secs_f64()) } else { self.never(Due::Fold) }
         // прозрачность выключают в настройках Windows, пока островок работает
         if self.look.bg & 255 < 255 && self.clear == frost::allowed() {
             self.clear = !self.clear;

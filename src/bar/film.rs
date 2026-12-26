@@ -216,3 +216,51 @@ fn rests() {
     }
     assert!(over.is_empty(), "лишние кадры: {over:?}");
 }
+
+/// Игра на весь экран: док отдаёт видеопамять не сразу, а после неё рисует то же, что и прежде. Значок закрытой
+/// программы места на видеокарте не занимает.
+#[test]
+fn folds() {
+    let spot = Spot { x: 0, y: 0, w: 1920, h: 1080, scale: 1.0, covered: false };
+    let mut v = View::new(HWND::default(), spot, json!({"t": "keep", "pins": ["a"], "look": {}, "dock": {}, "tint": null}), Box::new(|_| {}), true);
+    v.seat();
+    let (k, px) = (v.unit(), v.size());
+    v.p = Paint::off((px.0 as f32 / k, px.1 as f32 / k), k);
+    if v.p.is_none() {
+        return;
+    }
+    v.fixed = Moment::of("2026-10-14T14:05:00");
+    v.heard(json!({"t": "names", "map": {"a": "Paint", "b": "Word"}}));
+    let run = |v: &mut View, on: bool| v.heard(json!({"t": "run", "list": if on { json!([{"h": 1, "title": "Letter", "key": "b", "name": "Word"}]) } else { json!([]) }, "alive": if on { json!(["b"]) } else { json!([]) }, "tray": [], "front": 1, "lang": "EN"}));
+    run(&mut v, true);
+    let side = (ICON * k).round() as u32;
+    for key in ["a", "b"] {
+        v.icons.insert(key.into(), Icon::of(vec![std::sync::Arc::new(([60, 140, 220, 255].repeat((side * side) as usize), side, side))]));
+    }
+    let shot = |v: &mut View| {
+        (v.up, v.slide) = (true, Glide::at(1.0));
+        for _ in 0..10 {
+            v.step(Instant::now(), 0.05);
+        }
+        v.draw(Instant::now()).expect("кадр");
+        v.p.as_ref().unwrap().dots()
+    };
+    let was = shot(&mut v);
+    let loaded = |v: &View, k: &str| !v.icons[k].bmp.is_empty();
+    assert!(loaded(&v, "a") && loaded(&v, "b"));
+    let folded = |v: &View| v.p.as_ref().unwrap().folded();
+    let now = Instant::now();
+    v.place(Spot { covered: true, ..spot });
+    v.due(now + Duration::from_secs(15));
+    assert!(!folded(&v));
+    v.due(now + Duration::from_secs(25));
+    assert!(folded(&v) && !loaded(&v, "a") && !loaded(&v, "b"));
+    v.place(spot);
+    assert!(v.later.fold.is_none());
+    v.probe = None;
+    v.p.as_mut().unwrap().resize(px, k).unwrap();
+    assert!(shot(&mut v) == was, "после игры док другой");
+    run(&mut v, false);
+    shot(&mut v);
+    assert!(loaded(&v, "a") && !loaded(&v, "b") && !v.icons["b"].pics.is_empty());
+}

@@ -251,7 +251,10 @@ impl Roller {
 
 /// Картинки, которые прислала программа: значки программ, файлов, уведомлений. Имя начинается с того, чья она: `app:`, `file:`, `note:`.
 #[derive(Default)]
-pub struct Pics(HashMap<String, (crate::bar::Pic, HashMap<u32, ID2D1Bitmap1>)>);
+pub struct Pics(HashMap<String, (crate::bar::Pic, HashMap<u32, (ID2D1Bitmap1, u64)>)>, u64);
+
+/// Столько готовых картинок держим на видеокарте. На виду их десятка три, а программ в списке бывает несколько сотен.
+const READY: usize = 200;
 
 impl Pics {
     pub fn put(&mut self, id: String, pic: crate::bar::Pic) {
@@ -273,13 +276,27 @@ impl Pics {
     }
     /// Готовая картинка со стороной `side` точек сцены: ужимается один раз хорошим фильтром. Не квадратная отдаётся как есть.
     pub fn at(&mut self, p: &Paint, id: &str, side: f32) -> Option<ID2D1Bitmap1> {
+        self.1 += 1;
         let (pic, done) = self.0.get_mut(id)?;
         let px = if pic.1 == pic.2 { ((side * p.scale).round() as u32).clamp(1, pic.1.max(1)) } else { 0 };
-        if !done.contains_key(&px) {
-            let own = if px == 0 { pic.clone() } else { crate::bar::shrink(&pic.0, pic.1, px) };
-            done.insert(px, p.bitmap(&own.0, own.1, own.2).ok()?);
+        if let Some(b) = done.get_mut(&px) {
+            b.1 = self.1;
+            return Some(b.0.clone());
         }
-        done.get(&px).cloned()
+        let own = if px == 0 { pic.clone() } else { crate::bar::shrink(&pic.0, pic.1, px) };
+        let b = p.bitmap(&own.0, own.1, own.2).ok()?;
+        done.insert(px, (b.clone(), self.1));
+        self.thin();
+        Some(b)
+    }
+    /// Готовых стало слишком много: отпускаем те, что рисовали давнее всего, сразу четверть.
+    fn thin(&mut self) {
+        let mut all: Vec<u64> = self.0.values().flat_map(|p| p.1.values().map(|b| b.1)).collect();
+        if all.len() > READY {
+            all.sort_unstable();
+            let old = all[READY / 4];
+            self.0.values_mut().for_each(|p| p.1.retain(|_, b| b.1 > old));
+        }
     }
 }
 
@@ -637,6 +654,30 @@ mod tests {
         assert_eq!(u.at((5.0, 5.0), false).map(|h| h.1), Some(k(1)));
         assert_eq!(u.at((80.0, 80.0), false), None);
         assert_eq!(u.at((80.0, 80.0), true).map(|h| h.1), Some(k(0)));
+    }
+
+    /// Список на сотни программ прокрутили до конца: готовых картинок не больше предела, видимые среди них.
+    #[test]
+    fn thins() {
+        let Some(p) = Paint::off((8.0, 8.0), 1.0) else { return println!("Direct2D не ответил") };
+        let mut all = Pics::default();
+        let name = |n: usize| format!("app:{n}");
+        for n in 0..500 {
+            all.put(name(n), std::sync::Arc::new((vec![n as u8; 80 * 80 * 4], 80, 80)));
+        }
+        let ready = |all: &Pics| all.0.values().map(|p| p.1.len()).sum::<usize>();
+        for top in (0..470).step_by(5) {
+            // на экране тридцать значков, каждый рисуют не один кадр, а тот, что под курсором, ещё и крупнее
+            for _ in 0..3 {
+                (top..top + 30).for_each(|n| assert!(all.at(&p, &name(n), 32.0).is_some()));
+                assert!(all.at(&p, &name(top + 3), 34.6).is_some());
+            }
+            assert!(ready(&all) <= READY);
+            assert!((top..top + 30).all(|n| all.0[&name(n)].1.contains_key(&32)));
+        }
+        assert!(ready(&all) > READY / 2 && all.0.len() == 500 && all.0[&name(0)].1.is_empty());
+        // вернулись к началу
+        assert!(all.at(&p, &name(0), 32.0).is_some() && all.at(&p, "app:нет", 32.0).is_none());
     }
 
     #[test]

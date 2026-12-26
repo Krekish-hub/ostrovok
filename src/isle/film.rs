@@ -584,3 +584,46 @@ fn rests() {
     }
     assert!(over.is_empty(), "лишние кадры: {over:?}");
 }
+
+/// Игра на весь экран: островок ждёт, не вернутся ли, и отдаёт видеопамять. Вернулись: рисует то же, что и прежде.
+#[test]
+fn folds() {
+    let Some(mut f) = rich("ru") else { return };
+    f.i.jot_away();
+    f.tell(json!({"t": "keeps", "k": "pet", "v": false}));
+    f.i.shut();
+    f.run();
+    let shot = |i: &mut Isle| {
+        i.frame(false).expect("кадр");
+        i.p.as_ref().unwrap().dots()
+    };
+    let was = shot(&mut f.i);
+    let spot = f.i.spot;
+    let game = |i: &mut Isle, on: bool| i.place(Spot { covered: on, ..spot });
+    let pass = |i: &mut Isle, secs: f64| {
+        i.now += secs;
+        i.overdue();
+    };
+    let folded = |i: &Isle| i.p.as_ref().unwrap().folded();
+    // мелькнула и ушла
+    game(&mut f.i, true);
+    pass(&mut f.i, 5.0);
+    game(&mut f.i, false);
+    pass(&mut f.i, 60.0);
+    assert!(!folded(&f.i));
+    game(&mut f.i, true);
+    pass(&mut f.i, 19.0);
+    assert!(!folded(&f.i));
+    pass(&mut f.i, 2.0);
+    assert!(folded(&f.i), "двадцать секунд за игрой");
+    // пока свёрнут, жизнь идёт: приходят песни и показания
+    f.tell(song());
+    f.tell(json!({"t": "media", "title": null}));
+    f.run();
+    assert!(folded(&f.i));
+    game(&mut f.i, false);
+    let (size, k) = (f.i.size(), f.i.spot.scale);
+    f.i.p.as_mut().unwrap().resize(size, k).unwrap();
+    f.run();
+    assert_eq!(shot(&mut f.i).len(), was.len());
+}

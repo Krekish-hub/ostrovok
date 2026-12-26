@@ -3,7 +3,7 @@
 use crate::log;
 use std::collections::HashMap;
 use std::mem::ManuallyDrop;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use windows::core::{w, Interface, Result, HSTRING, PCWSTR};
@@ -259,6 +259,8 @@ pub struct Paint {
     pub cut: std::collections::BTreeMap<String, (u32, u32)>,
     /// Хоть один кадр на этой видеокарте уже вышел.
     fine: bool,
+    /// Свёрнут, см. `fold`.
+    folded: bool,
     /// Последнее поле: видеокарту отпускаем после всего, что на ней нарисовано.
     card: Card,
 }
@@ -279,6 +281,8 @@ struct Core {
     born: Instant,
     /// На ней не вышел и первый кадр: что-то с ней самой.
     bad: AtomicBool,
+    /// Сколько окон на ней свёрнуто, см. `Paint::fold`.
+    folded: AtomicU32,
 }
 
 // Direct2D сам пускает на устройство по одному, а прямые вызовы Direct3D и DXGI идут под его же замком, см. `Hold`
@@ -294,6 +298,9 @@ pub fn close() {
         *one = None;
     }
 }
+
+/// Столько окно не видно за игрой подряд, прежде чем свернётся: на миг свернули игру и вернулись, не в счёт.
+pub const AWAY: Duration = Duration::from_secs(20);
 
 /// Пока он жив, видеокартой пользуется только этот поток. Direct2D берёт тот же замок сам на каждый свой вызов,
 /// а о прямых вызовах Direct3D и DXGI не знает. Ждать с ним экран или чужое окно нельзя: встали бы все наши окна.
@@ -358,12 +365,20 @@ impl Card {
         self.0.bad.store(true, Ordering::Relaxed);
     }
 
+    /// Сколько ещё окон на ней рисует, кроме нашего.
+    fn near(&self) -> usize {
+        let shared = ONE.lock().is_ok_and(|one| one.as_ref().is_some_and(|c| Arc::ptr_eq(c, &self.0)));
+        Arc::strong_count(&self.0).saturating_sub(1 + shared as usize + self.0.folded.load(Ordering::Relaxed) as usize)
+    }
+
     /// Рисовать пока нечего: отдать запасы Direct2D и драйвера. Есть соседи: запасы у нас общие, им они ещё нужны.
     pub fn trim(&self) {
-        let shared = ONE.lock().is_ok_and(|one| one.as_ref().is_some_and(|c| Arc::ptr_eq(c, &self.0)));
-        if Arc::strong_count(&self.0) > 1 + shared as usize {
-            return;
+        if self.near() == 0 {
+            self.clean();
         }
+    }
+
+    fn clean(&self) {
         let _hold = self.hold();
         unsafe {
             let _ = self.0.dev.ClearResources(0);
@@ -380,8 +395,12 @@ impl Card {
 }
 
 /// Окно закрылось или уснуло. Direct3D откладывает расставание с картинками до ближайшей команды, а соседи могут молчать часами.
+/// Рисовать больше некому: последний отдаёт и общие запасы.
 impl Drop for Card {
     fn drop(&mut self) {
+        if self.near() == 0 {
+            return self.clean();
+        }
         let _hold = self.hold();
         unsafe { self.0.now.Flush() };
     }
@@ -412,7 +431,7 @@ impl Core {
             }
             let d2: ID2D1Factory1 = D2D1CreateFactory(D2D1_FACTORY_TYPE_MULTI_THREADED, None)?;
             let (dev, lock) = (d2.CreateDevice(&dxgi)?, d2.cast()?);
-            Ok((Core { d3, now, dxgi, d2, dev, lock, born: Instant::now(), bad: AtomicBool::new(false) }, hard))
+            Ok((Core { d3, now, dxgi, d2, dev, lock, born: Instant::now(), bad: AtomicBool::new(false), folded: AtomicU32::new(0) }, hard))
         }
     }
 
@@ -509,7 +528,7 @@ impl Paint {
                 formats: HashMap::new(), words: HashMap::new(), shapes: HashMap::new(), folders: HashMap::new(), casts: HashMap::new(), stills: Default::default(), sketches: HashMap::new(), stickers: HashMap::new(), pane: None, mists: Default::default(), haze: None, plain: false, firm: false, lamps: HashMap::new(), moved: Vec::new(), clips: Default::default(), aside: None,
                 #[cfg(test)]
                 cut: Default::default(),
-                fine: false, card,
+                fine: false, folded: false, card,
             };
             me.attach()?;
             Ok(me)
@@ -551,6 +570,7 @@ impl Paint {
             self.sketches.clear();
             self.stickers.clear();
         }
+        self.count(false);
         (self.size, self.scale) = (size, scale);
         let _hold = self.card.hold();
         unsafe {
@@ -560,6 +580,40 @@ impl Paint {
             }
         }
         self.attach()
+    }
+
+    /// Окна не видно и ещё долго не будет: кадры, листы и готовые рисунки отдаём, а видеокарта, шрифты и мерки остаются.
+    /// Разворачивает `resize`: это много быстрее, чем открыть окно заново. false: видеокарта пропала.
+    pub fn fold(&mut self) -> bool {
+        if self.folded {
+            return true;
+        }
+        (self.pane, self.mists, self.haze, self.stills, self.aside) = Default::default();
+        self.folders.clear();
+        self.casts.clear();
+        self.sketches.clear();
+        self.stickers.clear();
+        let done = self.resize((1, 1), self.scale).is_ok();
+        if self.card.near() == 0 {
+            self.card.clean();
+        } else {
+            let _hold = self.card.hold();
+            unsafe { self.card.0.now.Flush() };
+        }
+        self.count(true);
+        done
+    }
+
+    #[cfg(test)]
+    pub fn folded(&self) -> bool {
+        self.folded
+    }
+
+    fn count(&mut self, on: bool) {
+        if std::mem::replace(&mut self.folded, on) != on {
+            let all = &self.card.0.folded;
+            if on { all.fetch_add(1, Ordering::Relaxed) } else { all.fetch_sub(1, Ordering::Relaxed) };
+        }
     }
 
     /// Сдвигает всю картинку внутри окна, в пикселях и их долях: само окно при этом стоит.
@@ -1613,7 +1667,7 @@ impl Paint {
     }
 
     /// Точки кадра BGRA, цвет в них уже умножен на прозрачность.
-    fn dots(&self) -> Vec<[u8; 4]> {
+    pub fn dots(&self) -> Vec<[u8; 4]> {
         let (w, h) = self.size;
         unsafe {
             let how = D2D1_BITMAP_PROPERTIES1 { pixelFormat: BGRA, dpiX: 96.0, dpiY: 96.0, bitmapOptions: D2D1_BITMAP_OPTIONS_CPU_READ | D2D1_BITMAP_OPTIONS_CANNOT_DRAW, ..Default::default() };
@@ -1644,6 +1698,7 @@ impl Paint {
 
 impl Drop for Paint {
     fn drop(&mut self) {
+        self.count(false);
         unsafe {
             let _ = CloseHandle(self.ready);
             // пока композитору не сказали, что показывать больше нечего, он держит кадры, а с ними и видеопамять
@@ -1820,7 +1875,6 @@ mod tests {
 #[cfg(test)]
 mod one {
     use super::*;
-    use std::sync::atomic::AtomicU32;
     use windows::Win32::System::Threading::CreateEventW;
 
     #[test]
@@ -1847,6 +1901,38 @@ mod one {
         p.fill(r(0.0, 0.0, 8.0, 8.0), 0.0, 0x336699ff);
         p.end().unwrap();
         assert_eq!(p.dots()[27], [0x99, 0x66, 0x33, 0xff]);
+    }
+
+    /// Свёрнутое окно отдаёт листы и картинки, а мерить надписи умеет; развёрнутое рисует то же, что и прежде.
+    #[test]
+    fn folds() {
+        let Some(mut p) = Paint::off((120.0, 60.0), 1.5) else { return println!("Direct2D не ответил") };
+        let draw = |p: &mut Paint| {
+            p.begin();
+            p.fill(r(0.0, 0.0, 120.0, 60.0), 0.0, 0x203040ff);
+            p.cast(r(20.0, 20.0, 40.0, 20.0), 6.0, 3.0, 0.6);
+            p.mist(0, r(60.0, 10.0, 50.0, 30.0), 2.0, |p| p.fill(r(70.0, 16.0, 30.0, 14.0), 4.0, 0xffffffff));
+            p.within(r(0.0, 40.0, 60.0, 20.0), 6.0, |p| p.fill(r(0.0, 40.0, 60.0, 20.0), 0.0, 0xc03020ff));
+            p.text("Окно", TEXT, r(64.0, 42.0, 50.0, 16.0), 0xffffffff);
+            p.end().unwrap();
+            p.dots()
+        };
+        let (size, was, wide) = (p.size, draw(&mut p), p.exact("Окно", TEXT));
+        for _ in 0..3 {
+            assert!(p.fold() && p.fold());
+            assert!(p.size == (1, 1) && p.pane.is_none() && p.mists.iter().all(Option::is_none) && p.casts.is_empty() && p.stills.iter().all(Option::is_none));
+            assert!(p.card.0.folded.load(Ordering::Relaxed) >= 1);
+            assert_eq!(p.exact("Окно", TEXT), wide);
+            p.resize(size, 1.5).unwrap();
+            assert!(!p.folded);
+            assert!(draw(&mut p) == was, "после разворота картинка другая");
+        }
+        // свёрнутое закрыли: в счёте его больше нет
+        let card = p.card.twin();
+        p.fold();
+        let with = card.0.folded.load(Ordering::Relaxed);
+        drop(p);
+        assert!(card.0.folded.load(Ordering::Relaxed) < with);
     }
 
     /// Окна рисуют одновременно, рядом открываются и закрываются другие: у каждого своя картинка и своя кисть.
@@ -2053,6 +2139,18 @@ mod queue {
             let from = Instant::now();
             run(&mut p, 6);
             assert!(from.elapsed().as_millis() < 300, "после смены размера экран не отвечает");
+        }
+        // то же после игры: окно сворачивали
+        for _ in 0..5 {
+            assert!(p.fold());
+            std::thread::sleep(Duration::from_millis(50));
+            let from = Instant::now();
+            p.resize((8, 8), 1.0).unwrap();
+            run(&mut p, 1);
+            let first = from.elapsed().as_secs_f32() * 1000.0;
+            run(&mut p, 6);
+            println!("развернулось и показало кадр за {first:.1} мс");
+            assert!(from.elapsed().as_millis() < 300, "после разворота экран не отвечает");
         }
         assert!(run(&mut p, 120) < usual + 0.5);
     }

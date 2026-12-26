@@ -465,6 +465,8 @@ enum Due {
     Wheel,
     /// Полку открыли броском, а курсор мог уже уйти.
     Forget,
+    /// Игра идёт давно: отдать ей видеопамять.
+    Fold,
     /// Своё дело вкладки: придёт в её `…_due` с этим номером.
     Own(Part, u8),
 }
@@ -732,6 +734,10 @@ impl Isle {
                 }
                 Due::Look => self.pet.look(self.now, 0.0, 0.0),
                 Due::Joy => {}
+                Due::Fold => {
+                    self.fold();
+                    continue;
+                }
                 Due::Calm => {
                     self.alive = false;
                     self.go();

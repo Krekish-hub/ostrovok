@@ -405,6 +405,8 @@ struct Later {
     join: Option<Instant>,
     calm: Option<Instant>,
     cap: Option<Instant>,
+    /// Игра идёт давно: отдать ей видеопамять.
+    fold: Option<Instant>,
 }
 
 struct View {
@@ -965,7 +967,14 @@ impl View {
         for i in &mut self.items {
             near(&mut i.a, !i.gone as u8 as f32, 11.0);
         }
+        let many = self.items.len();
         self.items.retain(|i| !i.gone || i.a >= 0.01);
+        if self.items.len() < many {
+            // программу закрыли: точки её значка ещё пригодятся, а место на видеокарте нет
+            let View { items, groups, icons, .. } = self;
+            let here = |k: &String| items.iter().any(|i| i.key == *k) || groups.values().any(|g| g.contains(k));
+            icons.iter_mut().filter(|(k, _)| !here(k)).for_each(|(_, i)| i.bmp.clear());
+        }
         self.layout();
         // без увеличения значок под курсором просто приподнимается
         let under = self.under().map(|i| i.key.clone());
@@ -2017,7 +2026,10 @@ impl View {
         self.walk_due(now);
         let gone = |t: &mut Option<Instant>| t.take_if(|t| now >= *t).is_some();
         let l = &mut self.later;
-        let [down, early, leave, look, peek, shots, poll, join, calm, cap] = [&mut l.down, &mut l.early, &mut l.leave, &mut l.look, &mut l.peek, &mut l.shots, &mut l.poll, &mut l.join, &mut l.calm, &mut l.cap].map(gone);
+        let [down, early, leave, look, peek, shots, poll, join, calm, cap, fold] = [&mut l.down, &mut l.early, &mut l.leave, &mut l.look, &mut l.peek, &mut l.shots, &mut l.poll, &mut l.join, &mut l.calm, &mut l.cap, &mut l.fold].map(gone);
+        if fold {
+            self.fold();
+        }
         if early {
             self.reveal();
         }
@@ -2069,7 +2081,7 @@ impl View {
     /// Когда проснуться, если рисовать нечего.
     fn next(&self) -> Option<Instant> {
         let l = &self.later;
-        [l.down, l.early, l.leave, l.look, l.peek, l.shots, l.poll, l.join, l.calm, l.cap, self.soon, self.walk_next()].into_iter().flatten().min()
+        [l.down, l.early, l.leave, l.look, l.peek, l.shots, l.poll, l.join, l.calm, l.cap, l.fold, self.soon, self.walk_next()].into_iter().flatten().min()
     }
 
     /// Где панель ловит мышь, в точках окна: левый край, верх, правый край. None: спрятана.
