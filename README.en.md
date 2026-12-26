@@ -28,6 +28,8 @@ Ostrovok (Russian “Островок”, “little island”) is a free, open s
 
 Under a full-screen game everything hides and stops drawing.
 
+![Live wallpapers: northern lights, jellyfish, rain, city, mountains and forest](docs/walls.png)
+
 ## Install and uninstall
 Download `ostrovok-setup-….exe` from the [latest release](https://github.com/Krekish-hub/ostrovok/releases/latest) and run it. It installs for the current user and needs no administrator rights.
 
