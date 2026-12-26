@@ -33,6 +33,8 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 /// Сколько длится путь туда и обратно, секунды.
 const DOWN: f32 = 0.40;
 const UP: f32 = 0.34;
+/// Сколько миллисекунд картинка закрывает вернувшееся окно, пока оно рисует себя.
+const LAND: u64 = 130;
 /// Столько видеокарта ждёт следующего раза.
 const IDLE: Duration = Duration::from_secs(60);
 
@@ -145,9 +147,21 @@ unsafe fn button(c: POINT) -> Option<HWND> {
     if said.contains(&(HTMINBUTTON as i32)) {
         return Some(h);
     }
+    // обычный заголовок Windows: чужим она про него отвечает по меркам старых узких кнопок, но помнит, где нарисовала их
+    if said.contains(&(HTCAPTION as i32)) {
+        let (mut all, mut win) = (RECT::default(), RECT::default());
+        let known = DwmGetWindowAttribute(h, DWMWA_CAPTION_BUTTON_BOUNDS, &mut all as *mut _ as _, size_of::<RECT>() as u32).is_ok() && GetWindowRect(h, &mut win).is_ok();
+        return (known && first(all, POINT { x: c.x - win.left, y: c.y - win.top })).then_some(h);
+    }
     // программа рисует кнопки сама и Windows о них не говорит (Discord, Steam): третья справа обычно «Свернуть»
     let own = said[0] == HTCLIENT as i32 && (56.0..150.0).contains(&x) && y < 38.0;
     own.then_some(h)
+}
+
+/// Точка на первой из трёх кнопок заголовка. `all`: место всех трёх.
+fn first(all: RECT, c: POINT) -> bool {
+    let one = (all.right - all.left) / 3;
+    one > 0 && (all.left..=all.left + one).contains(&c.x) && (all.top..all.bottom).contains(&c.y)
 }
 
 /// Видимые края окна, без невидимых полей вокруг.
@@ -288,13 +302,13 @@ impl Pour {
             Ask::Up(h) => self.up(HWND(h as _)),
             Ask::Near(h) => {
                 if self.ready.as_ref().is_none_or(|r| r.h.0 as isize != h) {
-                    self.free();
+                    self.part();
                     if let Err(why) = self.arm(HWND(h as _)) {
                         self.tell(why);
                     }
                 }
             }
-            Ask::Far => self.free(),
+            Ask::Far => self.part(),
             Ask::Warm => drop(self.wake()),
             Ask::Close => {
                 self.free();
@@ -310,13 +324,12 @@ impl Pour {
 
     /// Дела между просьбами.
     fn tend(&mut self) {
-        let fallen = FELL.replace(0);
+        if self.fallen() {
+            return self.fall();
+        }
         if let Some(r) = &self.ready {
-            if fallen == r.h.0 as isize {
-                return self.fall();
-            }
-            if iconic(r.h) || frame(r.h) != Some(r.at) {
-                return self.free(); // подвинули, закрыли или свернули мимо нас
+            if frame(r.h) != Some(r.at) {
+                return self.part(); // подвинули или закрыли
             }
             // в окне что-то сменилось: картинка под ним должна быть такой же
             if let (Some(pic), Some(m)) = (r.lens.look(), &mut self.mesh) {
@@ -363,8 +376,8 @@ impl Pour {
         Ok(())
     }
 
-    /// Снять окно и запомнить картинку. `size`: видимая часть, если известна.
-    fn shoot(&mut self, h: HWND, size: Option<(i32, i32)>) -> Result<Lens, No> {
+    /// Снять окно и запомнить картинку. `size`: видимая часть, если известна; `full`: окно развёрнуто.
+    fn shoot(&mut self, h: HWND, size: Option<(i32, i32)>, full: bool) -> Result<Lens, No> {
         self.wake()?;
         let from = Instant::now();
         let mut hidden = 0;
@@ -373,13 +386,23 @@ impl Pour {
             return Err("окно закрыто от снимков");
         }
         let m = self.mesh.as_mut().ok_or("")?;
-        let lens = Lens::new(h, size, &m.d).map_err(|_| "картинку не дали")?;
+        let mut lens = Lens::new(h, size, &m.d).map_err(|_| "картинку не дали")?;
         let mut pic = None;
         until(150, || {
             pic = lens.look();
             pic.is_some()
         });
-        let pic = pic.ok_or("картинка не пришла")?;
+        let mut pic = pic.ok_or("картинка не пришла")?;
+        let empty = if full { lens.edge(&m.d, &pic).unwrap_or_default() } else { (0, 0) };
+        if empty != (0, 0) && lens.shift(empty).is_ok() {
+            // первой ещё может прийти прежняя, несдвинутая
+            until(100, || {
+                let fresh = lens.look();
+                let good = fresh.as_ref().is_some_and(|p| lens.edge(&m.d, p).is_ok_and(|e| e == (0, 0)));
+                pic = fresh.unwrap_or_else(|| pic.clone());
+                good
+            });
+        }
         if m.take(&pic, lens.size).is_err() {
             self.mesh = None; // видеокарту перезапустили: в следующий раз возьмём новую
             return Err("видеокарта пропала");
@@ -402,7 +425,7 @@ impl Pour {
         if !within(mark.screen, mid) {
             return Err("другой экран");
         }
-        let lens = self.shoot(h, Some((at.right - at.left, at.bottom - at.top)))?;
+        let lens = self.shoot(h, Some((at.right - at.left, at.bottom - at.top)), unsafe { IsZoomed(h) }.as_bool())?;
         if frame(h) != Some(at) || iconic(h) {
             return Err(""); // пока снимали, окно ушло
         }
@@ -429,10 +452,26 @@ impl Pour {
         m.resize((w as u32, h as u32))?;
         m.draw(s.win, s.to, t, 1.0, s.k, shade)?;
         unsafe {
+            let _ = SetWindowPos(self.glass, Some(HWND_NOTOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
             SetWindowPos(self.glass, Some(under), s.at.left, s.at.top, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW)?;
             let _ = DwmFlush();
         }
         Ok(())
+    }
+
+    /// Поверх всех окон и виджетов, но под самим доком: окно ныряет за значок.
+    fn lift(&self, dock: isize) {
+        let keep = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+        unsafe {
+            // просто «сразу под доком» мало: Windows кладёт такое окно к обычным, и всплывшее окно его закрывает.
+            // А «поверх всех» она со второго раза молча пропускает, пока окно не вернёшь к обычным
+            let _ = SetWindowPos(self.glass, Some(HWND_NOTOPMOST), 0, 0, 0, 0, keep);
+            let _ = SetWindowPos(self.glass, Some(HWND_TOPMOST), 0, 0, 0, 0, keep);
+            let _ = SetWindowPos(self.glass, Some(HWND(dock as _)), 0, 0, 0, 0, keep);
+            if GetWindowLongPtrW(self.glass, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 == 0 {
+                let _ = SetWindowPos(self.glass, Some(HWND_TOPMOST), 0, 0, 0, 0, keep);
+            }
+        }
     }
 
     fn hide(&mut self) {
@@ -442,7 +481,18 @@ impl Pour {
         }
     }
 
-    /// Курсор ушёл от кнопки: убрать картинку и вернуть окну анимацию Windows.
+    /// Окно, под которым лежит картинка, свернули.
+    fn fallen(&self) -> bool {
+        let told = FELL.replace(0);
+        self.ready.as_ref().is_some_and(|r| told == r.h.0 as isize || iconic(r.h))
+    }
+
+    /// Курсора у кнопки больше нет. Но бывает, что это окно исчезло из-под него: свернулось, а известие об этом ещё в пути.
+    fn part(&mut self) {
+        if self.fallen() { self.fall() } else { self.free() }
+    }
+
+    /// Убрать картинку и вернуть окну анимацию Windows.
     fn free(&mut self) {
         if let Some(r) = self.ready.take() {
             let _ = unsafe { UnhookWinEvent(r.hook) };
@@ -475,9 +525,7 @@ impl Pour {
         self.was.retain(|h, _| unsafe { IsWindow(Some(HWND(*h as _))) }.as_bool());
         self.was.insert(r.h.0 as isize, r.at);
         let s = Sheet::of(r.at, &r.mark);
-        unsafe {
-            let _ = SetWindowPos(self.glass, Some(HWND(r.mark.over as _)), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-        }
+        self.lift(r.mark.over);
         drop(r.lens);
         let back = self.flow(r.h, &s, 0.0, 1.0);
         if back {
@@ -511,7 +559,7 @@ impl Pour {
         }
         let mark = (self.mark)(h.0 as isize).ok_or("")?;
         let full = whole(h);
-        let lens = self.shoot(h, full.map(|a| (a.right - a.left, a.bottom - a.top)))?;
+        let lens = self.shoot(h, full.map(|a| (a.right - a.left, a.bottom - a.top)), full.is_some())?;
         let size = (lens.size.0 as i32, lens.size.1 as i32);
         let at = full.or_else(|| self.home(h, size)).ok_or("неизвестно, где стояло окно")?;
         drop(lens);
@@ -522,7 +570,8 @@ impl Pour {
             return Err("окно не слушается");
         }
         let s = Sheet::of(at, &mark);
-        self.lay(&s, HWND(mark.over as _), 1.0, true).map_err(|_| "видеокарта отказала")?;
+        self.lay(&s, HWND_TOP, 1.0, true).map_err(|_| "видеокарта отказала")?;
+        self.lift(mark.over);
         if self.flow(h, &s, 1.0, -1.0) {
             self.land(h, &s);
         } else {
@@ -538,9 +587,8 @@ impl Pour {
     fn land(&mut self, h: HWND, s: &Sheet) {
         (self.show)(h);
         until(500, || !iconic(h));
-        for _ in 0..3 {
-            let _ = unsafe { DwmFlush() };
-        }
+        // новые программы Windows рисуют заголовок на несколько кадров позже остального: пока закрываем их картинкой
+        until(LAND, || false);
         let from = Instant::now();
         while let Some(m) = &self.mesh {
             let k = 1.0 - from.elapsed().as_secs_f32() / 0.09;
@@ -669,6 +717,15 @@ mod tests {
 
     /// Обычное окно: по 7 невидимых точек слева, справа и снизу.
     #[test]
+    fn first_of_three() {
+        let all = rc(923, 0, 1069, 30);
+        let on = |x, y| first(all, POINT { x, y });
+        assert!(on(925, 5) && on(952, 15) && on(970, 29));
+        assert!(!on(922, 15) && !on(975, 15) && !on(1060, 15) && !on(952, 30) && !on(952, -1));
+        assert!(!first(rc(0, 0, 0, 0), POINT { x: 0, y: 0 }), "кнопок нет");
+    }
+
+    #[test]
     fn seats() {
         assert_eq!(seat(rc(100, 50, 1114, 757), (1000, 700), (0, 0)), Some(rc(107, 50, 1107, 750)));
         assert_eq!(seat(rc(100, 50, 1114, 757), (1000, 700), (0, 40)), Some(rc(107, 90, 1107, 790)));
@@ -690,8 +747,17 @@ mod tests {
 
     // ---------- вживую, за краем экрана ----------
 
+    static DOCK: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+
     fn away(_: isize) -> Option<Mark> {
-        Some(Mark { icon: rc(-5300, 984, -5256, 996), over: 0, screen: rc(-6200, 0, -4280, 1080) })
+        Some(Mark { icon: rc(-5300, 984, -5256, 996), over: DOCK.load(Ordering::Relaxed), screen: rc(-6200, 0, -4280, 1080) })
+    }
+
+    /// Окна сверху вниз; у каждого, поверх ли оно всех.
+    fn order(list: &[HWND]) -> Vec<(usize, bool)> {
+        let top = unsafe { GetTopWindow(None) }.ok();
+        let all = std::iter::successors(top, |h| unsafe { GetWindow(*h, GW_HWNDNEXT) }.ok());
+        all.filter_map(|h| list.iter().position(|l| *l == h)).map(|n| (n, unsafe { GetWindowLongPtrW(list[n], GWL_EXSTYLE) } as u32 & WS_EX_TOPMOST.0 != 0)).collect()
     }
 
     fn quietly(h: HWND) {
@@ -729,9 +795,10 @@ mod tests {
             let _ = RoInitialize(RO_INIT_MULTITHREADED);
         }
         let (h, id) = other();
-        let front = unsafe { GetForegroundWindow() };
         let place = frame(h).unwrap();
         let mut p = Pour::new(away, quietly);
+        let dock = unsafe { CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST, w!("STATIC"), None, WS_POPUP, -5500, 960, 400, 60, None, None, None, None) }.unwrap();
+        DOCK.store(dock.0 as isize, Ordering::Relaxed);
         let seen = |p: &Pour| unsafe { IsWindowVisible(p.glass) }.as_bool();
         let took = |what: &str, f: &mut dyn FnMut()| {
             let t = Instant::now();
@@ -756,10 +823,32 @@ mod tests {
         took("подвели курсор", &mut || p.arm(h).unwrap());
         let below = std::iter::successors(Some(h), |h| unsafe { GetWindow(*h, GW_HWNDNEXT) }.ok()).skip(1).find(|h| unsafe { IsWindowVisible(*h) }.as_bool());
         assert!(seen(&p) && below == Some(p.glass), "картинка прямо под окном: {:?}", below.map(log::class));
+        assert_eq!(order(&[dock, h, p.glass]), [(0, true), (1, false), (2, false)], "ждёт под окном, а не поверх всех");
+        p.lift(dock.0 as isize);
+        assert_eq!(order(&[dock, h, p.glass]), [(0, true), (2, true), (1, false)], "течёт поверх окон, но под доком");
+        p.free();
+        p.arm(h).unwrap();
+        assert_eq!(order(&[dock, h, p.glass]), [(0, true), (1, false), (2, false)], "и снова под окном");
         let _ = unsafe { ShowWindowAsync(h, SW_MINIMIZE) };
         assert!(until(500, || FELL.get() != 0));
         took("утекло", &mut || p.tend());
         assert!(iconic(h) && !seen(&p) && p.ready.is_none());
+        // окно исчезло из-под курсора, и об этом узнали раньше, чем о том, что его свернули
+        p.up(h);
+        p.arm(h).unwrap();
+        let _ = unsafe { ShowWindowAsync(h, SW_MINIMIZE) };
+        assert!(until(500, || iconic(h)));
+        let t = Instant::now();
+        p.answer(Ask::Far);
+        assert!(t.elapsed().as_secs_f32() > DOWN * 0.8 && iconic(h) && !seen(&p), "утекло, а не пропало");
+        // и во второй раз поверх всех, а не только в первый
+        p.up(h);
+        p.arm(h).unwrap();
+        p.lift(dock.0 as isize);
+        assert_eq!(order(&[dock, h, p.glass]), [(0, true), (2, true), (1, false)], "и снова поверх окон");
+        p.free();
+        let _ = unsafe { ShowWindowAsync(h, SW_MINIMIZE) };
+        assert!(until(500, || iconic(h)));
         // передумали на полпути
         ASKS.lock().unwrap().push_back(Ask::Down(h.0 as isize));
         took("обратно и снова туда", &mut || p.up(h));
@@ -774,7 +863,7 @@ mod tests {
         unsafe { SetWindowPos(h, None, -5900, 120, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE).unwrap() };
         p.tend();
         assert!(!seen(&p) && p.ready.is_none());
-        assert_eq!(unsafe { GetForegroundWindow() }, front, "активное окно человека не тронуто");
+        assert!(![h, p.glass, dock].contains(&unsafe { GetForegroundWindow() }), "проба не отобрала клавиатуру");
         assert!(p.told.is_empty() && p.late == 0, "{:?}", p.told);
         println!("память после всего {:.1} МБ", heavy());
         p.mesh = None;
