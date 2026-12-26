@@ -1,0 +1,267 @@
+//! Что показывают карточки. Своих датчиков у них нет: сюда складываются сообщения, которые и так идут островку.
+use super::super::cells::CELLS;
+use super::super::cover::Cover;
+use super::super::sky::{Now, STALE};
+use super::super::tune::Song;
+use super::super::{unix, Timer};
+use super::Kind;
+use crate::bar::when::Moment;
+use serde_json::{json, Value};
+use std::collections::VecDeque;
+
+/// Сколько секунд помнит линия загрузки.
+pub const LONG: f64 = 60.0;
+
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub enum Air {
+    /// Погода выключена.
+    #[default]
+    Off,
+    Wait,
+    /// Места не знаем.
+    Lost,
+    Net,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct Thing {
+    pub id: &'static str,
+    pub v: f32,
+    pub charging: bool,
+    pub name: String,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct Note {
+    pub id: usize,
+    pub text: String,
+    pub done: bool,
+}
+
+#[derive(Default)]
+pub struct Feed {
+    pub song: Option<Song>,
+    pub cover: Option<Cover>,
+    sky: Option<Now>,
+    pub air: Air,
+    /// Процессор, память, видеокарта и её градусы.
+    pub load: [Option<f32>; 3],
+    pub temp: Option<f32>,
+    /// Те же три числа за последнюю минуту.
+    pub trail: VecDeque<(f64, [f32; 3])>,
+    pub things: Vec<Thing>,
+    /// Что из нужного карточкам убрано в модулях.
+    off: Vec<String>,
+    pub notes: Vec<Note>,
+    pub timer: Option<Timer>,
+    /// Длина круга работы, минуты.
+    pub work: u32,
+    /// Время для проверок и для карточек на странице настроек.
+    pub fixed: Option<Moment>,
+}
+
+const fn bit(k: Kind) -> u16 {
+    1 << k as u16
+}
+
+impl Feed {
+    pub fn time(&self) -> Moment {
+        self.fixed.unwrap_or_else(Moment::now)
+    }
+
+    pub fn has(&self, module: &str) -> bool {
+        !self.off.iter().any(|o| o == module)
+    }
+
+    /// Прогноз, пока он ещё чего-то стоит.
+    pub fn sky(&self) -> Option<&Now> {
+        self.sky.as_ref().filter(|n| self.air != Air::Off && unix() - n.at < STALE)
+    }
+
+    /// Что карточке сейчас показать: содержимое или одно из пустых состояний. Сменилось: оно всплывает заново.
+    pub fn mood(&self, k: Kind) -> u8 {
+        match k {
+            Kind::Clock | Kind::Month => 0,
+            Kind::Sky => if self.sky().is_some() { 9 } else { self.air as u8 },
+            Kind::Tune => self.song.is_some() as u8,
+            Kind::Pc => self.load.iter().any(|l| l.is_some()) as u8,
+            Kind::Note => self.has("jot") as u8 * (1 + !self.notes.is_empty() as u8),
+            Kind::Focus => self.has("focus") as u8,
+            Kind::Cells => if self.things.is_empty() { self.has("cells") as u8 } else { 9 },
+        }
+    }
+
+    pub fn playing(&self) -> bool {
+        self.song.as_ref().is_some_and(|s| s.playing)
+    }
+
+    /// Сообщение программы или островка. Ответ: каким карточкам есть что показать нового, по биту на каждую.
+    pub fn heard(&mut self, v: &Value, now: f64) -> u16 {
+        let n = |k: &str| v[k].as_f64().map(|v| v as f32);
+        match v["t"].as_str().unwrap_or("") {
+            "media" => {
+                let song = v["title"].as_str().is_some_and(|t| !t.is_empty()).then(|| Song::read(v).after(self.song.as_ref(), unix()));
+                if song.is_none() {
+                    self.cover = None;
+                }
+                let new = song != self.song;
+                self.song = song;
+                new as u16 * bit(Kind::Tune)
+            }
+            "sky" => {
+                match v["state"].as_str().unwrap_or("") {
+                    "ok" => match Now::read(v) {
+                        Some(n) => self.sky = Some(n),
+                        None => return 0,
+                    },
+                    "wait" => (self.sky, self.air) = (None, Air::Wait),
+                    "denied" | "lost" => self.air = Air::Lost,
+                    "net" => self.air = Air::Net,
+                    _ => return 0,
+                }
+                bit(Kind::Sky)
+            }
+            "sys" => {
+                (self.load[0], self.load[1]) = (n("cpu"), n("ram"));
+                // на настольном компьютере батареи нет
+                self.thing("batt", n("batt"), v["ac"] == true, "");
+                self.mark(now);
+                bit(Kind::Pc) | bit(Kind::Cells)
+            }
+            "sense" if v["part"] != true => {
+                (self.load[2], self.temp) = (n("gpu"), n("temp"));
+                bit(Kind::Pc)
+            }
+            "mouse" | "keys" | "phones" if v["asleep"] != true => {
+                let Some(id) = CELLS.into_iter().find(|id| v["t"] == *id) else { return 0 };
+                self.thing(id, n("v"), v["charging"] == true, v["name"].as_str().unwrap_or(""));
+                bit(Kind::Cells)
+            }
+            "wid" => self.told(v),
+            _ => 0,
+        }
+    }
+
+    /// То, что знает только сам островок: заметки, таймер, убранные модули.
+    fn told(&mut self, v: &Value) -> u16 {
+        let mut new = 0;
+        if let Some(l) = v["off"].as_array() {
+            let off: Vec<String> = l.iter().filter_map(|m| Some(m.as_str()?.to_string())).collect();
+            if off != self.off {
+                self.off = off;
+                new |= bit(Kind::Sky) | bit(Kind::Note) | bit(Kind::Focus) | bit(Kind::Cells);
+            }
+            if !self.has("sky") {
+                (self.sky, self.air) = (None, Air::Off);
+            } else if self.air == Air::Off {
+                self.air = Air::Wait;
+            }
+            if !self.has("cells") {
+                self.things.retain(|t| t.id == "batt");
+            }
+        }
+        if let Some(l) = v["notes"].as_array() {
+            let notes: Vec<Note> = l.iter().filter_map(|n| Some(Note { id: n["id"].as_u64()? as usize, text: n["text"].as_str()?.into(), done: n["done"] == true })).collect();
+            new |= (notes != self.notes) as u16 * bit(Kind::Note);
+            self.notes = notes;
+        }
+        if let Some(t) = v.get("timer") {
+            self.timer = Timer::read(t);
+            self.work = v["work"].as_u64().unwrap_or(25).clamp(1, 600) as u32;
+            new |= bit(Kind::Focus);
+        }
+        new
+    }
+
+    fn thing(&mut self, id: &'static str, v: Option<f32>, charging: bool, name: &str) {
+        let Some(v) = v else { return self.things.retain(|t| t.id != id) };
+        let new = Thing { id, v: v.clamp(0.0, 100.0), charging, name: name.into() };
+        match self.things.iter_mut().find(|t| t.id == id) {
+            Some(t) => *t = new,
+            None => {
+                self.things.push(new);
+                let place = |id: &str| CELLS.iter().position(|c| *c == id).unwrap_or(9);
+                self.things.sort_by_key(|t| place(t.id));
+            }
+        }
+    }
+
+    /// Ещё одна точка линии. Одна точка левее края остаётся: от неё линия входит в рамку.
+    fn mark(&mut self, now: f64) {
+        self.trail.push_back((now, self.load.map(|v| v.unwrap_or(0.0))));
+        while self.trail.len() > 2 && self.trail[1].0 < now - LONG {
+            self.trail.pop_front();
+        }
+    }
+
+    /// Красивый стол для маленьких карточек на странице настроек: песня, ясный день, пара дел.
+    pub fn sample() -> Feed {
+        let mut f = Feed { fixed: Some(Moment { year: 2026, month: 5, day: 14, hour: 10, min: 9, ..Default::default() }), ..Default::default() };
+        let hour = |h: u32, v: i64, code: u32| json!({"h": h, "v": v, "code": code, "day": true});
+        f.heard(&json!({"t": "wid", "off": [], "work": 25, "timer": {"total": 1500e3, "end": 0, "paused": 1020e3, "lap": "work"}, "notes": [
+            {"id": 1, "text": t!("Полить цветы", "Water the plants")}, {"id": 2, "text": t!("Купить билеты", "Buy the tickets")}, {"id": 3, "text": t!("Позвонить маме", "Call mom"), "done": true}]}), 0.0);
+        f.heard(&json!({"t": "sky", "state": "ok", "v": 21, "feel": 22, "wind": 3, "code": 2, "day": true, "place": "", "at": unix() + 1e12, "hours": [hour(11, 22, 1), hour(12, 23, 0), hour(13, 24, 0), hour(14, 24, 2), hour(15, 23, 3), hour(16, 21, 61)]}), 0.0);
+        f.heard(&json!({"t": "media", "title": t!("Музыка", "Music"), "artist": "", "playing": false, "pos": 80, "dur": 200, "next": true, "prev": true}), 0.0);
+        f.load[2] = Some(31.0);
+        for n in 0..=60 {
+            let wave = |a: f64, b: f64, v: f64| v + 12.0 * (n as f64 / a).sin() + 6.0 * (n as f64 / b).cos();
+            f.load[2] = Some(wave(7.0, 3.1, 30.0) as f32);
+            f.heard(&json!({"t": "sys", "cpu": wave(5.0, 2.3, 44.0), "ram": wave(19.0, 9.0, 66.0)}), n as f64);
+        }
+        f.heard(&json!({"t": "mouse", "v": 82}), 0.0);
+        f.heard(&json!({"t": "phones", "v": 54}), 0.0);
+        f
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn listens() {
+        let mut f = Feed::default();
+        let song = |on: bool| json!({"t": "media", "title": "A", "artist": "B", "playing": on, "pos": 10, "at": 0, "dur": 100});
+        assert_eq!(f.heard(&song(true), 0.0), bit(Kind::Tune));
+        assert!(f.playing());
+        assert_eq!(f.heard(&json!({"t": "media", "title": null}), 0.0), bit(Kind::Tune));
+        assert!(f.song.is_none() && !f.playing());
+        // погода выключена: чужой прогноз не показываем
+        f.heard(&json!({"t": "sky", "state": "ok", "v": 5, "feel": 4, "code": 0, "day": true, "at": unix()}), 0.0);
+        f.heard(&json!({"t": "wid", "off": ["sky", "jot"]}), 0.0);
+        assert!(f.sky().is_none() && f.air == Air::Off && !f.has("jot") && f.has("focus"));
+        f.heard(&json!({"t": "wid", "off": []}), 0.0);
+        assert_eq!(f.air, Air::Wait);
+        f.heard(&json!({"t": "sky", "state": "ok", "v": 5, "feel": 4, "code": 0, "day": true, "at": unix()}), 0.0);
+        assert_eq!(f.sky().map(|n| n.v), Some(5));
+        // испорченное прежнего не портит
+        assert_eq!(f.heard(&json!({"t": "sky", "state": "ok", "v": "x"}), 0.0), 0);
+        assert!(f.sky().is_some());
+        // заметки: те же второй раз кадра не стоят
+        let notes = json!({"t": "wid", "notes": [{"id": 4, "text": "a"}, {"text": "без номера"}]});
+        assert_eq!((f.heard(&notes, 0.0), f.heard(&notes, 0.0), f.notes.len()), (bit(Kind::Note), 0, 1));
+    }
+
+    #[test]
+    fn things() {
+        let mut f = Feed::default();
+        f.heard(&json!({"t": "sys", "cpu": 3, "ram": 40, "batt": 80, "ac": true}), 0.0);
+        f.heard(&json!({"t": "phones", "v": 40, "name": "P"}), 0.0);
+        f.heard(&json!({"t": "mouse", "v": 90, "charging": true}), 0.0);
+        assert_eq!(f.things.iter().map(|t| t.id).collect::<Vec<_>>(), ["mouse", "phones", "batt"]);
+        // мышь спит: прежнее число ещё верное
+        f.heard(&json!({"t": "mouse", "v": null, "asleep": true}), 0.0);
+        f.heard(&json!({"t": "phones", "v": null}), 0.0);
+        f.heard(&json!({"t": "sys", "cpu": 3, "ram": 40, "batt": null}), 0.0);
+        assert_eq!(f.things.iter().map(|t| t.id).collect::<Vec<_>>(), ["mouse"]);
+    }
+
+    #[test]
+    fn minute() {
+        let mut f = Feed::default();
+        for n in 0..200 {
+            f.heard(&json!({"t": "sys", "cpu": n, "ram": 1}), n as f64);
+        }
+        assert!(f.trail.len() <= 62 && f.trail[0].0 < 199.0 - LONG && f.trail[1].0 >= 199.0 - LONG);
+    }
+}

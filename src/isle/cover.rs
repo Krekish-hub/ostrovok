@@ -37,6 +37,11 @@ impl Cover {
         self.pic == o.pic
     }
 
+    /// Для другого окна: картинка общая, второй раз памяти она не занимает.
+    pub fn twin(&self) -> Cover {
+        Cover { pic: self.pic.clone(), tone: self.tone, bmp: HashMap::new() }
+    }
+
     pub fn fresh(&mut self) {
         self.bmp.clear();
     }

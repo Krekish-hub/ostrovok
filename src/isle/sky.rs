@@ -15,7 +15,7 @@ const SMALL: S = TEXT.size(110);
 const CARD: f32 = 64.0;
 const ROW: f32 = 38.0;
 /// Сколько прогноз без свежего ответа ещё чего-то стоит, мс.
-const STALE: f64 = 3.0 * 3600e3;
+pub(super) const STALE: f64 = 3.0 * 3600e3;
 
 /// Номера дел.
 const BLINK: u8 = 0;
@@ -33,10 +33,10 @@ const CLOUD: &str = "M7.2 18.6a4.6 4.6 0 0 1-.6-9.16A6.1 6.1 0 0 1 18.3 9.8a4.45
 const BOLT: &str = "M13.4 13.2l-4.6 5.6h3.1l-1.2 4.4 5.1-6.2h-3.2l1.9-3.8z";
 const PIN: &str = "M12 21c4.2-4.6 6.5-8 6.5-11a6.5 6.5 0 0 0-13 0c0 3 2.3 6.4 6.5 11zM12 12.2a2.3 2.3 0 1 0 0-4.6 2.3 2.3 0 0 0 0 4.6z";
 const NEXT: &str = "M9.5 6l6 6-6 6";
-const WEEK: [L; 7] = [L("пн", "Mon"), L("вт", "Tue"), L("ср", "Wed"), L("чт", "Thu"), L("пт", "Fri"), L("сб", "Sat"), L("вс", "Sun")];
+pub(super) const WEEK: [L; 7] = [L("пн", "Mon"), L("вт", "Tue"), L("ср", "Wed"), L("чт", "Thu"), L("пт", "Fri"), L("сб", "Sat"), L("вс", "Sun")];
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-enum Kindly {
+pub(super) enum Kindly {
     Clear,
     Few,
     Cloud,
@@ -47,7 +47,7 @@ enum Kindly {
 }
 
 /// Код погоды (WMO) в рисунок и слова.
-fn meaning(code: u32) -> (Kindly, &'static str) {
+pub(super) fn meaning(code: u32) -> (Kindly, &'static str) {
     use Kindly::*;
     match code {
         0 => (Clear, t!("Ясно", "Clear")),
@@ -75,44 +75,44 @@ fn meaning(code: u32) -> (Kindly, &'static str) {
 }
 
 /// «−3°», с настоящим минусом.
-fn deg(v: i64) -> String {
+pub(super) fn deg(v: i64) -> String {
     format!("{}{}°", if v < 0 { "−" } else { "" }, v.abs())
 }
 
 #[derive(Clone, Debug)]
-struct Hour {
-    h: u32,
-    v: i64,
-    code: u32,
-    day: bool,
+pub(super) struct Hour {
+    pub(super) h: u32,
+    pub(super) v: i64,
+    pub(super) code: u32,
+    pub(super) day: bool,
 }
 
 #[derive(Clone, Debug)]
-struct Day {
-    d: usize,
-    max: i64,
-    min: i64,
-    code: u32,
+pub(super) struct Day {
+    pub(super) d: usize,
+    pub(super) max: i64,
+    pub(super) min: i64,
+    pub(super) code: u32,
 }
 
 #[derive(Clone, Debug)]
-struct Now {
-    v: i64,
-    feel: i64,
-    wind: i64,
-    code: u32,
-    day: bool,
-    place: String,
-    rough: bool,
-    at: f64,
-    hours: Vec<Hour>,
-    days: Vec<Day>,
+pub(super) struct Now {
+    pub(super) v: i64,
+    pub(super) feel: i64,
+    pub(super) wind: i64,
+    pub(super) code: u32,
+    pub(super) day: bool,
+    pub(super) place: String,
+    pub(super) rough: bool,
+    pub(super) at: f64,
+    pub(super) hours: Vec<Hour>,
+    pub(super) days: Vec<Day>,
     /// Осадки по четвертям часа.
     wet: Vec<rain::Wet>,
 }
 
 impl Now {
-    fn read(v: &Value) -> Option<Now> {
+    pub(super) fn read(v: &Value) -> Option<Now> {
         let n = |v: &Value, k: &str| v[k].as_f64().filter(|n| n.abs() < 1e4).map(|n| n as i64);
         let code = |v: &Value| v["code"].as_f64().map(|c| c as u32);
         let list = |k: &str| v[k].as_array().map(|l| l.as_slice()).unwrap_or_default();
@@ -591,7 +591,7 @@ fn cell(p: &mut Paint, (x, y): (f32, f32), wide: f32, name: &str, code: u32, day
 }
 
 /// Рисунок погоды стороной `side` с серединой в `at`. `t`: время для движения, None: стоит.
-fn glyph(p: &mut Paint, code: u32, day: bool, at: (f32, f32), side: f32, t: Option<f32>) {
+pub(super) fn glyph(p: &mut Paint, code: u32, day: bool, at: (f32, f32), side: f32, t: Option<f32>) {
     use Kindly::*;
     let (kind, k, s) = (meaning(code).0, side / 24.0, t.unwrap_or(0.0));
     p.push((0.0, 0.0), (k, k), (at.0 - side / 2.0, at.1 - side / 2.0));

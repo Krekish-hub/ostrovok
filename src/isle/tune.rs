@@ -6,10 +6,10 @@ use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::DirectWrite::{DWRITE_LINE_METRICS, DWRITE_TEXT_METRICS};
 
-const PREV: &str = "M20.5 6.5v11L12 12zM12 6.5v11L3.5 12z";
-const NEXT: &str = "M3.5 6.5v11L12 12zM12 6.5v11L20.5 12z";
-const PLAY: &str = "M7.5 5.5v13L18.5 12z";
-const PAUSE: &str = "M7.5 5.5h2.6v13H7.5zM13.9 5.5h2.6v13h-2.6z";
+pub(super) const PREV: &str = "M20.5 6.5v11L12 12zM12 6.5v11L3.5 12z";
+pub(super) const NEXT: &str = "M3.5 6.5v11L12 12zM12 6.5v11L20.5 12z";
+pub(super) const PLAY: &str = "M7.5 5.5v13L18.5 12z";
+pub(super) const PAUSE: &str = "M7.5 5.5h2.6v13H7.5zM13.9 5.5h2.6v13h-2.6z";
 
 /// Время по краям полосы трека.
 const NUM: S = TEXT.size(120).bold().num().show();
@@ -23,18 +23,18 @@ const TURN_OUT: f64 = 0.34;
 
 /// Что играет. Место в треке плеер сообщает редко, между сообщениями считаем сами: `base` секунд было в `since`.
 #[derive(Clone, Default, PartialEq, Debug)]
-struct Song {
-    title: String,
-    artist: String,
-    playing: bool,
+pub(super) struct Song {
+    pub(super) title: String,
+    pub(super) artist: String,
+    pub(super) playing: bool,
     /// Место и время, как их прислал плеер.
     pos: f64,
     at: f64,
     /// 0: длина неизвестна.
-    dur: f64,
-    next: bool,
-    prev: bool,
-    seek: bool,
+    pub(super) dur: f64,
+    pub(super) next: bool,
+    pub(super) prev: bool,
+    pub(super) seek: bool,
     /// Песня, а не ролик в браузере.
     sung: bool,
     base: f64,
@@ -42,27 +42,27 @@ struct Song {
 }
 
 impl Song {
-    fn read(v: &Value) -> Song {
+    pub(super) fn read(v: &Value) -> Song {
         let (t, n, b) = (|k: &str| v[k].as_str().unwrap_or("").to_string(), |k: &str| v[k].as_f64().unwrap_or(0.0), |k: &str| v[k] == true);
         Song { title: t("title"), artist: t("artist"), playing: b("playing"), pos: n("pos"), at: n("at"), dur: n("dur"), next: b("next"), prev: b("prev"), seek: b("seek"), sung: v["sung"] != false, base: 0.0, since: 0.0 }
     }
 
     /// Где сейчас трек, секунды. `unix`: который час в миллисекундах.
-    fn place(&self, unix: f64) -> f64 {
+    pub(super) fn place(&self, unix: f64) -> f64 {
         let s = self.base + if self.playing { (unix - self.since) / 1000.0 } else { 0.0 };
         if self.dur > 0.0 { s.min(self.dur) } else { s }.max(0.0)
     }
 
-    fn rebase(&mut self, to: f64, unix: f64) {
+    pub(super) fn rebase(&mut self, to: f64, unix: f64) {
         (self.base, self.since) = (to, unix);
     }
 
-    fn same(&self, o: &Song) -> bool {
+    pub(super) fn same(&self, o: &Song) -> bool {
         self.title == o.title && self.artist == o.artist
     }
 
     /// Пришло новое сообщение о том, что играет. `was`: прошлое, если музыка уже была.
-    fn after(mut self, was: Option<&Song>, unix: f64) -> Song {
+    pub(super) fn after(mut self, was: Option<&Song>, unix: f64) -> Song {
         match was {
             // плеер прислал только «пауза» или «играет», а место старое: считаем от своего, иначе полоса прыгнет
             Some(w) if self.same(w) && w.at == self.at && w.pos == self.pos => self.rebase(w.place(unix), unix),

@@ -51,6 +51,7 @@ pub mod style;
 mod tune;
 mod words;
 mod ui;
+pub mod wid;
 mod window;
 mod yard;
 pub use cover::{square, Cover};
@@ -707,7 +708,7 @@ impl Isle {
                     Part::Jot => self.jot_due(n),
                     Part::Shot => self.shot_due(n),
                     Part::Words => self.words_due(n),
-                    Part::Home | Part::Nav | Part::Loud | Part::Mods | Part::Code => {}
+                    Part::Home | Part::Nav | Part::Loud | Part::Mods | Part::Code | Part::Wid => {}
                 },
                 Due::Nap if self.hover || self.hearing || self.hushed() => self.wake(),
                 Due::Nap => {
@@ -1674,6 +1675,7 @@ impl Isle {
             Part::Meet => self.meet_click(k),
             Part::Code => self.code_click(k),
             Part::Words => self.words_click(k),
+            Part::Wid => self.wid_click(k),
         }
         self.live = true;
     }

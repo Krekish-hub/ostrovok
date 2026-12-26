@@ -256,6 +256,11 @@ pub struct Card(IDXGIDevice1);
 unsafe impl Send for Card {}
 
 impl Card {
+    /// Композитор на той же видеокарте: листы с карточками он возит по экрану без перерисовки.
+    pub fn stage(&self) -> Result<IDCompositionDevice> {
+        unsafe { DCompositionCreateDevice(&self.0) }
+    }
+
     pub fn wake() -> Result<Card> {
         unsafe {
             let mut d3 = None;
@@ -312,6 +317,21 @@ impl Paint {
             target.SetRoot(&visual)?;
             screen.Commit()?;
             Paint::ready(dxgi, (h, size, scale), Some(swap), Some((screen, target, visual)))
+        }
+    }
+
+    /// Без своего экрана: рисует на листе в памяти видеокарты, а готовое `lay` кладёт на чужие. Так у нескольких карточек одна кисть на всех.
+    pub fn loose(size: (u32, u32), scale: f32, card: &Card) -> Result<Paint> {
+        Paint::ready(card.0.clone(), (HWND::default(), (size.0.max(1), size.1.max(1)), scale), None, None)
+    }
+
+    /// Левый верхний угол своего листа, `size` пикселей, на лист `to` начиная с `at`.
+    pub fn lay(&self, to: &IDXGISurface, at: (i32, i32), size: (u32, u32)) -> Result<()> {
+        unsafe {
+            let how = D2D1_BITMAP_PROPERTIES1 { pixelFormat: BGRA, dpiX: 96.0, dpiY: 96.0, bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW, ..Default::default() };
+            let to = self.dc.CreateBitmapFromDxgiSurface(to, Some(&how))?;
+            let from: ID2D1Bitmap1 = self.dc.GetTarget()?.cast()?;
+            to.CopyFromBitmap(Some(&D2D_POINT_2U { x: at.0.max(0) as u32, y: at.1.max(0) as u32 }), &from, Some(&D2D_RECT_U { left: 0, top: 0, right: size.0, bottom: size.1 }))
         }
     }
 

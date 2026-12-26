@@ -62,6 +62,12 @@ pub(super) fn look(id: &str) -> &'static Look {
     }
 }
 
+/// Её контур и остальные линии: рисунок без заряда. И как она называется.
+pub(super) fn shape(id: &str) -> ([&'static str; 2], &'static str) {
+    let l = look(id);
+    ([l.body, l.more.0], l.name.t())
+}
+
 /// Вещь, в которую налит заряд, в клетке 24 на 24. `t`: сколько секунд она на виду, `part`: какая доля линий прорисована.
 pub(super) fn thing(p: &mut Paint, id: &str, t: f32, v: f32, good: bool, c: C, part: f32) {
     let l = look(id);
