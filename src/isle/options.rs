@@ -101,11 +101,15 @@ pub(super) fn wall_color(wall: &Value, sky: C, hue: Option<C>) -> Option<C> {
 }
 
 /// Тот же цвет в другом оттенке обоев, как hue-rotate и saturate в CSS.
-fn tinted(c: C, tone: usize) -> C {
+pub(super) fn tinted(c: C, tone: usize) -> C {
     // доли яркости красного, зелёного и синего
     const L: [f32; 3] = [0.213, 0.715, 0.072];
     let part = |n: u32| (c >> n & 255) as f32;
     let from = [part(24), part(16), part(8)];
+    // окна, светлячки и фонари на обоях тёплые в любом оттенке
+    if from[0] > from[2] + 70.0 {
+        return c;
+    }
     let gray: f32 = (0..3).map(|n| L[n] * from[n]).sum();
     let turn = |deg: f32| {
         let (s, k) = deg.to_radians().sin_cos();
@@ -256,6 +260,7 @@ impl Isle {
             "bg" | "acc" | "size" | "form" | "round" | "light" | "move" => self.reskin(k.1, n),
             "rest" => self.rest_pick(n),
             "style" => self.style_send(),
+            _ if k.1.starts_with("set") || k.1.starts_with("dusk") => self.looks_click(k),
             "wall" => {
                 let id = WALLS[n.min(WALLS.len() - 1)].0;
                 if self.whole("wall")["id"] != id {
@@ -563,7 +568,7 @@ mod tests {
         let far = |a: C, b: C| (0..4).map(|n| ((a >> (n * 8) & 255) as i32 - (b >> (n * 8) & 255) as i32).abs()).max().unwrap();
         assert_eq!(tinted(0x26396fff, 0), 0x26396fff);
         assert!(far(tinted(0x808080ff, 3), 0x808080ff) <= 1, "серый не меняется");
-        assert!(far(tinted(0xff000080, 4), 0x4e302f80) <= 32);
+        assert_eq!((tinted(0x0000ff80, 4), tinted(0xffb25acc, 3)), (0x10102f80, 0xffb25acc), "огни всегда тёплые");
         let (r, g, b) = (tinted(0x26396fff, 2) >> 24, tinted(0x26396fff, 2) >> 16 & 255, tinted(0x26396fff, 2) >> 8 & 255);
         assert!(g > r && g > b, "хвоя зелёная: {r} {g} {b}");
     }

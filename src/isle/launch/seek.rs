@@ -74,6 +74,8 @@ pub enum What {
     File(String),
     /// Скопированное раньше: номер записи в журнале.
     Clip(u64),
+    /// Тема: её номер в списке «Тем».
+    Set(usize),
 }
 
 pub struct Row {
@@ -366,6 +368,7 @@ impl Isle {
         let low = self.launch.find.string().trim().to_lowercase();
         let pages = if low.chars().count() > 1 { pages::find(&low, |t| self.has_tab(t)) } else { Vec::new() };
         let clips = self.clip_find(&low).into_iter().chain(self.clip_find(&turned(&low)));
+        let sets: Vec<_> = if low.chars().count() > 1 { self.looks_find(&low).into_iter().map(|n| (n, self.looks_name(n), self.looks_worn() == Some(n))).collect() } else { Vec::new() };
         let l = &mut self.launch;
         let mut rows = Vec::new();
         let mut put = |what, name: &str, sub: &str, pic: &str| rows.push(Row { what, name: name.into(), sub: sub.into(), pic: pic.into(), head: None, y: 0.0, slide: None });
@@ -380,6 +383,9 @@ impl Isle {
             for n in pages {
                 put(What::Page(n), &PAGES[n].name, if matches!(PAGES[n].go, Go::Win(_)) { "Windows" } else { t!("Островок", "Ostrovok") }, "");
             }
+            for (n, name, on) in sets {
+                put(What::Set(n), &name, if on { t!("Уже надета", "Already on") } else { t!("Надеть", "Put on") }, "");
+            }
             for f in &l.seek.files {
                 put(What::File(f.path.clone()), &f.name, &f.dir, &f.pic);
             }
@@ -391,6 +397,7 @@ impl Isle {
                 What::Clip(_) => t!("Скопированное", "Copied"),
                 What::Win(_) => t!("Открытые окна", "Open windows"),
                 What::Page(_) => t!("Настройки", "Settings"),
+                What::Set(_) => t!("Темы", "Themes"),
                 What::File(_) => t!("Файлы", "Files"),
             };
             if name != was {
@@ -485,6 +492,10 @@ impl Isle {
                         self.launch_close(true);
                     }
                     What::Page(n) => self.seek_page(PAGES[n].go),
+                    What::Set(n) => {
+                        self.launch_close(false);
+                        self.looks_put(n);
+                    }
                     What::Clip(id) => {
                         // запись снова в буфере, а клавиатура у прежнего окна: осталось вставить
                         self.ask(json!({"t": "clip", "do": "put", "id": id}));
@@ -692,6 +703,7 @@ impl Isle {
                 p.fill(r(mid.0 - 12.0, mid.1 - 12.0, 24.0, 24.0), 7.5, if own { fade(self.look.shelf, 0.32) } else { FILL });
                 p.icon(PAGES[n].icon, r(mid.0 - 8.0, mid.1 - 8.0, 16.0, 16.0), INK, 1.7);
             }
+            What::Set(n) => self.looks_badge(p, r(mid.0 - 12.0, mid.1 - 12.0, 24.0, 24.0), n),
             What::Clip(_) => {
                 p.fill(r(mid.0 - 12.0, mid.1 - 12.0, 24.0, 24.0), 7.5, fade(self.look.shelf, 0.32));
                 p.icon(crate::isle::clip::BOARD, r(mid.0 - 8.0, mid.1 - 8.0, 16.0, 16.0), INK, 1.7);
@@ -723,7 +735,7 @@ impl Isle {
                 "name": if let Act::Wait(_, t) = &a.act { t.as_str() } else { "" },
                 "note": if let Act::Note(t) = &a.act { t.text.as_str() } else { "" },
             })),
-            "rows": s.rows.iter().map(|r| json!({"kind": match r.what { What::Win(_) => "win", What::Page(_) => "page", What::File(_) => "file", What::Clip(_) => "clip" }, "name": r.name, "sub": r.sub, "head": r.head, "y": r.y})).collect::<Vec<_>>(),
+            "rows": s.rows.iter().map(|r| json!({"kind": match r.what { What::Win(_) => "win", What::Page(_) => "page", What::File(_) => "file", What::Clip(_) => "clip", What::Set(_) => "set" }, "name": r.name, "sub": r.sub, "head": r.head, "y": r.y})).collect::<Vec<_>>(),
         })
     }
 }

@@ -74,7 +74,7 @@ const APPS: &str = "Q4 4 6.500 6.500 2Q13.500 4 6.500 6.500 2Q4 13.500 6.500 6.5
 const FRESH: &str = "M19 12a7 7 0 1 1-2-4.900L19.500 9.500M19.500 5v4.500H15";
 pub(super) const NEXT: &str = "M9.500 6l6 6-6 6";
 
-static KNOBS: [Knob; 47] = [
+static KNOBS: [Knob; 51] = [
     // первая страница: разделы, а под ними то, что ни к какому разделу не относится
     knob("to", Tab::Settings, L("Вид", "Look"), NONE, "внешний вид|тема|оформление|цвет|appearance|theme|style", Go(Tab::Look, BRUSH, 0x6ea8ffff, |i| {
         let form = if i.look.notch { t!("Вырез", "Notch") } else { t!("Капсула", "Capsule") };
@@ -108,6 +108,9 @@ static KNOBS: [Knob; 47] = [
     knob("meet", Tab::Settings, L("Знакомство", "Introduction"), L("Что умеет островок и как с ним быть", "What the island does and how to use it"), "что умеет|подсказки|обучение|с чего начать|помощь|help|tour|guide|tutorial|welcome", Push(|_| (t!("Показать", "Show").into(), false))),
     knob("quit", Tab::Settings, L("Выключить островок", "Turn the island off"), NONE, "выход|выйти|закрыть|остановить|quit|exit|close|stop", Push(|_| (t!("Выход", "Quit").into(), false))),
     // «Вид»
+    knob("to", Tab::Look, L("Темы", "Themes"), L("Обои, цвета и форма одним нажатием", "Wallpaper, colors and shape in one click"), "тема|темы|готовый вид|профили|наборы|themes|presets|profiles", Go(Tab::Sets, "", 0, |i| {
+        (i.looks_worn().map_or(t!("Свой вид", "Your own").into(), |n| i.looks_name(n)), false)
+    })),
     knob("rest", Tab::Look, L("В покое", "At rest"), NONE, "скрыть островок|спрятать|капелька|часы|только питомец|невидимый|hide|drop|clock|invisible", Own(82.0)),
     Knob { seen: |i| i.has("words"), ..knob("words.rest", Tab::Look, L("Слова песни в покое", "Lyrics at rest"), L("Строка рядом с часами, пока играет музыка", "A line by the clock while music plays"), "текст песни|караоке|строка|lyrics|karaoke", Flip(|i| i.flag("words.rest", false))) },
     knob("bg", Tab::Look, L("Цвет островка", "Island color"), NONE, "фон|черный|прозрачный|стекло|от обоев|background|black|glass|transparent|colour", Dots(|i| {
@@ -129,6 +132,10 @@ static KNOBS: [Knob; 47] = [
         (i.shown_rings().into_iter().map(|id| ui::gauge_name(id).0).collect::<Vec<_>>().join(", "), false)
     })),
     knob("style", Tab::Look, L("Весь вид одним файлом", "The whole look in one file"), L("Цвета, форма, питомец и обои", "Colors, shape, pet and wallpaper"), "поделиться|отдать другу|экспорт|share|export|friend", Push(|_| (t!("Отдать другу", "Share").into(), false))),
+    // «Темы»
+    knob("set", Tab::Sets, L("Готовые и свои темы", "Ready and saved themes"), NONE, "сохранить вид|ночной город|туманный лес|закат в горах|глубина|дождливый вечер|северное сияние|млечный путь|нуар|в такт музыке|чистый лист|save look", Own(0.0)),
+    knob("dusk", Tab::Sets, L("Вечером другая тема", "Another theme in the evening"), L("Меняется сама после заката и утром", "It changes by itself at sunset and at sunrise"), "закат|ночь|по расписанию|днем и ночью|sunset|night|schedule|auto", Flip(Isle::dusk_on)),
+    Knob { seen: Isle::dusk_on, ..knob("dusk.pair", Tab::Sets, NONE, NONE, "", Own(92.0)) },
     // «Обои»
     knob("wall", Tab::Wall, L("Живые обои", "Live wallpaper"), NONE, "фон|заставка|горы|лес|город|созвездия|волны|сияние|глубина|медузы|дождь|background|mountains|forest|city|waves|stars|aurora|jellyfish|rain", Own(215.0)),
     Knob { seen: |i| i.wall_at() > 0, ..knob("tone", Tab::Wall, L("Оттенок обоев", "Wallpaper tint"), NONE, "цвет обоев|по часам|закат|ночь|обложка|color|sunset|night|colour|album cover", Dots(|i| {
@@ -189,7 +196,7 @@ pub(super) fn has(key: &str) -> bool {
 
 /// Страница собрана из строк `KNOBS`.
 pub(super) fn listed(t: Tab) -> bool {
-    matches!(t, Tab::Settings | Tab::Look | Tab::Wall | Tab::Dock | Tab::Alerts | Tab::Report)
+    matches!(t, Tab::Settings | Tab::Look | Tab::Wall | Tab::Dock | Tab::Alerts | Tab::Report | Tab::Sets)
 }
 
 /// Что нашлось: строка настроек или модуль по его номеру.
@@ -233,7 +240,8 @@ impl Isle {
     fn knob_rows(&self, t: Tab) -> (Vec<(usize, f32, f32)>, f32) {
         let mut y = 0.0;
         let list = KNOBS.iter().enumerate().filter(|(_, k)| k.at == t && (k.seen)(self)).map(|(n, k)| {
-            let (at, h) = (y + k.gap(), k.tall());
+            // тем столько, сколько человек сохранил
+            let (at, h) = (y + k.gap(), if k.key == "set" { self.looks_tall() } else { k.tall() });
             y = at + h;
             (n, at, h)
         });
@@ -251,7 +259,7 @@ impl Isle {
 
     /// Высота списка и окошка, в котором он ездит.
     fn knobs_span(&self, t: Tab) -> (f32, f32) {
-        let view = self.knobs_tall(t) - if t == Tab::Settings { FIND } else { 0.0 };
+        let view = self.knobs_tall(t) - if t == Tab::Settings { FIND } else if t == Tab::Sets { self.looks_back() } else { 0.0 };
         let all = if t == Tab::Settings && self.knob_seeking() { self.knobs.found.iter().map(|h| self.found_tall(*h)).sum() } else { self.knob_rows(t).1 };
         (all + FOOT, view)
     }
@@ -271,6 +279,17 @@ impl Isle {
             self.knobs.since = self.now;
         }
         self.knobs.mark = None;
+        if t == Tab::Sets {
+            self.looks_open();
+        }
+    }
+
+    /// Прокрутить открытую страницу так, чтобы было видно от `from` до `to`.
+    pub(super) fn knobs_reveal(&mut self, from: f32, to: f32) {
+        let (all, view) = self.knobs_span(self.tab);
+        let roll = &mut self.knobs.rolls[self.tab as usize];
+        roll.fit(all - view);
+        roll.reveal(from, to, view);
     }
 
     /// Открыть страницу строки `n` и показать, где она там.
@@ -312,9 +331,16 @@ impl Isle {
         self.knobs.held && self.focused(true)
     }
 
+    /// Забрать клавиатуру.
+    pub(super) fn knobs_take(&mut self) {
+        self.knobs.held = true;
+        self.focus(true, false);
+    }
+
     /// Отдать клавиатуру. `keep`: её уже забрало другое окно.
     pub(super) fn knobs_drop(&mut self, keep: bool) {
         if std::mem::take(&mut self.knobs.held) {
+            self.looks_named();
             self.never(Due::Own(Part::Options, BLINK));
             self.focus(false, keep);
             self.live = true;
@@ -324,7 +350,7 @@ impl Isle {
     /// Зовётся в конце `go`. Открыли найденное: слова ждут возвращения, а ушли из настроек, забываем.
     pub(super) fn knobs_scene(&mut self) {
         let on = self.scene == Open;
-        if !on || self.tab != Tab::Settings {
+        if !on || !(self.tab == Tab::Settings || self.tab == Tab::Sets && self.looks_naming()) {
             self.knobs_drop(false);
         }
         if self.knob_seeking() && !(on && (self.tab == Tab::Settings || self.tab.inner())) {
@@ -345,6 +371,10 @@ impl Isle {
     }
 
     pub(super) fn knobs_key(&mut self, vk: VIRTUAL_KEY, ctrl: bool, shift: bool) {
+        // пишут имя темы, а не запрос
+        if self.looks_naming() {
+            return self.looks_key(vk, ctrl, shift);
+        }
         match vk {
             VK_ESCAPE if self.knob_seeking() => {
                 self.knobs.field.set("");
@@ -371,6 +401,9 @@ impl Isle {
     }
 
     pub(super) fn knobs_letter(&mut self, c: u16) {
+        if self.looks_naming() {
+            return self.looks_letter(c);
+        }
         if self.knobs.field.text.len() < 40 && self.knobs.field.letter(c) {
             self.knobs_typed();
         }
@@ -379,8 +412,7 @@ impl Isle {
     pub(super) fn knobs_slid(&mut self, x: f32, done: bool) {
         let fresh = !self.knobs.held;
         if fresh {
-            self.knobs.held = true;
-            self.focus(true, false);
+            self.knobs_take();
         }
         if let Some(mut p) = self.p.take() {
             self.knobs.field.press(&mut p, ui::TYPED, x * ui::FIELD.1, !fresh && self.ui.held.is_some() && !done);
@@ -402,6 +434,13 @@ impl Isle {
                 self.later(Due::Own(Part::Options, BLINK), wait);
             }
             view.y += FIND;
+        }
+        if t == Tab::Sets {
+            let on = self.looks_back() > 0.0;
+            let k = self.ui.tw(Isle::own("set.undo"), 0, on as u8 as f32, 0.35, OUT);
+            // список уступает полоске место, а не прячется под неё
+            view.h = self.knobs_tall(t) - super::looks::BACK * k;
+            self.looks_strip(p, r(a.x, a.y + self.knobs_tall(t) - super::looks::BACK + 3.0, a.w, super::looks::BACK), k);
         }
         self.ui.hit(r(view.x - 10.0, view.y, view.w + 20.0, view.h), Key(Part::Options, "list", t as usize), Kind::Scroll);
         let shift = p.snap(self.knobs.rolls[t as usize].x());
@@ -554,6 +593,8 @@ impl Isle {
         match key {
             "rest" => self.rest_cards(p, b),
             "wall" => self.wall_cards(p, b),
+            "set" => self.looks_cards(p, b),
+            "dusk.pair" => self.looks_pair(p, b),
             "dockless" => say(p, t!("Выберите «Док», и здесь появятся его настройки", "Pick the dock and its settings will show up here"), SMALL, b, DIM),
             "about" => {
                 let code = if self.opts.code.is_empty() { String::new() } else { f!("Этот компьютер: {}", "This computer: {}", self.opts.code) };
@@ -604,7 +645,7 @@ mod tests {
         for (n, k) in KNOBS.iter().enumerate() {
             assert!(listed(k.at) && k.also == k.also.to_lowercase() && !k.also.contains('ё'), "{}", k.key);
             assert!(KNOBS[..n].iter().all(|o| o.key == "to" || o.key != k.key), "дважды: {}", k.key);
-            assert!(k.name.is_empty() == matches!(k.key, "dockless" | "about"), "{}", k.key);
+            assert!(k.name.is_empty() == matches!(k.key, "dockless" | "about" | "dusk.pair"), "{}", k.key);
         }
         // у каждого раздела свой значок и свой цвет
         let parts: Vec<_> = KNOBS.iter().filter(|k| k.at == Tab::Settings).filter_map(|k| if let Go(to, icon, tone, _) = k.how { Some((to, icon, tone, k.name)) } else { None }).collect();
@@ -617,7 +658,7 @@ mod tests {
     /// Каждая строка меняет то, что показывает.
     #[test]
     fn answering() {
-        let mut i = isle(json!({"bar": "dock", "wall": {"id": "waves", "tone": 1}, "share": true, "sky": {"on": true}, "words": true}));
+        let mut i = isle(json!({"bar": "dock", "wall": {"id": "waves", "tone": 1}, "share": true, "sky": {"on": true}, "words": true, "dusk": {"on": true}}));
         for k in KNOBS.iter().filter(|k| k.key != "bar") {
             assert!((k.seen)(&i) || k.key == "dockless", "{}", k.key);
             match k.how {

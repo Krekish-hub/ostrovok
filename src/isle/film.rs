@@ -246,6 +246,50 @@ fn knobs(name: &'static str) -> Option<Vec<String>> {
     Some(f.cut)
 }
 
+/// Темы: карточки, примерка, своё имя, вечером другая.
+fn themes(name: &'static str) -> Option<Vec<String>> {
+    let mut f = rich(name)?;
+    f.i.jot_away();
+    let tap = |f: &mut Film, key: &'static str, n: usize| f.i.options_click(Key(Part::Options, key, n));
+    f.i.show(Tab::Look);
+    f.i.show(Tab::Sets);
+    f.shot("sets");
+    // надеты по очереди: видно, как на островке смотрится каждая
+    for n in 0..11 {
+        tap(&mut f, "set", n);
+        f.i.ui.over = Some(Key(Part::Options, "set", n));
+        f.shot(&format!("sets-{n}"));
+    }
+    // играет песня с красной обложкой: «В такт музыке» берёт её цвет
+    f.i.wall_dress(0xd23a2cff);
+    f.shot("sets-cover");
+    tap(&mut f, "set", 2);
+    for (k, n) in [("bg", 2), ("acc", 4), ("round", 1)] {
+        tap(&mut f, k, n);
+    }
+    tap(&mut f, "set.new", 0);
+    tap(&mut f, "tone", 1);
+    tap(&mut f, "set.new", 0);
+    tap(&mut f, "wall", 0);
+    f.shot("sets-own");
+    tap(&mut f, "set.bin", 11);
+    f.i.scrolled(Key(Part::Options, "list", 0), -260.0);
+    f.shot("sets-gone");
+    tap(&mut f, "set.name", 12);
+    f.shot("sets-name");
+    tap(&mut f, "dusk", 0);
+    f.i.scrolled(Key(Part::Options, "list", 0), -3000.0);
+    f.shot("sets-dusk");
+    f.i.show(Tab::Start);
+    f.shot("sets-start");
+    for (n, q) in ["тема", "theme", "ночной"].into_iter().enumerate() {
+        f.i.launch_key(VK_A, true, false);
+        q.encode_utf16().for_each(|c| f.i.launch_letter(c));
+        f.shot(&format!("sets-find-{n}"));
+    }
+    Some(f.cut)
+}
+
 /// Плашки: каждая на своём островке, чтобы прежняя не мешала.
 /// Погода, при которой через полчаса что-то начнётся.
 fn falls(code: u32) -> Value {
@@ -301,6 +345,11 @@ fn fits(all: fn(&'static str) -> Option<Vec<String>>) {
 #[test]
 fn lyrics_fit() {
     fits(lyrics);
+}
+
+#[test]
+fn themes_fit() {
+    fits(themes);
 }
 
 #[test]

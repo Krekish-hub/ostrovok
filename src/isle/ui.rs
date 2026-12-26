@@ -294,6 +294,7 @@ impl Isle {
             (Part::Options, "bg" | "acc", AUTO) => t!("Цвет от ваших обоев", "Color from your wallpaper"),
             (Part::Options, "bg", GLASS) => if self.clear { t!("Прозрачный", "Transparent") } else { t!("Стекло: размывает то, что под ним", "Glass: blurs what is behind") },
             (Part::Options, "rest", n) => self.rest_about(n)?,
+            (Part::Options, "set.name" | "set.bin", _) => self.looks_about(k)?,
             (Part::Options, "tone", DAY) => t!("По часам: утро, день, закат и ночь", "By the clock: morning, day, sunset, night"),
             (Part::Options, "tone", COVER) => t!("По обложке песни, которая играет", "From the cover of the song playing"),
             (Part::Yard, name, n) => yard::about(name, n)?,

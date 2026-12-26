@@ -176,6 +176,13 @@ pub(super) fn fits(name: crate::lang::L, also: &str, q: &str) -> u32 {
     if q.is_empty() { 0 } else { pages::rate(name, also, &q) }
 }
 
+/// То же для имени, которое человек придумал сам: второго языка у него нет.
+pub(super) fn holds(name: &str, q: &str) -> bool {
+    let same = |t: &str| t.trim().to_lowercase().replace('ё', "е");
+    let (name, q) = (same(name), same(q));
+    !q.is_empty() && (name.contains(&q) || name.contains(&swap(&q)))
+}
+
 /// 3: имя начинается с `q`, 2: с него начинается слово, 1: встречается где-то внутри.
 fn matches(low: &str, q: &str) -> u32 {
     match low.find(q) {

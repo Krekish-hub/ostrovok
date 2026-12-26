@@ -43,3 +43,27 @@ fn all(tongue: &str) -> Option<Vec<String>> {
 fn dock_fits() {
     crate::paint::judge(all("ru"), lang::english(|| all("en")));
 }
+
+/// Сменили тему: краски дока перетекают, а не прыгают.
+#[test]
+fn dyes() {
+    let spot = Spot { x: 0, y: 0, w: 1920, h: 1080, scale: 1.0, covered: false };
+    let keep = |bg: u32, acc: u32| json!({"t": "keep", "pins": [], "look": {"bg": bg, "acc": acc}, "dock": {}, "tint": null});
+    let mut v = View::new(HWND::default(), spot, keep(0, 0), Box::new(|_| {}), false);
+    let paints = |v: &mut View| v.paints().map(|c| *c);
+    let was = paints(&mut v);
+    v.kept(&keep(3, 3));
+    assert_eq!(paints(&mut v), was, "сразу ничего не сменилось");
+    let to = v.dye.2;
+    v.step(Instant::now(), 0.45);
+    let mid = paints(&mut v);
+    assert!(mid != was && mid != to && v.live);
+    // те же краски ещё раз: едем дальше, а не сначала
+    v.kept(&keep(3, 3));
+    v.step(Instant::now(), 0.46);
+    assert_eq!((paints(&mut v), v.dye.0), (to, 1.0));
+    // без анимаций сразу
+    v.calm = true;
+    v.kept(&keep(0, 0));
+    assert_eq!(paints(&mut v), was);
+}
