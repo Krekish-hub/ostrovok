@@ -143,6 +143,11 @@ impl Isle {
         false
     }
 
+    /// Кружки идут к новым показаниям.
+    pub(super) fn home_spin(&self) -> bool {
+        self.scene == Open && self.tab == Tab::Home && self.house.rings.iter().any(|h| h.busy(self.now))
+    }
+
     pub(super) fn home_click(&mut self, k: Key) {
         match k.1 {
             "rings" | "cell" => self.show(Tab::Rings),

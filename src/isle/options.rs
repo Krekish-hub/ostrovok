@@ -530,7 +530,7 @@ impl Isle {
         let over = self.ui.over == Some(key);
         let ink = self.ui.lit(key, 1, on || over);
         let grown = self.ui.tw(key, 2, if on { 1.06 } else { 1.0 }, 0.45, OUT);
-        let part = self.ui.tw(key, 3, v, 0.7, OUT) / 100.0;
+        let part = self.ui.dial(key, 3, v, 0.7, OUT) / 100.0;
         let no = self.opts.no.filter(|o| o.0 == n).map_or(0.0, |o| refuse((self.now - o.1) as f32));
         p.push(a.mid(), (sink, sink), (no, 0.0));
         p.fill(a, 14.0, mix(0xffffff14, FILL, k));
@@ -543,7 +543,7 @@ impl Isle {
         p.push(at, (grown, grown), (0.0, 0.0));
         const SIDE: f32 = 30.0 / 36.0;
         if let Some([_, up]) = net {
-            let up = self.ui.tw(key, 4, rush(up), 0.7, OUT) / 100.0;
+            let up = self.ui.dial(key, 4, rush(up), 0.7, OUT) / 100.0;
             home::halves(p, at, SIDE, (part, c), up, 3.4);
         } else {
             p.arc(at, 15.5 * SIDE, 1.0, FILL, 3.4 * SIDE);

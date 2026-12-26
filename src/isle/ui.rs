@@ -90,6 +90,8 @@ pub struct Ui {
     pub over: Option<Key>,
     pub held: Option<Key>,
     tws: HashMap<(Key, u8), Tw>,
+    /// Показания: идут к новому числу не спеша, см. `dial`.
+    dials: HashMap<(Key, u8), Tw>,
     /// Подсветка кнопок и номер кадра, в котором каждую рисовали последний раз.
     warms: HashMap<Key, (Tw, u32)>,
     turn: u32,
@@ -143,6 +145,14 @@ impl Ui {
         t.x(now)
     }
 
+    /// То же для показаний, которые меняются сами: кружок загрузки, уровень звука. Частоты быстрого экрана им не нужно.
+    pub fn dial(&mut self, key: Key, slot: u8, to: f32, long: f32, how: Bez) -> f32 {
+        let (now, long) = (self.now, if self.still { 0.0 } else { long });
+        let t = self.dials.entry((key, slot)).or_insert(Tw::at(to));
+        t.go(now, to, long, 0.0, how);
+        t.x(now)
+    }
+
     /// Поставить плавное число сразу на место: отсюда начнётся следующий переход.
     pub fn put(&mut self, key: Key, slot: u8, x: f32) {
         self.tws.insert((key, slot), Tw::at(x));
@@ -189,9 +199,15 @@ impl Ui {
         self.tws.values().chain(self.warms.values().map(|w| &w.0)).any(|t| t.busy(self.now))
     }
 
+    /// Движутся показания.
+    pub fn slow(&self) -> bool {
+        self.dials.values().any(|t| t.busy(self.now))
+    }
+
     /// Островок закрыли: переходы кнопок больше не нужны.
     pub fn forget(&mut self) {
         self.tws.clear();
+        self.dials.clear();
         self.warms.clear();
         self.tip = Tip::default();
     }

@@ -496,3 +496,91 @@ fn pages_cost() {
         println!("{:<9} кадр {mean:.2} мс, 99 % до {:.2}, худший {:.1}; под курсором {:.0} %, позади {:.0} %", format!("{t:?}"), all[all.len() * 99 / 100], all[all.len() - 1], under * 100.0, behind * 100.0);
     }
 }
+
+/// Экран 240 Гц, всё доехало, `secs` секунд покоя: сколько кадров в секунду островок рисует. Время тут своё, а кадры
+/// настоящие: часть движений начинает сам рисунок. `tell`: что приходит островку тридцать раз в секунду.
+fn rest(f: &mut Film, secs: f64, tell: Option<fn(u32) -> Value>) -> f64 {
+    let i = &mut f.i;
+    (i.easy, i.eyes, i.calm) = (2, 4, 4);
+    let (from, mut frames, mut told) = (i.now, 0, 0);
+    let (mut second, mut beat) = (i.now, i.now);
+    i.live = true;
+    while i.now < from + secs {
+        if i.now >= second {
+            second += 1.0;
+            i.heard(&json!({"t": "sys", "cpu": 30 + second as i64 % 3, "ram": 50, "batt": 80, "ac": true}));
+        }
+        if let Some(t) = tell.filter(|_| i.now >= beat) {
+            (beat, told) = (beat + 1.0 / 30.0, told + 1);
+            i.heard(&t(told));
+        }
+        i.overdue();
+        if !std::mem::take(&mut i.live) {
+            let next = i.due.iter().map(|d| d.1).fold(second, f64::min).min(if tell.is_some() { beat } else { second });
+            i.now = next.max(i.now + 0.001);
+            continue;
+        }
+        let busy = i.step((i.now - i.last).clamp(0.004, 0.05) as f32);
+        i.last = i.now;
+        i.live |= busy;
+        i.frame(busy).expect("кадр");
+        frames += 1;
+        i.now += i.p.as_ref().unwrap().pace as f64 / 240.0;
+    }
+    frames as f64 / secs
+}
+
+/// В покое кадры стоит рисовать только ради того, что и правда движется, а показаниям и украшениям хватает
+/// шестидесяти в секунду и на быстром экране. Питомец моргает когда вздумает, поэтому здесь его нет.
+#[test]
+fn rests() {
+    let level = |n: u32| json!({"t": "lvl", "v": 300 + n * 37 % 200});
+    let quiet = |_: u32| json!({"t": "lvl", "v": 0});
+    let mixer = |n: u32| json!({"t": "mixer", "lvl": [20 + n * 7 % 60, 0]});
+    let open = |f: &mut Film, t: Tab| {
+        f.i.hover(true);
+        f.i.show(t);
+    };
+    type Set = fn(&mut Film, &dyn Fn(&mut Film, Tab));
+    let all: [(&str, f64, Option<fn(u32) -> Value>, Set); 14] = [
+        ("покой", 1.0, None, |_, _| {}),
+        ("песня", 31.0, Some(level), |f, _| f.tell(song())),
+        ("тихая песня", 1.0, Some(quiet), |f, _| f.tell(song())),
+        ("загрузка", 61.0, None, |f, _| f.tell(json!({"t": "event", "id": "a", "kind": "load", "state": "on", "name": "Snow.zip", "size": 124e6, "speed": 8e6}))),
+        ("обзор", 61.0, None, |f, open| open(f, Tab::Home)),
+        ("кружки", 61.0, None, |f, open| open(f, Tab::Rings)),
+        ("настройки", 2.0, None, |f, open| open(f, Tab::Settings)),
+        ("уведомления", 2.0, None, |f, open| open(f, Tab::Notes)),
+        ("вид", 2.0, None, |f, open| open(f, Tab::Look)),
+        ("погода", 61.0, None, |f, open| open(f, Tab::Sky)),
+        ("громкость", 61.0, Some(mixer), |f, open| {
+            open(f, Tab::Loud);
+            f.tell(json!({"t": "mixer", "list": [{"id": "a", "name": "Paint", "v": 80, "on": true}, {"id": "b", "name": "Word", "v": 50, "on": false}]}));
+        }),
+        ("файл над островком", 61.0, None, |f, _| {
+            f.i.near = true;
+            f.i.go();
+        }),
+        ("обновляемся", 61.0, None, |f, _| f.tell(json!({"t": "update", "state": "self"}))),
+        ("вопрос", 61.0, None, |f, _| f.tell(json!({"t": "update", "state": "found", "v": "9.9.9"}))),
+    ];
+    let mut over = Vec::new();
+    for (what, most, tell, set) in all {
+        let Some(mut f) = rich("ru") else { return };
+        f.i.jot_away();
+        f.tell(json!({"t": "keeps", "k": "pet", "v": false}));
+        // точек поменьше: считаем кадры, а не смотрим на них
+        (f.i.p, f.i.spot.scale) = (Paint::off(STAGE, 0.25), 0.25);
+        f.i.hover(false);
+        f.i.shut();
+        f.run();
+        set(&mut f, &open);
+        for _ in 0..3 {
+            f.run();
+        }
+        let n = rest(&mut f, 3.0, tell);
+        println!("{what}: {n:.1} кадров в секунду, {:?}", f.i.scene);
+        over.extend((n > most).then(|| format!("{what}: {n:.1} вместо {most}")));
+    }
+    assert!(over.is_empty(), "лишние кадры: {over:?}");
+}
