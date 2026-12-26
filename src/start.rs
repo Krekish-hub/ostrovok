@@ -279,11 +279,6 @@ pub fn adopt(path: &str, on: bool) {
     let _ = std::fs::write(own_file(), list.join("\n"));
 }
 
-/// Полный адрес программы для другого процесса: по нему он найдёт её же, а не похожую.
-fn way(item: &IShellItem) -> Option<String> {
-    take(unsafe { item.GetDisplayName(SIGDN_DESKTOPABSOLUTEPARSING) })
-}
-
 /// Чем открыть программу из списка: ярлыком, самим exe или через список Windows.
 fn address(id: &str) -> String {
     let low = id.to_lowercase();
@@ -514,7 +509,7 @@ pub fn watch(p: EventLoopProxy<Msg>, commands: Receiver<Cmd>) {
                     let mut list = Vec::new();
                     for a in &fresh[from..at] {
                         // помощник не смог или пропал: рисуем сами
-                        let far = painter.as_mut().and_then(|p| p.draw(&way(&a.item)?).inspect_err(|_| lost = true).ok()?);
+                        let far = painter.as_mut().and_then(|p| p.draw(&address(&a.id)).inspect_err(|_| lost = true).ok()?);
                         if std::mem::take(&mut lost) {
                             painter = None;
                         }
@@ -781,7 +776,7 @@ mod tests {
         let mut p = draw::Painter::new(std::path::Path::new(&exe), false).unwrap();
         let mut far = Vec::new();
         for a in &all {
-            far.push(p.draw(&way(&a.item).unwrap()).unwrap());
+            far.push(p.draw(&address(&a.id)).unwrap());
             if far.len() == 1 {
                 println!("первый значок через {} мс", t.elapsed().as_millis());
             }
@@ -790,9 +785,17 @@ mod tests {
         println!("{} значков за {} мс, у нас прибавилось {:.1} МБ, из них сами картинки {own:.1}", all.len(), t.elapsed().as_millis(), weight().0 - was);
         drop(p);
         let t = Instant::now();
-        let other: Vec<_> = all.iter().zip(&far).filter(|(a, f)| pixels(&a.item, &[SIDE]).pop() != **f).map(|(a, _)| &a.name).collect();
+        let mut other = Vec::new();
+        for (a, f) in all.iter().zip(&far) {
+            let near = pixels(&a.item, &[SIDE]).pop();
+            if near != *f {
+                let far = near.iter().zip(f).flat_map(|(a, b)| a.0.iter().zip(&b.0)).map(|(a, b)| a.abs_diff(*b)).max();
+                let again = by_path(&address(&a.id)).map(|i| pixels(&i, &[SIDE]).pop() == near);
+                other.push(format!("{}: сами {:?}, помощник {:?}, разница {far:?}, сами по адресу так же {again:?}", address(&a.id), near.map(|p| p.1), f.as_ref().map(|p| p.1)));
+            }
+        }
         println!("сами: {} мс, прибавилось уже {:.1} МБ", t.elapsed().as_millis(), weight().0 - was);
-        assert!(all.len() > 5 && other.is_empty(), "другие значки: {other:?}");
+        assert!(all.len() > 5 && other.is_empty(), "других значков {}: {:#?}", other.len(), &other[..other.len().min(12)]);
     }
 
     #[test]
