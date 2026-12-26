@@ -20,7 +20,7 @@ use std::time::Instant;
 use windows::core::{w, Result, BOOL, PCWSTR};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::DirectComposition::*;
-use windows::Win32::Graphics::Dwm::DwmFlush;
+use windows::Win32::Graphics::Dwm::{DwmFlush, DwmSetWindowAttribute, DWMWA_EXCLUDED_FROM_PEEK};
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT_B8G8R8A8_UNORM};
 use windows::Win32::Graphics::Dxgi::IDXGISurface;
 use windows::Win32::Graphics::Gdi::*;
@@ -182,10 +182,12 @@ unsafe fn make(covered: bool, act: Box<dyn Fn(Value) + Send>) -> Result<()> {
     let class = WNDCLASSW { lpfnWndProc: Some(heard), hInstance: module.into(), lpszClassName: CLASS, ..Default::default() };
     RegisterClassW(&class);
     let style = WS_EX_NOREDIRECTIONBITMAP | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
-    let h = CreateWindowExW(style, CLASS, CLASS, WS_POPUP, -4000, 0, 100, 100, None, None, Some(module.into()), None)?;
+    let h = CreateWindowExW(style, CLASS, CLASS, WS_POPUP, -12000, 0, 100, 100, None, None, Some(module.into()), None)?;
     let _ = SetLayeredWindowAttributes(h, COLORREF(0), 255, LWA_ALPHA);
     // окно почти во весь экран, но это не игра: панель задач из-за него прятаться не должна
     let _ = SetPropW(h, w!("NonRudeHWND"), Some(HANDLE(1 as _)));
+    // «Показать рабочий стол» под курсором делает окна стеклянными, а карточки часть стола
+    let _ = DwmSetWindowAttribute(h, DWMWA_EXCLUDED_FROM_PEEK, &BOOL(1) as *const _ as _, 4);
     let mut feed = Feed::default();
     feed.cover = ART.lock().unwrap().as_ref().map(Cover::twin);
     let mut desk = Desk {
@@ -497,6 +499,17 @@ impl Tile {
         [&mut self.x, &mut self.y, &mut self.w, &mut self.h, &mut self.big, &mut self.tilt]
     }
 
+    /// Ложится на стол сверху через `late` секунд.
+    fn enter(&mut self, now: f64, late: f64, still: bool) {
+        self.seen = Tw::at(0.0);
+        self.seen.go(now, 1.0, if still { 0.0 } else { 0.3 }, late as f32, EASE);
+        (self.face.since, self.brisk) = (now + late + 0.1, now + late + 1.2);
+        if !still {
+            self.big = Spring { x: 1220.0, v: 0.0, to: 1000.0 };
+            self.y.x = self.y.to - 26.0 * self.screen.scale;
+        }
+    }
+
     /// Доехать сразу: движения не видно или его просили убрать.
     fn rest(&mut self) {
         self.springs().into_iter().for_each(|s| *s = Spring::at(s.to));
@@ -606,7 +619,7 @@ impl Desk {
             self.event(e);
         }
         // о закрытых карточках узнаём, не открылись ли, а перед рисунком, не закрыли ли его
-        let doubt = self.wants.0 || self.tiles.iter().any(|t| !t.shown || t.dirty);
+        let doubt = self.top || self.wants.0 || self.tiles.iter().any(|t| !t.shown || t.dirty);
         if self.looks.iter().any(|t| self.now >= *t) || doubt && self.now - self.looked >= PEEK {
             let now = self.now;
             self.looks.retain(|t| *t > now);
@@ -812,16 +825,12 @@ impl Desk {
         let (now, tone) = (self.now, Tone::new(&self.look, self.light));
         let (w, h) = slot.size.wh();
         let mut face = Face::default();
-        (face.apart, face.since, face.edit) = (true, now + late + 0.1, Tw::at(self.edit.is_some() as u8 as f32));
+        (face.apart, face.edit) = (true, Tw::at(self.edit.is_some() as u8 as f32));
         let mut t = Tile {
             trap: self.trap(), at: slot.at.on(slot.size, &s), screen: s, x: Spring::at(f32::NAN), y: Spring::at(0.0), w: Spring::at(w), h: Spring::at(h), big: Spring::at(1000.0), tilt: Spring::at(0.0), seen: Tw::at(0.0), room: (w, h),
-            face, sheet: None, tone: (tone, tone, Tw::at(1.0)), dirty: true, shown: true, gone: false, brisk: now + late + 1.2, painted: -9.0, rolls: false, stamp: Stamp::default(), mood: self.feed.mood(slot.kind), back: None, slot,
+            face, sheet: None, tone: (tone, tone, Tw::at(1.0)), dirty: true, shown: true, gone: false, brisk: 0.0, painted: -9.0, rolls: false, stamp: Stamp::default(), mood: self.feed.mood(slot.kind), back: None, slot,
         };
-        let long = if self.still { 0.0 } else { 0.3 };
-        t.seen.go(now, 1.0, long, late as f32, EASE);
-        if !self.still {
-            t.big = Spring { x: 1220.0, v: 0.0, to: 1000.0 };
-        }
+        t.enter(now, late, self.still);
         self.tiles.push(t);
         self.looks.push_front(now);
     }
@@ -889,7 +898,8 @@ impl Desk {
         }
         if t.x.x.is_nan() {
             // новая: появляется на месте, чуть выше
-            (t.x, t.y) = (Spring::at(t.x.to), Spring { x: t.y.to - if self.still { 0.0 } else { 26.0 * k }, v: 0.0, to: t.y.to });
+            t.x = Spring::at(t.x.to);
+            t.y.x = t.y.to - if self.still { 0.0 } else { 26.0 * k };
         }
         (t.screen, t.at) = (s, at);
         if self.still || !t.shown {
@@ -901,7 +911,7 @@ impl Desk {
     fn trap(&self) -> HWND {
         unsafe {
             let module = GetModuleHandleW(None).unwrap_or_default();
-            CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, CLASS, CLASS, WS_POPUP, -4000, 0, 10, 10, Some(self.h), None, Some(module.into()), None).unwrap_or_default()
+            CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, CLASS, CLASS, WS_POPUP, -12000, 0, 10, 10, Some(self.h), None, Some(module.into()), None).unwrap_or_default()
         }
     }
 
@@ -1002,6 +1012,10 @@ impl Desk {
     fn look(&mut self) {
         self.looked = self.now;
         self.still = still() || self.stiff;
+        if self.gear.as_ref().is_some_and(|g| unsafe { g.stage.CheckDeviceState() }.is_ok_and(|ok| !ok.as_bool())) {
+            // драйвер перезапустился: листы пропали
+            self.drop_gear();
+        }
         // на экране блокировки активного окна нет совсем
         let shut = !quiet() && unsafe { GetForegroundWindow() }.is_invalid();
         if !quiet() {
@@ -1015,7 +1029,10 @@ impl Desk {
             if seen && !t.shown {
                 // пока её не видели, время шло: рисуем сразу как есть
                 t.dirty = true;
-                if t.sheet.is_none() && t.face.since < now {
+                if t.painted < 0.0 {
+                    // положили, пока стол был закрыт: ложится теперь, на глазах
+                    t.enter(now, 0.0, self.still);
+                } else if t.sheet.is_none() {
                     // вернулись после игры или долгой работы: проступает на своём месте
                     t.seen = Tw::at(0.0);
                     t.seen.go(now, 1.0, long, 0.0, EASE);
@@ -1195,7 +1212,7 @@ impl Desk {
         let mut by = |s: f64| to = to.min(s.max(0.0));
         self.looks.iter().for_each(|t| by(t - now));
         self.edit.iter().for_each(|t| by(t - now));
-        if self.tiles.iter().any(|t| !t.shown) {
+        if self.top || self.tiles.iter().any(|t| !t.shown) {
             by(self.looked + PEEK - now);
         }
         let unix = unix();
@@ -1366,7 +1383,7 @@ impl Desk {
             self.edit = Some(self.now + EDIT);
         }
         match e {
-            Ev::Around => self.looks.extend([self.now + 0.04, self.now + 0.4]),
+            Ev::Around => self.looks.extend([0.04, 0.4, 1.2].map(|s| self.now + s)),
             Ev::Screens => {
                 self.screens();
                 self.recolor();
@@ -1791,8 +1808,8 @@ fn monitors() -> Vec<Screen> {
     all.into_iter().map(|s| s.1).collect()
 }
 
-/// Экран для проверок: за краем настоящих.
+/// Экран для проверок: за краем настоящих и в стороне от остальных наших окон, которые в это же время проверяют рядом.
 fn aside() -> Vec<Screen> {
     let scale = std::env::var("OSTROVOK_SCALE").ok().and_then(|s| s.parse().ok()).unwrap_or(1.0);
-    vec![Screen { name: "A".into(), x: -4000, y: 0, w: 1920, h: 1032, scale }]
+    vec![Screen { name: "A".into(), x: -12000, y: 0, w: 1920, h: 1032, scale }]
 }

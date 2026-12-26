@@ -155,6 +155,7 @@ impl Isle {
         match k.1 {
             "add" => {
                 let Some(kind) = KINDS.get(k.2).copied() else { return };
+                crate::log::more::used(&format!("виджет {}", kind.id()));
                 (self.wids.laid[k.2], self.wids.full) = (self.now, 0.0);
                 if self.wid_on() {
                     return self.ask(json!({"t": "wid", "add": [kind.id()]}));
