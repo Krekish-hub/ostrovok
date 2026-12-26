@@ -2,6 +2,7 @@
 //! Здесь что происходит: из чего состоит панель, увеличение, мышь, меню и карточки. Как выглядит: draw.rs, окно: window.rs.
 //! Размеры в точках страницы, как были у страницы: масштаб экрана и размер панели уже внутри `Paint::scale`.
 use crate::days;
+use crate::isle::anim::{bend, EASE_BOTH};
 use crate::lang::many;
 use crate::paint::{r, Glide, Paint, C, R};
 use crate::tint::{self, Tint};
@@ -410,6 +411,8 @@ struct View {
     fill: C,
     /// Фон карточек над панелью.
     card: C,
+    /// Переход между красками: сколько пройдено, откуда и куда. См. `paints`.
+    dye: (f32, [C; 5], [C; 5]),
     keep: Value,
 
     names: HashMap<String, String>,
@@ -558,7 +561,7 @@ impl View {
         let now = Instant::now();
         let mut v = View {
             h, shown: false, solid: false, room: None, panes: Vec::new(), pane_k: 1.0, rear: HWND::default(), stale: Vec::new(),
-            act, p: None, w: 1500.0, tall: 520.0, z: 0.8, spot, calm, hide: true, grow: GROWS[2], tint: [0x17171bf2, 0x060608f2], blue: 0x6ea8ffff, fill: 0x3b82f6ff, card: 0x0f0f12fa, keep: Value::Null,
+            act, p: None, w: 1500.0, tall: 520.0, z: 0.8, spot, calm, hide: true, grow: GROWS[2], tint: [0x17171bf2, 0x060608f2], blue: 0x6ea8ffff, fill: 0x3b82f6ff, card: 0x0f0f12fa, dye: (1.0, [0; 5], [0; 5]), keep: Value::Null,
             names: HashMap::new(), pins: Vec::new(), run: Vec::new(), alive: HashSet::new(), aside: Vec::new(), strip: false, bare: false, off: Vec::new(), even: false, night: night(), front: 0, signs: HashMap::new(), lively: true, stacks: Vec::new(), files: HashMap::new(), fan: Default::default(), groups: HashMap::new(), group: String::new(), into: None, near: None, snow: Default::default(), walk: Default::default(), line: Default::default(), slow: false, zero: now, lang: String::new(), ready: false, gone: false, icons: HashMap::new(), asked: HashMap::new(),
             items: Vec::new(), order: Vec::new(), born: 0, left: 0.0, width: 0.0, left0: 0.0, width0: 0.0, tight: 1.0,
             over: false, mouse: None, at: (-1.0, -1.0), eye: None, wake: 0.0, drag: None, press: None, hot: None, warm: HashMap::new(), firm: HashMap::new(), hits: Vec::new(),
@@ -623,8 +626,15 @@ impl View {
 
     // ---------- вид ----------
 
+    /// Краски панели по порядку: верх, низ, буквы выбранного, заливка, карточки.
+    fn paints(&mut self) -> [&mut C; 5] {
+        let [top, low] = &mut self.tint;
+        [top, low, &mut self.blue, &mut self.fill, &mut self.card]
+    }
+
     /// Закреплённые, цвета и размер: их выбирают в островке.
     fn kept(&mut self, m: &Value) {
+        let was = self.paints().map(|c| *c);
         let n = |v: &Value, or: usize| v.as_u64().unwrap_or(or as u64) as usize;
         if self.drag.is_none() && m["pins"].is_array() {
             self.unpack(m["pins"].as_array().into_iter().flatten().map(text).collect());
@@ -654,6 +664,17 @@ impl View {
             1..6 => Tint::of(self.blue).mid,
             _ => 0x3b82f6ff,
         };
+        // сменили вид на глазах: краски перетекают вместе с островком, за те же 0,9 с
+        let new = self.paints().map(|c| *c);
+        if self.keep.is_null() || self.calm || was == new {
+            self.dye.0 = 1.0;
+        } else {
+            // те же краски прислали ещё раз: переход продолжается, а не начинается заново
+            if self.dye.0 >= 1.0 || self.dye.2 != new {
+                self.dye = (0.0, was, new);
+            }
+            self.paints().into_iter().zip(was).for_each(|(c, old)| *c = old);
+        }
         self.even = dock["shape"] == "even";
         self.hide = dock["hide"] != false;
         self.z = SIZES.get(n(&dock["size"], 1)).copied().unwrap_or(0.8);
@@ -1008,6 +1029,12 @@ impl View {
         moving |= self.feast_k.go(1.0, dt, 14.0);
         moving |= self.month_k.go(0.0, dt, 15.0) | self.cap_k.go(self.cap.1 as u8 as f32, dt, 20.0) | self.tip.k.go(self.tip.on as u8 as f32, dt, 28.0);
         moving |= self.fan.go(self.leaf[Pop::Fan as usize].on, now, dt, calm);
+        if self.dye.0 < 1.0 {
+            self.dye.0 = (self.dye.0 + dt / 0.9).min(1.0);
+            let (k, a, b) = (bend(EASE_BOTH, self.dye.0), self.dye.1, self.dye.2);
+            self.paints().into_iter().zip(a).zip(b).for_each(|((c, a), b)| *c = crate::paint::mix(a, b, k));
+            moving = true;
+        }
         self.live |= busy | moving;
         // значок приземлился: с панели над ним осыпается снег
         landed.into_iter().for_each(|x| self.shake(x, 26.0, 0.7, (0.0, -25.0)));

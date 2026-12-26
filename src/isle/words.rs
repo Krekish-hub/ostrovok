@@ -1,6 +1,7 @@
 //! Слова песни: строки плавно идут в такт музыке, на какую нажали, туда и перемотка. Ищет их `src/words.rs`, и только если
 //! человек это включил: наружу уходят название, исполнитель и длина песни. По желанию строка видна и в покое, рядом с часами.
-use super::ui::{fade, say, Key, Kind, Part, MAIN, PLAIN};
+//! Внизу страницы, пока над ней ходит курсор, «Не те слова» и сдвиг строк. Сдвиг живёт только в памяти: названий песен на диске нет.
+use super::ui::{fade, say, Key, Kind, Part, Skin, MAIN, PLAIN};
 use super::*;
 use crate::paint::{r, Paint, R, S, TEXT};
 
@@ -30,12 +31,24 @@ const BACK: f64 = 3.5;
 /// Самая широкая строка в покое.
 const WIDE: f32 = 230.0;
 
-/// Дела на потом: следующая строка, вернуться к музыке, спросить слова.
+/// Кнопки внизу: их место, сколько они остаются, когда курсор замер, и сколько видна надпись на месте сдвига.
+const BAR: f32 = 44.0;
+const STAY: f64 = 2.5;
+const NOTE: f64 = 2.6;
+/// Сдвиг в половинах секунды, самый большой и для скольких песен его помним.
+const MOST: i8 = 20;
+const KEPT: usize = 24;
+
+/// Дела на потом: следующая строка, вернуться к музыке, спросить слова, спросить другие, убрать кнопки, убрать надпись.
 const NEXT: u8 = 0;
 const HOME: u8 = 1;
 const ASK: u8 = 2;
+const OTHER: u8 = 3;
+const REST: u8 = 4;
+const HUSH: u8 = 5;
 
 const LIST: Key = Key(Part::Words, "list", 0);
+const TOOLS: Key = Key(Part::Words, "bar", 0);
 
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
 enum State {
@@ -94,11 +107,19 @@ pub struct Words {
     was: String,
     flip: f64,
     wide: f32,
+    /// На сколько половин секунды позже идут строки и для какой песни.
+    shifts: Vec<((String, String), i8)>,
+    /// Ищем другие слова: какими были прежние. Не найдутся, вернутся они.
+    back: Option<State>,
+    /// Курсор ходит над страницей: внизу видны кнопки.
+    near: bool,
+    /// Что вышло с другими словами, и видно ли это ещё.
+    note: (String, bool),
 }
 
 impl Default for Words {
     fn default() -> Words {
-        Words { song: Default::default(), n: 0, born: -9.0, asked: None, state: State::Quiet, rows: Vec::new(), high: 0.0, cur: None, free: None, even: false, snap: true, since: -9.0, seen: Tw::at(1.0), big: false, shown: false, cuts: (None, Vec::new()), line: String::new(), was: String::new(), flip: -9.0, wide: 0.0 }
+        Words { song: Default::default(), n: 0, born: -9.0, asked: None, state: State::Quiet, rows: Vec::new(), high: 0.0, cur: None, free: None, even: false, snap: true, since: -9.0, seen: Tw::at(1.0), big: false, shown: false, cuts: (None, Vec::new()), line: String::new(), was: String::new(), flip: -9.0, wide: 0.0, shifts: Vec::new(), back: None, near: false, note: Default::default() }
     }
 }
 
@@ -113,7 +134,23 @@ impl Words {
     }
 
     fn end(&self) -> f32 {
-        (self.high - VIEW + 22.0).max(LOW)
+        // последней строке хватает места и над кнопками
+        (self.high - VIEW + BAR + 6.0).max(LOW)
+    }
+
+    /// На сколько половин секунды сдвинуты строки этой песни.
+    fn shift(&self) -> i8 {
+        self.shifts.iter().find(|s| s.0 == self.song).map_or(0, |s| s.1)
+    }
+
+    fn set_shift(&mut self, to: i8) {
+        self.shifts.retain(|s| s.0 != self.song);
+        if self.shifts.len() >= KEPT {
+            self.shifts.remove(0);
+        }
+        if to != 0 {
+            self.shifts.push((self.song.clone(), to.clamp(-MOST, MOST)));
+        }
     }
 
     /// Какая строка звучит на этой секунде.
@@ -165,6 +202,13 @@ fn rows(list: &[Value], sync: bool) -> Vec<Row> {
     out
 }
 
+/// «+0,5 с»: строки идут на полсекунды позже.
+fn late(half: i8) -> String {
+    let sign = if half > 0 { "+" } else if half < 0 { "−" } else { "" };
+    let n = crate::lang::point(format!("{}", half.unsigned_abs() as f32 / 2.0));
+    f!("{sign}{n} с", "{sign}{n} s")
+}
+
 /// Режет строку по словам на наименьшее число частей, чтобы каждая помещалась, и по возможности поровну.
 fn pieces(t: &str, mut fits: impl FnMut(&str) -> bool) -> Vec<String> {
     let split = |full: &mut dyn FnMut(&str, &str, usize) -> bool| {
@@ -205,19 +249,19 @@ impl Isle {
         let (now, song, tall, long) = (self.now, self.tune_named(), self.words_tall(), self.tune_long());
         let w = &mut self.words;
         if !self.media {
-            (w.song, w.asked, w.cur, w.big) = (Default::default(), None, None, false);
+            (w.song, w.asked, w.cur, w.big, w.back) = (Default::default(), None, None, false, None);
             w.n += 1;
             w.rows.clear();
             w.put(State::Quiet, now);
         } else if w.song != song || w.state == State::Quiet {
-            (w.song, w.asked, w.born, w.cur, w.free) = (song, None, now, None, None);
+            (w.song, w.asked, w.born, w.cur, w.free, w.back, w.note.1) = (song, None, now, None, None, None, false);
             w.n += 1;
             w.put(State::Wait, now);
             w.seen.go(now, 0.0, if self.still { 0.0 } else { 0.2 }, 0.0, EASE);
             self.never(Due::Own(Part::Words, ASK));
         } else if w.asked == Some(0.0) && w.state != State::Sync && long > 0.0 {
             // длину плеер сказал не сразу, а без неё строки не подогнать к музыке
-            w.asked = None;
+            (w.asked, w.back) = (None, None);
             w.put(State::Wait, now);
         }
         if self.words.shown && tall != self.words_tall() { self.go() } else { self.words_scene() }
@@ -227,7 +271,12 @@ impl Isle {
     pub(super) fn words_drop(&mut self) {
         let n = self.words.n + 1;
         self.words = Words { n, ..Default::default() };
-        [NEXT, HOME, ASK].into_iter().for_each(|k| self.never(Due::Own(Part::Words, k)));
+        [NEXT, HOME, ASK, OTHER, REST, HUSH].into_iter().for_each(|k| self.never(Due::Own(Part::Words, k)));
+    }
+
+    /// Какая секунда песни сейчас для строк: чуть раньше голоса и со сдвигом, который поставил человек.
+    fn words_place(&self) -> f64 {
+        self.tune_place() + LEAD - self.words.shift() as f64 / 2.0
     }
 
     /// Зовётся в конце `go`: страницу могли открыть или закрыть.
@@ -259,7 +308,7 @@ impl Isle {
             self.never(due);
             return self.words_say("");
         }
-        let at = self.tune_place() + LEAD;
+        let at = self.words_place();
         let (was, new) = (self.words.cur, self.words.on(at));
         if was != new {
             let step = new.map_or(-1, |n| n as i64) - was.map_or(-1, |n| n as i64);
@@ -317,13 +366,44 @@ impl Isle {
         match n {
             NEXT => self.words_march(),
             HOME => (self.words.free, self.words.even) = (None, true),
+            // над самими кнопками они ждут, сколько надо
+            REST if self.hover && self.ui.over.is_some_and(|k| k.0 == Part::Words && k.1.starts_with("bar")) => self.later(Due::Own(Part::Words, REST), STAY),
+            REST => (self.words.near, self.live) = (false, true),
+            HUSH => (self.words.note.1, self.live) = (false, true),
+            // песню успели сменить
+            OTHER if self.words.back.is_none() => {}
             _ => {
                 let (title, artist) = self.words.song.clone();
                 let long = self.tune_long();
                 self.words.asked = Some(long);
-                self.ask(json!({"t": "words", "n": self.words.n, "title": title, "artist": artist, "dur": long}));
+                let mut ask = json!({"t": "words", "n": self.words.n, "title": title, "artist": artist, "dur": long});
+                if n == OTHER {
+                    ask["other"] = json!(true);
+                }
+                self.ask(ask);
             }
         }
+    }
+
+    /// Курсор шевельнулся над островком: на странице слов внизу появляются кнопки.
+    pub(super) fn words_near(&mut self) {
+        if self.words.shown && self.words.big {
+            (self.words.near, self.live) = (true, true);
+            self.later(Due::Own(Part::Words, REST), STAY);
+        }
+    }
+
+    /// Строки этой песни сдвинуты.
+    pub(super) fn words_moved(&self) -> bool {
+        self.words.shift() != 0
+    }
+
+    /// Сказать на месте сдвига, что вышло с другими словами.
+    fn words_note(&mut self, t: String) {
+        self.words.note = (t, true);
+        self.later(Due::Own(Part::Words, HUSH), NOTE);
+        // искать могли долго, и кнопки успели уйти
+        self.words_near();
     }
 
     /// Ответ о словах песни.
@@ -338,6 +418,20 @@ impl Isle {
             "none" => State::None,
             _ => State::Net,
         };
+        // других слов не дали: прежние проявляются снова
+        let back = self.words.back.take();
+        let of = v["of"].as_u64().unwrap_or(0);
+        if let Some(back) = back.filter(|_| state == State::Net || of < 2) {
+            self.words.put(back, self.now);
+            self.words.seen.go(self.now, 1.0, if self.still { 0.0 } else { 0.3 }, 0.0, EASE);
+            self.words_note(if state == State::Net { t!("База не отвечает, попробуйте позже", "No response, try again later") } else { t!("Других слов в базе нет", "There are no other lyrics") }.into());
+            return self.go();
+        }
+        if back.is_some() {
+            // сдвиг подбирали к прежним строкам
+            self.words.set_shift(0);
+            self.words_note(if v["end"] == true { t!("Это были все, снова первые", "That was all, back to the first").into() } else { f!("Вариант {} из {}", "Version {} of {}", v["at"], of) });
+        }
         let w = &mut self.words;
         w.rows = rows(v["list"].as_array().map_or(&[], |l| l), state == State::Sync);
         (w.high, w.cur, w.free, w.snap, w.seen) = (0.0, None, None, true, Tw::at(1.0));
@@ -359,11 +453,29 @@ impl Isle {
                 self.words_scene();
             }
             "verse" => {
-                let Some(at) = self.words.rows.get(k.2).map(|r| r.at) else { return };
+                let Some(at) = self.words.rows.get(k.2).map(|r| r.at + self.words.shift() as f64 / 2.0) else { return };
                 self.never(Due::Own(Part::Words, HOME));
                 self.words.free = None;
                 // плееры ставят место с точностью до десятых: чуть дальше начала, чтобы не попасть на прошлую строку
-                self.tune_seek(at + 0.05);
+                self.tune_seek((at + 0.05).max(0.0));
+                self.words_march();
+            }
+            "bar.early" | "bar.zero" | "bar.late" => {
+                let by = [-1, 1][(k.1 == "bar.late") as usize];
+                self.words.set_shift(if k.1 == "bar.zero" { 0 } else { self.words.shift() + by });
+                self.words_near();
+                self.words_march();
+            }
+            "bar.other" if self.words.back.is_none() && matches!(self.words.state, State::Sync | State::Plain) => {
+                let (now, long, fade) = (self.now, self.tune_long(), if self.still { 0.0 } else { 0.2 });
+                let w = &mut self.words;
+                (w.back, w.asked, w.note.1) = (Some(w.state), Some(long), false);
+                w.put(State::Wait, now);
+                // ответ из памяти придёт сразу, и «Ищу» мелькнуло бы зря
+                w.since = now + 0.4;
+                w.seen.go(now, 0.0, fade, 0.0, EASE);
+                self.later(Due::Own(Part::Words, OTHER), fade as f64 + 0.02);
+                self.words_near();
                 self.words_march();
             }
             _ => {}
@@ -461,7 +573,9 @@ impl Isle {
             self.words_list(p, view);
             p.alpha = was;
         }
+        self.words_bar(p, r(view.x, view.bottom() - 37.0, view.w, 27.0));
         let (big, small, again) = match self.words.state {
+            State::Wait if self.words.back.is_some() => (t!("Ищу другие слова…", "Looking for other lyrics…"), "", None),
             State::Wait if self.words.asked.is_some() || seen < 0.5 => (t!("Ищу слова…", "Looking for the lyrics…"), "", None),
             State::Still => (t!("Здесь музыка без слов", "This one is instrumental"), t!("Можно просто слушать", "Just enjoy the music"), None),
             State::None => (t!("Слов этой песни в базе нет", "No lyrics for this song yet"), t!("Их добавляют сами слушатели, могут появиться позже", "Listeners add them, so they may turn up later"), None),
@@ -471,6 +585,51 @@ impl Isle {
         p.alpha = was * if self.words.state == State::Wait { 1.0 - seen } else { 1.0 };
         self.words_tell(p, R { h: self.words_tall() - HEAD, ..view }, big, small, again);
         p.alpha = was;
+    }
+
+    /// Кнопки внизу страницы: «Не те слова» и сдвиг строк. Строки перед ними тают, поэтому подложка не нужна.
+    fn words_bar(&mut self, p: &mut Paint, a: R) {
+        let kind = self.words.back.unwrap_or(self.words.state);
+        let on = self.words.near && self.hover && matches!(kind, State::Sync | State::Plain);
+        let k = self.ui.tw(TOOLS, 0, on as u8 as f32, if on { 0.25 } else { 0.45 }, EASE);
+        if k < 0.004 {
+            return;
+        }
+        let skin = Skin { s: TEXT.size(120), ..PLAIN };
+        let (was, deaf) = (p.alpha, self.ui.deaf);
+        self.ui.deaf |= !on;
+        p.alpha = was * k;
+        p.push((0.0, 0.0), (1.0, 1.0), (0.0, 8.0 * (1.0 - k)));
+        let (y, h) = (a.y, a.h);
+        let other = t!("Не те слова", "Wrong lyrics");
+        let wide = p.exact(other, skin.s).ceil() + 24.0;
+        self.pill(p, Key(Part::Words, "bar.other", 0), r(a.x, y, wide, h), other, skin);
+        // справа сдвиг, а когда слова сменили, на его месте несколько секунд видно, что вышло
+        let said = self.words.note.1;
+        let note = self.ui.tw(TOOLS, 1, said as u8 as f32, 0.25, EASE);
+        if note > 0.004 {
+            p.alpha = was * k * note;
+            say(p, &self.words.note.0, TEXT.size(120).right(), r(a.x + wide + 10.0, y, a.w - wide - 10.0, h), mix(DIM, INK, 0.5));
+        }
+        if kind == State::Sync && note < 0.996 {
+            self.ui.deaf |= said;
+            p.alpha = was * k * (1.0 - note);
+            let (now, mid) = (self.words.shift(), 54.0);
+            let (early, later) = (t!("Раньше", "Earlier"), t!("Позже", "Later"));
+            let (l, m) = (p.exact(early, skin.s).ceil() + 22.0, p.exact(later, skin.s).ceil() + 22.0);
+            let x = a.right() - l - mid - m;
+            for (key, b, t, end) in [("bar.early", r(x, y, l, h), early, -MOST), ("bar.late", r(a.right() - m, y, m, h), later, MOST)] {
+                self.pill(p, Key(Part::Words, key, 0), b, t, if now == end { Skin { hot: PLAIN.bg, ink: DIM, ..skin } } else { skin });
+            }
+            let (key, b) = (Key(Part::Words, "bar.zero", 0), r(x + l, y, mid, h));
+            self.ui.hit(b, key, Kind::Push);
+            let (sink, set) = (self.ui.sink(key, 0.92), self.ui.tw(key, 2, (now != 0) as u8 as f32, 0.2, EASE));
+            p.push(b.mid(), (sink, sink), (0.0, 0.0));
+            say(p, &late(now), skin.s.mid(), b, mix(DIM, self.look.main, set));
+            p.pop();
+        }
+        p.pop();
+        (p.alpha, self.ui.deaf) = (was, deaf);
     }
 
     /// Две строчки посередине `a` и, если надо, кнопка под ними.
@@ -532,6 +691,7 @@ impl Isle {
         if self.words.end() > LOW {
             self.ui.hit(view, LIST, Kind::Scroll);
         }
+        let tools = self.ui.seen(TOOLS, 0);
         p.clip(r(view.x - 10.0, view.y, view.w + 20.0, view.h));
         let mut order = 0;
         let rows = std::mem::take(&mut self.words.rows);
@@ -545,18 +705,20 @@ impl Isle {
             order += 1;
             // у краёв окошка строки тают, а не обрезаются
             let edge = ((y + row.high - view.y) / 26.0).min((view.bottom() - y) / 46.0).clamp(0.0, 1.0);
+            // кнопкам внизу строки уступают место
+            let edge = edge * (1.0 - tools * ((y + row.high - view.bottom() + BAR) / 9.0).clamp(0.0, 1.0));
             let k = was * come * edge;
             let by = aim - row.pos.x + rise * 1.6;
             if row.text.is_empty() {
-                if sync {
-                    p.alpha = k * row.lit.x.clamp(0.0, 1.0);
+                if row.lit.x > 0.004 {
+                    p.alpha = k * row.lit.x.min(1.0);
                     self.words_dots(p, (view.x, rest + by + row.high / 2.0));
                 }
                 continue;
             }
             let key = Key(Part::Words, "verse", n);
             let mut hot = 0.0;
-            if sync && jump {
+            if sync && jump && edge > 0.3 {
                 self.ui.hit(r(view.x - 8.0, y - 4.0, view.w + 16.0, row.high + 8.0), key, Kind::Push);
                 hot = self.ui.warm(key);
             }
@@ -564,7 +726,7 @@ impl Isle {
             p.fill(r(view.x - 8.0, rest + by - 4.0, view.w + 16.0, row.high + 8.0), 10.0, fade(FILL, 0.6 * hot));
             let (lit, dim) = (row.lit.x.clamp(0.0, 1.0), row.dim.x);
             p.alpha = k * (dim + (1.0 - dim) * lit.max(0.7 * hot));
-            verse(p, &row.text, r(view.x, rest, view.w, row.high), by, LESS + (1.0 - LESS) * if sync { lit } else { 0.0 });
+            verse(p, &row.text, r(view.x, rest, view.w, row.high), by, LESS + (1.0 - LESS) * lit);
         }
         let shift = rows.first().map_or(0.0, |r| r.pos.x);
         if self.words.state == State::Plain {
@@ -583,7 +745,7 @@ impl Isle {
 
     /// Проигрыш: три точки загораются одна за другой до следующей строки.
     fn words_dots(&mut self, p: &mut Paint, (x, y): (f32, f32)) {
-        let many = self.words.dots(self.tune_place() + LEAD);
+        let many = self.words.dots(self.words_place());
         for n in 0..3 {
             let k = self.ui.tw(Key(Part::Words, "dot", n), 0, (n < many) as u8 as f32, 0.7, EASE);
             let far = 3.6 + 1.0 * k;
@@ -612,7 +774,7 @@ impl Isle {
     #[cfg(any(test, debug_assertions))]
     pub(super) fn words_report(&self) -> Value {
         let w = &self.words;
-        json!({"state": format!("{:?}", w.state), "n": w.n, "rows": w.rows.len(), "cur": w.cur, "free": w.free, "asked": w.asked, "aim": w.aim(), "at": w.cur.map(|n| w.rows[n].pos.x), "line": w.line, "wide": w.wide, "high": w.high})
+        json!({"state": format!("{:?}", w.state), "n": w.n, "rows": w.rows.len(), "cur": w.cur, "free": w.free, "asked": w.asked, "aim": w.aim(), "at": w.cur.map(|n| w.rows[n].pos.x), "line": w.line, "wide": w.wide, "high": w.high, "shift": w.shift(), "near": w.near, "note": w.note, "back": w.back.is_some()})
     }
 }
 
@@ -762,6 +924,113 @@ mod tests {
         assert_eq!(i.words.line, "четыре");
         i.options_click(Key(Part::Options, "words.rest", 0));
         assert_eq!((i.words.line.as_str(), i.words_wide()), ("", None));
+    }
+
+    #[test]
+    fn shifting() {
+        let (mut i, sent) = isle(json!({"words": true, "words.rest": true}));
+        let tap = |i: &mut Isle, key: &'static str| i.words_click(Key(Part::Words, key, 0));
+        i.show(Tab::Words);
+        i.heard(&song("а", 14.0, false));
+        i.heard(&answer(i.words.n));
+        assert_eq!(i.words.cur, Some(2));
+        tap(&mut i, "bar.late");
+        assert_eq!((i.words.cur, late(i.words.shift()).as_str()), (Some(1), "+0,5 с"), "строка ещё не началась");
+        // перемотка попадает в ту же строку и со сдвигом
+        i.words_click(Key(Part::Words, "verse", 3));
+        assert_eq!((sent.lock().unwrap().pop().unwrap()["to"].as_f64(), i.words.cur), (Some(19.55), Some(3)));
+        // у другой песни свой сдвиг, а этот помнится
+        i.heard(&song("б", 14.0, false));
+        assert!(!i.words_moved());
+        i.heard(&song("а", 14.0, false));
+        assert_eq!(i.words.shift(), 1);
+        i.heard(&answer(i.words.n));
+        tap(&mut i, "bar.zero");
+        assert_eq!((i.words.shift(), i.words.cur, i.words.shifts.len()), (0, Some(2), 0));
+        // дальше десяти секунд не уходит, а раньше начала песни не мотает
+        (0..50).for_each(|_| tap(&mut i, "bar.early"));
+        assert_eq!((late(i.words.shift()).as_str(), i.words.cur), ("−10 с", Some(4)));
+        i.words_click(Key(Part::Words, "verse", 1));
+        assert_eq!(sent.lock().unwrap().pop().unwrap()["to"].as_f64(), Some(0.05));
+        (0..KEPT + 5).for_each(|n| {
+            i.heard(&song(&n.to_string(), 1.0, false));
+            i.words.set_shift(3);
+        });
+        assert_eq!((i.words.shifts.len(), late(3).as_str()), (KEPT, "+1,5 с"));
+        assert!(!i.keep.contains_key("words.shift") && i.keep.len() == 2, "на диск не пишем: {:?}", i.keep);
+        // и строка на свёрнутом островке идёт со сдвигом
+        i.heard(&song("в", 13.5, true));
+        i.heard(&answer(i.words.n));
+        i.shut();
+        i.unpop();
+        i.words_march();
+        assert_eq!(i.words.line, "раз");
+        i.words.set_shift(-2);
+        i.words_march();
+        assert_eq!(i.words.line, "два");
+    }
+
+    #[test]
+    fn others() {
+        let (mut i, sent) = isle(json!({"words": true}));
+        let tap = |i: &mut Isle| i.words_click(Key(Part::Words, "bar.other", 0));
+        let reply = |i: &mut Isle, of: u64, end: bool| {
+            let mut v = answer(i.words.n);
+            (v["list"], v["at"], v["of"], v["end"]) = (json!([[1, "пять"], [2, "шесть"]]), json!(if end { 1 } else { 2 }), json!(of), json!(end));
+            i.heard(&v);
+        };
+        i.show(Tab::Words);
+        i.heard(&song("а", 11.0, false));
+        wait(&mut i, 1.2);
+        i.heard(&answer(i.words.n));
+        i.words.set_shift(4);
+        sent.lock().unwrap().clear();
+        tap(&mut i);
+        tap(&mut i);
+        assert_eq!((i.words.state, i.words_tall()), (State::Wait, HEAD + VIEW), "страница не прыгает");
+        wait(&mut i, 1.0);
+        let v = std::mem::take(&mut *sent.lock().unwrap());
+        assert_eq!((v.len(), &v[0]["other"], &v[0]["title"]), (1, &json!(true), &json!("а")));
+        // база молчит или других нет: прежние слова и сдвиг на месте
+        let net = json!({"t": "words", "n": i.words.n, "state": "net", "list": null});
+        i.heard(&net);
+        assert_eq!((i.words.state, i.words.rows.len(), i.words.shift(), i.words.note.1), (State::Sync, 6, 4, true));
+        tap(&mut i);
+        reply(&mut i, 1, true);
+        assert_eq!((i.words.rows.len(), i.words.shift(), i.words.note.0.as_str()), (6, 4, "Других слов в базе нет"));
+        tap(&mut i);
+        reply(&mut i, 3, false);
+        assert_eq!((i.words.rows.len(), i.words.shift(), i.words.note.0.as_str()), (2, 0, "Вариант 2 из 3"));
+        tap(&mut i);
+        reply(&mut i, 3, true);
+        assert_eq!(i.words.note.0, "Это были все, снова первые");
+        // песню сменили, пока ждали: о прежней не спрашиваем
+        sent.lock().unwrap().clear();
+        tap(&mut i);
+        i.heard(&song("б", 11.0, false));
+        wait(&mut i, 1.5);
+        let v = sent.lock().unwrap().clone();
+        assert_eq!((v.len(), &v[0]["title"], v[0].get("other")), (1, &json!("б"), None));
+    }
+
+    #[test]
+    fn tools() {
+        let (mut i, _) = isle(json!({"words": true}));
+        i.show(Tab::Words);
+        i.hover = true;
+        i.moved(5.0, 100.0);
+        assert!(!i.words.near, "строк нет, и кнопки ни к чему");
+        i.heard(&song("а", 11.0, false));
+        i.heard(&answer(i.words.n));
+        i.moved(6.0, 100.0);
+        wait(&mut i, 1.5);
+        i.moved(7.0, 100.0);
+        wait(&mut i, 1.5);
+        assert!(i.words.near);
+        wait(&mut i, 1.5);
+        assert!(!i.words.near, "курсор замер, и они ушли");
+        i.moved(7.0, 100.0);
+        assert!(!i.words.near, "не шевельнулся");
     }
 
     #[test]

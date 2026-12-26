@@ -64,12 +64,13 @@ const PIC: &str = "Q4 5 16 14 2.500M4 16l5-5 5 5 2.500-2.500L20 17O15.500 9 1.30
 const NOTE: &str = "M9 17.500V6l10-2v11.500O6.500 17.500 2.500O16.500 15.500 2.500";
 
 /// Порядок важен: из одинаково подходящих выше тот, что выше здесь.
-pub const PAGES: [Page; 95] = [
+pub const PAGES: [Page; 96] = [
     // сам островок
     i(L("Живые обои", "Live wallpaper"), "обои|фон|заставка|рабочий стол|картинка|wallpaper|background", Tab::Wall, PIC),
     i(L("Питомец", "Pet"), "питомец|зверь|облачко|кот|наряд|pet|гуляет|танец|автомат|cat|dance", Tab::Pet, PAW),
     i(L("Кружки", "Rings"), "кружок|кольца|процессор|память|температура|видеокарта|датчики|ring|cpu|memory|temperature|gpu|sensors|gauges", Tab::Rings, RING),
     i(L("Полка", "Shelf"), "файлы|shelf|files", Tab::Shelf, TRAY),
+    i(L("Темы островка", "Island themes"), "темы|тема|оформление|наборы|профили|themes|theme|presets|profiles", Tab::Sets, BRUSH),
     i(L("Вид островка", "Island look"), "цвет|размер|углы|движение|внешний вид|тема|крупнее|скрыть островок|спрятать островок|капелька|в покое|colour|color|size|corners|motion|appearance|theme|hide island|drop|at rest", Tab::Look, BRUSH),
     i(L("Нижняя панель", "Bottom bar"), "док|dock|панель задач|панель внизу|снег|гирлянда|snow|lights", Tab::Dock, PILL),
     i(L("Модули", "Modules"), "модуль|части|компоненты|добавить|убрать|удалить|отключить лишнее|облегчить|modules|parts|add|remove", Tab::Mods, APPS),
@@ -214,11 +215,14 @@ fn called(name: &str, also: &str, q: &str) -> u32 {
     list.into_iter().map(one).min().unwrap_or(0)
 }
 
+/// Длиннее этого названий не ищут.
+pub const LONG: usize = 40;
+
 /// Номера страниц в `PAGES`, лучшие первыми. `q` маленькими буквами. `has`: есть ли сейчас такая вкладка.
 pub fn find(q: &str, has: impl Fn(Tab) -> bool) -> Vec<usize> {
     let q = q.trim().replace('ё', "е");
     // длинное это уже не название страницы
-    if !(2..=40).contains(&q.chars().count()) {
+    if !(2..=LONG).contains(&q.chars().count()) {
         return Vec::new();
     }
     let mut all: Vec<(u32, usize)> = PAGES

@@ -37,6 +37,7 @@ mod mixer;
 mod gear;
 mod home;
 mod launch;
+mod looks;
 mod loud;
 mod options;
 pub mod pet;
@@ -184,9 +185,11 @@ enum Tab {
     Meet,
     /// Слова песни.
     Words,
+    /// Темы.
+    Sets,
     Wid,
 }
-const TABS: [Tab; 26] = [Tab::Start, Tab::Home, Tab::Music, Tab::Timer, Tab::Shelf, Tab::Notes, Tab::Settings, Tab::Look, Tab::Pet, Tab::Wall, Tab::Dock, Tab::Alerts, Tab::Rings, Tab::Report, Tab::Sky, Tab::Games, Tab::Mods, Tab::Hours, Tab::Focus, Tab::Clip, Tab::Jot, Tab::Loud, Tab::Code, Tab::Meet, Tab::Words, Tab::Wid];
+const TABS: [Tab; 27] = [Tab::Start, Tab::Home, Tab::Music, Tab::Timer, Tab::Shelf, Tab::Notes, Tab::Settings, Tab::Look, Tab::Pet, Tab::Wall, Tab::Dock, Tab::Alerts, Tab::Rings, Tab::Report, Tab::Sky, Tab::Games, Tab::Mods, Tab::Hours, Tab::Focus, Tab::Clip, Tab::Jot, Tab::Loud, Tab::Code, Tab::Meet, Tab::Words, Tab::Sets, Tab::Wid];
 
 impl Tab {
     /// Открывается из настроек: в шапке горят они.
@@ -225,6 +228,7 @@ impl Tab {
             Tab::Code => L("QR-код", "QR code"),
             Tab::Meet => L("Знакомство", "Introduction"),
             Tab::Words => L("Слова песни", "Lyrics"),
+            Tab::Sets => L("Темы", "Themes"),
             Tab::Wid => L("Виджеты", "Widgets"),
         }
     }
@@ -598,6 +602,7 @@ pub struct Isle {
     mixer: mixer::Mixer,
     code: code::Sheet,
     words: words::Words,
+    looks: looks::Looks,
     wids: wid::Wids,
     shot: shot::Card,
 
@@ -627,7 +632,7 @@ impl Isle {
             ui: Ui::default(), pics: Default::default(), grab: None, glow: (0, Tw::at(0.0)), sensing: (false, false), keep: keep.clone(), lite: false, strain: Default::default(), hover: false, press: Tw::at(1.0), down: None, lit: Tw::at(0.0), veil: Tw::at(1.0), mouse: (0.0, 0.0),
             clock: Roll::default(), left: Roll::default(), date: String::new(), feast: None, vals: Vec::new(), charging: Vec::new(), names: HashMap::new(), rings: None, sys: Value::Null, ring: (Tw::at(0.0), GOOD), timer: None, hand: Tw::at(100.0),
             media: false, playing: false, alive: false, cover: None, hue: None, sung: (false, None), bars: [0.2; 4], peak: 1.0, hearing: false,
-            pops: Default::default(), tune: Default::default(), house: Default::default(), loud: Default::default(), launch: Default::default(), shelf: Default::default(), opts: Default::default(), knobs: Default::default(), yard: Default::default(), events: Default::default(), sky: Default::default(), games: Default::default(), hours: Default::default(), mods: Default::default(), focus: Default::default(), clip: Default::default(), jot: Default::default(), meet: Default::default(), mixer: Default::default(), code: Default::default(), words: Default::default(), wids: Default::default(), shot: Default::default(),
+            pops: Default::default(), tune: Default::default(), house: Default::default(), loud: Default::default(), launch: Default::default(), shelf: Default::default(), opts: Default::default(), knobs: Default::default(), yard: Default::default(), events: Default::default(), sky: Default::default(), games: Default::default(), hours: Default::default(), mods: Default::default(), focus: Default::default(), clip: Default::default(), jot: Default::default(), meet: Default::default(), mixer: Default::default(), code: Default::default(), words: Default::default(), looks: Default::default(), wids: Default::default(), shot: Default::default(),
             pet: Pet::new("cloud", "none"), pet_on: true, out: false, love: Map::new(), stroked: (0.0, 0.0), played: -9.0, tapped: -9.0, luck: 0x9e3779b9 ^ std::process::id(),
             #[cfg(any(debug_assertions, test))]
             fixed: None,
@@ -888,7 +893,7 @@ impl Isle {
             t if knobs::listed(t) => self.knobs_tall(t),
             Tab::Pet => 226.0,
             Tab::Rings => 32.0 + 51.0 * self.vals.len().div_ceil(3) as f32,
-            Tab::Settings | Tab::Look | Tab::Wall | Tab::Dock | Tab::Alerts | Tab::Report => 0.0,
+            Tab::Settings | Tab::Look | Tab::Wall | Tab::Dock | Tab::Alerts | Tab::Report | Tab::Sets => 0.0,
         }
     }
 
@@ -1060,7 +1065,7 @@ impl Isle {
                 _ if !tab.inner() => self.trail.clear(),
                 // разделы лежат рядом, друг в друга не вложены
                 Tab::Mods => self.trail = vec![Tab::Settings],
-                _ if self.open && (matches!(here, Tab::Settings | Tab::Mods) || here == Tab::Look && tab == Tab::Rings) => self.trail.push(here),
+                _ if self.open && (matches!(here, Tab::Settings | Tab::Mods) || here == Tab::Look && matches!(tab, Tab::Rings | Tab::Sets)) => self.trail.push(here),
                 Tab::Focus | Tab::Jot => self.trail = vec![Tab::Timer],
                 Tab::Clip => self.trail = vec![if self.open && here == Tab::Shelf { Tab::Shelf } else { Tab::Home }],
                 Tab::Loud => self.trail = vec![if self.open && here == Tab::Music { Tab::Music } else { Tab::Home }],
@@ -1068,7 +1073,7 @@ impl Isle {
                 Tab::Code if self.open && here == Tab::Clip => self.trail.push(Tab::Clip),
                 Tab::Code => self.trail = vec![Tab::Home],
                 _ if self.open && here == Tab::Home => self.trail = vec![Tab::Home],
-                Tab::Rings => self.trail = vec![Tab::Settings, Tab::Look],
+                Tab::Rings | Tab::Sets => self.trail = vec![Tab::Settings, Tab::Look],
                 _ => self.trail = vec![Tab::Settings],
             }
         }
@@ -1090,7 +1095,7 @@ impl Isle {
             Tab::Shelf => self.shelf_check(),
             t if knobs::listed(t) => {
                 self.knobs_open(t, was.is_some() || same);
-                if t == Tab::Look {
+                if matches!(t, Tab::Look | Tab::Sets) {
                     // точка «от обоев» показывает настоящий цвет ещё до выбора
                     self.ask(json!({"t": "tint"}));
                 }
@@ -1271,6 +1276,7 @@ impl Isle {
         self.later(Due::Clock, 60.015 - t.sec as f64 - t.ms as f64 / 1000.0);
         self.live = true;
         self.jot_count();
+        self.dusk_tick();
         // обои по часам: вслед за небом меняется и цвет, взятый от обоев
         let wall = self.whole("wall");
         if wall["tone"] == DAY && wall["id"] != "none" && *self.pref("tint") != self.paints().json() {
@@ -1505,6 +1511,9 @@ impl Isle {
             self.events_open();
         }
         self.ui.over = self.ui.at(at, false).map(|h| h.1);
+        if was != (x, y) {
+            self.words_near();
+        }
         self.lit.go(self.now, 1.0, 0.5, 0.0, EASE);
         if self.pet.on {
             let (px, py, _) = self.pet.place();
@@ -1697,6 +1706,8 @@ impl Isle {
             Part::Launch => self.launch_slid(k, x, done),
             Part::Sky => self.sky_slid(k, x, done),
             Part::Jot => self.jot_slid(k, x, done),
+            // имя темы под её карточкой
+            Part::Options if k.2 > 0 => self.looks_slid(x, done),
             Part::Options => self.knobs_slid(x, done),
             _ => {}
         }
@@ -1756,6 +1767,7 @@ impl Isle {
             "words" if v != true => self.words_drop(),
             "jot" => if v == true { self.jot_open() } else { self.jot_away() },
             "shot" if v != true => self.shot_drop(),
+            "looks" => self.looks_kept(v),
             "games" => crate::played::turn(v == true),
             "files" => self.shelf_kept(v),
             _ => return,
@@ -1946,7 +1958,7 @@ impl Isle {
         if self.scene == Open || self.views[Open as usize].busy(now) {
             busy |= self.pages.iter().any(|v| v.busy(now));
         }
-        busy |= self.pops_step(dt) | self.tune_step(dt) | self.home_step(dt) | self.launch_step(dt) | self.shelf_step(dt) | self.options_step(dt) | self.knobs_step(dt) | self.yard_step(dt) | self.events_step(dt) | self.games_step(dt) | self.hours_step(dt) | self.mods_step(dt) | self.focus_step(dt) | self.clip_step(dt) | self.jot_step(dt) | self.shot_step(dt) | self.meet_step(dt) | self.mixer_step(dt) | self.code_step() | self.words_step(dt) | self.wid_step();
+        busy |= self.pops_step(dt) | self.tune_step(dt) | self.home_step(dt) | self.launch_step(dt) | self.shelf_step(dt) | self.options_step(dt) | self.knobs_step(dt) | self.yard_step(dt) | self.events_step(dt) | self.games_step(dt) | self.hours_step(dt) | self.mods_step(dt) | self.focus_step(dt) | self.clip_step(dt) | self.jot_step(dt) | self.shot_step(dt) | self.meet_step(dt) | self.mixer_step(dt) | self.code_step() | self.words_step(dt) | self.looks_step() | self.wid_step();
         let (a, b) = (self.dye.0, self.dye.1);
         if (self.look.bg, self.look.main, self.look.shelf) != (b.bg, b.main, b.shelf) {
             let k = self.dye.2.x(now);
