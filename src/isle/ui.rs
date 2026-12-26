@@ -306,6 +306,10 @@ impl Isle {
             (Part::Focus, "quiet", _) => t!("Откроется «Не беспокоить» в Windows", "Opens Do Not Disturb in Windows"),
             (Part::Jot, "drop", _) => t!("Убрать", "Remove"),
             (Part::Words, "open", _) => t!("Слова песни", "Lyrics"),
+            (Part::Words, "bar.early", _) => t!("Строки на полсекунды раньше", "Lines half a second earlier"),
+            (Part::Words, "bar.late", _) => t!("Строки на полсекунды позже", "Lines half a second later"),
+            (Part::Words, "bar.zero", _) if self.words_moved() => t!("Убрать сдвиг", "Remove the shift"),
+            (Part::Words, "bar.other", _) => t!("Показать другие из найденных", "Show other ones that were found"),
             _ => return None,
         })
     }

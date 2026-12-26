@@ -1504,6 +1504,9 @@ impl Isle {
             self.events_open();
         }
         self.ui.over = self.ui.at(at, false).map(|h| h.1);
+        if was != (x, y) {
+            self.words_near();
+        }
         self.lit.go(self.now, 1.0, 0.5, 0.0, EASE);
         if self.pet.on {
             let (px, py, _) = self.pet.place();

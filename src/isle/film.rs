@@ -184,10 +184,43 @@ fn lyrics(name: &'static str) -> Option<Vec<String>> {
     }
     f.i.frame(true)?;
     f.i.p.as_ref()?.dump(&format!("{name}-words-free"));
+    // кнопки внизу: курсор над страницей, и ничего само не уходит
+    let tools = |f: &mut Film, name: &str| {
+        f.i.hover = true;
+        f.i.words_near();
+        [4, 5].into_iter().for_each(|k| f.i.never(Due::Own(Part::Words, k)));
+        f.shot(name);
+    };
+    let tap = |f: &mut Film, key: &'static str| f.i.words_click(Key(Part::Words, key, 0));
+    f.tell(song(65));
+    tools(&mut f, "words-tools");
+    (0..3).for_each(|_| tap(&mut f, "bar.late"));
+    tools(&mut f, "words-late");
+    (0..40).for_each(|_| tap(&mut f, "bar.early"));
+    tools(&mut f, "words-most");
+    for (n, (at, of, end)) in [(2, 10, false), (1, 5, true), (1, 1, true)].into_iter().enumerate() {
+        tap(&mut f, "bar.other");
+        tools(&mut f, "words-other");
+        let id = f.i.words_report()["n"].clone();
+        f.tell(json!({"t": "words", "n": id, "state": "ok", "list": list, "at": at, "of": of, "end": end}));
+        tools(&mut f, &format!("words-other-{n}"));
+        f.i.words_due(5);
+    }
+    tap(&mut f, "bar.other");
+    f.run();
+    let id = f.i.words_report()["n"].clone();
+    f.tell(json!({"t": "words", "n": id, "state": "net"}));
+    tools(&mut f, "words-other-net");
+    f.i.words_due(5);
     for (what, list) in [("plain", json!((0..14).map(|n| json!([0, if n % 5 == 4 { "" } else { verse(n) }])).collect::<Vec<_>>())), ("still", json!(null)), ("none", json!(null)), ("net", json!(null))] {
         tell(&mut f, what, list);
         f.shot(&format!("words-{what}"));
+        if what == "plain" {
+            f.i.words_scroll(-3000.0);
+            tools(&mut f, "words-plain-end");
+        }
     }
+    f.i.hover = false;
     f.i.show(Tab::Music);
     f.shot("words-door");
     // в покое
