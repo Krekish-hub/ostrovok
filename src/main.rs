@@ -309,6 +309,10 @@ fn main() {
         sensors::serve();
         return;
     }
+    if std::env::args().nth(1).is_some_and(|a| a == "--icons") {
+        start::draw::serve();
+        return;
+    }
     if let Some(code) = startup::job() {
         std::process::exit(code);
     }

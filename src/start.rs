@@ -25,6 +25,8 @@ use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, SHGetPropertyS
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
+pub mod draw;
+
 pub enum Cmd {
     /// Открыли «Пуск»: нужны окна и свежий список программ.
     Open,
@@ -277,6 +279,11 @@ pub fn adopt(path: &str, on: bool) {
     let _ = std::fs::write(own_file(), list.join("\n"));
 }
 
+/// Полный адрес программы для другого процесса: по нему он найдёт её же, а не похожую.
+fn way(item: &IShellItem) -> Option<String> {
+    take(unsafe { item.GetDisplayName(SIGDN_DESKTOPABSOLUTEPARSING) })
+}
+
 /// Чем открыть программу из списка: ярлыком, самим exe или через список Windows.
 fn address(id: &str) -> String {
     let low = id.to_lowercase();
@@ -478,6 +485,8 @@ pub fn watch(p: EventLoopProxy<Msg>, commands: Receiver<Cmd>) {
                 let own = |k: &str| kept.get(k).cloned().unwrap_or_default();
                 sooner(&mut fresh, &own("pins"), &own("used"));
                 let (mut at, mut rest) = (0, Duration::ZERO);
+                let mut lost = false;
+                let mut painter = (fresh.len() > draw::MANY).then(|| draw::Painter::new(&std::env::current_exe().ok()?, calm)).flatten();
                 'icons: while at < fresh.len() {
                     // значков сотни, а щелчок ждать их не должен
                     while let Ok(c) = commands.recv_timeout(std::mem::take(&mut rest)) {
@@ -504,7 +513,12 @@ pub fn watch(p: EventLoopProxy<Msg>, commands: Receiver<Cmd>) {
                     at = fresh.len().min(at + if calm { 2 } else { 8 });
                     let mut list = Vec::new();
                     for a in &fresh[from..at] {
-                        let pic = pixels(&a.item, &[SIDE]).pop();
+                        // помощник не смог или пропал: рисуем сами
+                        let far = painter.as_mut().and_then(|p| p.draw(&way(&a.item)?).inspect_err(|_| lost = true).ok()?);
+                        if std::mem::take(&mut lost) {
+                            painter = None;
+                        }
+                        let pic = far.or_else(|| pixels(&a.item, &[SIDE]).pop());
                         sent.insert(a.id.clone(), pic.is_some());
                         list.extend(pic.map(|p| (format!("app:{}", a.id), p)));
                     }
@@ -753,6 +767,32 @@ mod tests {
         let t = Instant::now();
         let ok = std::process::Command::new(std::env::current_exe().unwrap()).args(["--list", "--exact", "нет такого"]).output().is_ok();
         println!("запуск процесса {} мс, вышло {ok}", t.elapsed().as_millis());
+    }
+
+    /// Помощник рисует те же значки, что и мы сами, а память остаётся у него. Программа нужна уже собранная.
+    #[test]
+    #[ignore = "замер, нужна настоящая Windows"]
+    fn painted() {
+        let Some(exe) = std::env::var_os("OSTROVOK_EXE") else { return println!("OSTROVOK_EXE не задан") };
+        let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        let all = apps().unwrap();
+        let was = weight().0;
+        let t = Instant::now();
+        let mut p = draw::Painter::new(std::path::Path::new(&exe), false).unwrap();
+        let mut far = Vec::new();
+        for a in &all {
+            far.push(p.draw(&way(&a.item).unwrap()).unwrap());
+            if far.len() == 1 {
+                println!("первый значок через {} мс", t.elapsed().as_millis());
+            }
+        }
+        let own = far.iter().flatten().count() as f32 * (SIDE * SIDE * 4) as f32 / 1048576.0;
+        println!("{} значков за {} мс, у нас прибавилось {:.1} МБ, из них сами картинки {own:.1}", all.len(), t.elapsed().as_millis(), weight().0 - was);
+        drop(p);
+        let t = Instant::now();
+        let other: Vec<_> = all.iter().zip(&far).filter(|(a, f)| pixels(&a.item, &[SIDE]).pop() != **f).map(|(a, _)| &a.name).collect();
+        println!("сами: {} мс, прибавилось уже {:.1} МБ", t.elapsed().as_millis(), weight().0 - was);
+        assert!(all.len() > 5 && other.is_empty(), "другие значки: {other:?}");
     }
 
     #[test]

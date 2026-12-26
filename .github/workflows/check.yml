@@ -42,6 +42,10 @@ jobs:
           cargo test --release --locked -- --ignored --nocapture --exact start::tests::weighs
           $env:OSTROVOK_FILES = 1
           cargo test --release --locked -- --ignored --nocapture --exact start::tests::weighs
+          cargo build --release --locked
+          $env:OSTROVOK_EXE = "$PWD\target\release\ostrovok.exe"
+          cargo test --release --locked -- --ignored --nocapture --exact start::tests::painted
+          if ($LASTEXITCODE) { exit 1 }
       - name: Снимки
         if: always()
         run: |
