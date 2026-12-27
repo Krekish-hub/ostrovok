@@ -152,6 +152,11 @@ static TOWNS: [Town; 126] = [
     t(L("Найроби", "Nairobi"), "найроби|кени*|занзибар*|танзани*|nairobi|kenya|zanzibar|tanzania", "E. Africa"),
 ];
 
+/// Как зовут города: для поиска опечаток.
+pub fn names() -> impl Iterator<Item = &'static str> {
+    TOWNS.iter().map(|t| t.names)
+}
+
 /// О времени ли речь, и слова, которые ничего не меняют.
 const ASK: &str = "время|времени|час|часы|time|clock";
 const REST: &str = "в|во|на|сейчас|сколько|который|какое|текущее|местное|что|in|at|now|what|what's|whats|is|it|the|current|local|there";

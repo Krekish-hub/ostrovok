@@ -109,6 +109,13 @@ pub struct Turned {
     pub also: Option<String>,
     /// Сказано, во что перевести.
     pub sure: bool,
+    /// Что переводили: «10 км».
+    pub own: String,
+}
+
+/// Как зовут единицы: для поиска опечаток.
+pub fn names() -> impl Iterator<Item = &'static str> {
+    UNITS.iter().map(|u| u.names)
 }
 
 /// Имя подходит под образец: по словам, у слова со звёздочкой любое окончание.
@@ -166,6 +173,11 @@ fn say(v: f64, to: &Unit) -> (String, String) {
     (num, all.get(form).unwrap_or(&all[0]).to_string())
 }
 
+fn whole(v: f64, from: &Unit) -> String {
+    let (num, unit) = say(v, from);
+    format!("{num} {unit}")
+}
+
 /// None: в строке нет перевода единиц. `q` маленькими буквами.
 pub fn convert(q: &str) -> Option<Turned> {
     let q = q.trim().trim_end_matches(['=', ' ']);
@@ -194,7 +206,7 @@ pub fn convert(q: &str) -> Option<Turned> {
         let near = || UNITS.iter().filter(|u| !to.is_empty() && u.names.split('|').any(|n| n.starts_with(&to))).collect::<Vec<_>>();
         if let Some((a, b)) = pair(&named(&to)).or_else(|| pair(&near())) {
             let (num, unit) = say(turn(v, a, b), b);
-            return Some(Turned { num, unit, also: None, sure: true });
+            return Some(Turned { num, unit, also: None, sure: true, own: whole(v, a) });
         }
     }
     let own = match words.split_last() {
@@ -209,7 +221,7 @@ pub fn convert(q: &str) -> Option<Turned> {
     // соток англичане не знают
     let mut to = from.to.split('|').filter(|n| !en() || *n != "сотка").filter_map(|n| named(n).into_iter().find(|u| u.kind == from.kind)).map(|to| say(turn(v, from, to), to));
     let (num, unit) = to.next()?;
-    Some(Turned { num, unit, also: to.next().map(|(n, u)| format!("{n} {u}")), sure: false })
+    Some(Turned { num, unit, also: to.next().map(|(n, u)| format!("{n} {u}")), sure: false, own: whole(v, from) })
 }
 
 #[cfg(test)]

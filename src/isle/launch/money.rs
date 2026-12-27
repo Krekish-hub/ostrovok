@@ -20,7 +20,7 @@ const fn c(code: &'static str, sign: &'static str, names: &'static str) -> Coin 
 
 static COINS: [Coin; 38] = [
     c("RUB", "₽", "рубл*|руб|р|₽|ruble*|rouble*|rub"),
-    c("USD", "$", "доллар*|бакс*|$|dollar*|buck*|usd"),
+    c("USD", "$", "доллар*|долл|дол|бакс*|$|dollar*|buck*|usd"),
     c("EUR", "€", "евро|€|euro*|eur"),
     c("CNY", "¥", "юан*|cny|yuan*|rmb"),
     c("GBP", "£", "?фунт*|фунт* стерлинг*|£|?pound*|pound* sterling|gbp"),
@@ -71,6 +71,11 @@ impl Coin {
             None => fits(t, n) as u8 * 2,
         }).max().unwrap_or(0)
     }
+}
+
+/// Как зовут валюты: для поиска опечаток.
+pub fn names() -> impl Iterator<Item = &'static str> {
+    COINS.iter().map(|c| c.names)
 }
 
 fn find(t: &str) -> Option<(&'static Coin, u8)> {

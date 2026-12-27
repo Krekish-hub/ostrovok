@@ -224,6 +224,9 @@ fn moods(name: &'static str) -> Option<Vec<String>> {
     f.tell(json!({"t": "rates", "state": "ok", "day": "25.12.2026", "list": {"USD": 80.4321, "EUR": 94.1}}));
     f.shot("rates-ok");
     find(&mut f, "rates-far", "1 250 000 рублей в евро");
+    find(&mut f, "slip-money", "10 долар");
+    find(&mut f, "slip-unit", "10 киламетров в милях");
+    find(&mut f, "slip-page", "обнавления");
     Some(f.cut)
 }
 

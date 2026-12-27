@@ -15,6 +15,7 @@ mod english;
 mod money;
 mod pages;
 mod seek;
+mod slip;
 mod towns;
 pub(super) mod units;
 mod wait;
@@ -215,6 +216,14 @@ fn order(all: &[App], pins: &[String], q: &str) -> (Vec<usize>, usize) {
     (list, count)
 }
 
+/// Как набрано не нашлось ничего: прощаем опечатки. Из одинаково похожих имён верим тому, что открывают чаще.
+fn slips(all: &[App], q: &str) -> Vec<usize> {
+    let mut often: Vec<&App> = all.iter().collect();
+    often.sort_by_key(|a| Reverse(a.used));
+    let mend = |q: &str| slip::mend(q, often.iter().map(|a| a.low.as_str()));
+    mend(q).or_else(|| mend(&swap(q))).map_or(Vec::new(), |q| order(all, &[], &q).0)
+}
+
 /// Закреплённые после перестановки. Те, которых в списке нет (папка, программа, которую удалили), остаются на своих местах.
 fn placed(pins: &[String], here: &[String]) -> Vec<String> {
     let mut new = here.iter();
@@ -388,6 +397,10 @@ impl Isle {
         (l.enter, l.go, l.top, l.drag) = (-9.0, None, None, None);
         l.roll.home();
         self.seek_sift();
+        if !q.is_empty() && self.shape().all() == 0 {
+            self.launch.list = slips(&self.launch.all, &q);
+            self.seek_slips(&q);
+        }
         let (long, view, all) = (self.seek_long(), self.launch_view(), self.shape().all());
         let l = &mut self.launch;
         l.roll.fit(long - view);
@@ -955,6 +968,9 @@ mod tests {
         assert_eq!(names(&all, &[], "сркщьу")[0], "Chrome", "не та раскладка");
         assert_eq!(names(&all, &[], "ghjdj"), ["Проводник"]);
         assert!(names(&all, &[], "йцу").is_empty());
+        // с опечаткой: порядок тот же, что у верного слова, и раскладка по-прежнему любая
+        let slip = |q: &str| slips(&all, q).into_iter().map(|n| all[n].name.as_str()).collect::<Vec<_>>().join("|");
+        assert_eq!((slip("chorme"), slip("срщкьу"), slip("праводник"), slip("йцу")), ("Chrome|Chrome Remote|Google Chrome".into(), "Chrome|Chrome Remote|Google Chrome".into(), "Проводник".into(), String::new()));
     }
 
     #[test]

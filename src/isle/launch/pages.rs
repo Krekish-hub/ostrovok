@@ -215,6 +215,13 @@ fn called(name: &str, also: &str, q: &str) -> u32 {
     list.into_iter().map(one).min().unwrap_or(0)
 }
 
+/// То же, когда как набрано не нашлось ничего: прощаем опечатки.
+pub fn slips(q: &str, has: impl Fn(Tab) -> bool) -> Vec<usize> {
+    let low: Vec<String> = PAGES.iter().flat_map(|p| [p.name.0.to_lowercase(), p.name.1.to_lowercase(), p.also.to_string()]).collect();
+    let mend = |q: &str| super::slip::mend(q, low.iter().map(String::as_str));
+    mend(q).or_else(|| mend(&swap(q))).map_or(Vec::new(), |q| find(&q, has))
+}
+
 /// Длиннее этого названий не ищут.
 pub const LONG: usize = 40;
 
@@ -271,6 +278,8 @@ mod tests {
             assert_eq!(first(q), "-", "{q}");
         }
         assert_eq!(PAGES[find("музыка", |_| true)[0]].name.t(), "Музыка");
+        let slip = |q| slips(q, |_| true).first().map_or("-", |n| PAGES[*n].name.t());
+        assert_eq!(["обнавления", "блутуз", "питамец", "принтр", "диспечер", "йцу", "яблоко", "steam"].map(slip), ["Центр обновления Windows", "Bluetooth", "Питомец", "Принтеры и сканеры", "Диспетчер задач", "-", "-", "-"]);
     }
 
     #[test]

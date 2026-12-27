@@ -1,7 +1,7 @@
 //! Строка поиска умеет больше, чем искать программы: первой строкой ответ (счёт, единицы, таймер),
 //! под программами открытые окна, настройки и файлы. Рисуем и помним только здесь: запросы никуда не пишутся.
 use super::pages::{Go, PAGES};
-use super::{again, count, cut, money, pages, swap, towns, units, wait, when, Slide, CELL, COLS, FAINT, PANEL, STEP, VIEW};
+use super::{again, count, cut, money, pages, slip, swap, towns, units, wait, when, Slide, CELL, COLS, FAINT, PANEL, STEP, VIEW};
 use crate::isle::ui::{fade, Key, Kind, Part};
 use crate::isle::*;
 use crate::jot::Note;
@@ -106,6 +106,8 @@ pub struct Seek {
     copied: bool,
     pub money: money::Rates,
     pub rows: Vec<Row>,
+    /// Страницы, похожие на набранное: ни одна не подошла точно.
+    slips: Vec<usize>,
     files: Vec<File>,
     /// Номер вопроса о файлах и сами слова: у каждого одно или два написания.
     pub n: u64,
@@ -275,13 +277,20 @@ impl Isle {
             }
         }
         self.never(Due::Own(Part::Launch, DONE));
+        self.launch.seek.slips.clear();
+        self.seek_rows();
+    }
+
+    /// Как набрано не нашлось ничего: показываем страницы, похожие на это.
+    pub(super) fn seek_slips(&mut self, low: &str) {
+        self.launch.seek.slips = pages::slips(low, |t| self.has_tab(t));
         self.seek_rows();
     }
 
     /// Ответ первой строкой.
     fn seek_say(&mut self, q: &str) {
         let new = self.focus_answer(q).or_else(|| self.jot_answer(q)).or_else(|| code_answer(q)).or_else(|| town_answer(q));
-        let new = new.or_else(|| self.rates_answer(q)).or_else(|| answer(q));
+        let new = new.or_else(|| self.rates_answer(q)).or_else(|| answer(q)).or_else(|| self.slip_answer(q));
         let (now, still) = (self.now, self.still);
         let s = &mut self.launch.seek;
         if let Some(a) = &new {
@@ -290,6 +299,24 @@ impl Isle {
             s.last = new.clone();
         }
         (s.answer, s.copied) = (new, false);
+    }
+
+    /// Никто не понял: может быть, в словах ошибка. Рядом с ответом пишем, что поняли: «10 $».
+    fn slip_answer(&mut self, q: &str) -> Option<Answer> {
+        for q in [slip::fix(&q.to_lowercase()), slip::fix(&turned(q))].into_iter().flatten() {
+            if let Some(a) = town_answer(&q) {
+                return Some(Answer { sure: false, ..a });
+            }
+            if let Some(a) = self.rates_answer(&q) {
+                let own = money::read(&q).filter(|_| matches!(a.act, Act::Copy(_))).map(|m| format!("{} {}, {}", count::show(m.v), m.from.mark(), a.also));
+                return Some(Answer { sure: false, also: own.unwrap_or(a.also), ..a });
+            }
+            if let Some(a) = answer(&q) {
+                let own = units::convert(&q).filter(|_| matches!(a.act, Act::Copy(_))).map(|t| t.own);
+                return Some(Answer { sure: false, also: own.unwrap_or(a.also), ..a });
+            }
+        }
+        None
     }
 
     /// «100 долларов» по курсу Банка России. Пока курсы не включили, предлагаем их включить: сами в сеть не ходим.
@@ -366,7 +393,10 @@ impl Isle {
     /// Строки под программами: окна, настройки, файлы. Файлы последние: они приходят позже, и под курсором ничего не прыгает.
     fn seek_rows(&mut self) {
         let low = self.launch.find.string().trim().to_lowercase();
-        let pages = if low.chars().count() > 1 { pages::find(&low, |t| self.has_tab(t)) } else { Vec::new() };
+        let mut pages = if low.chars().count() > 1 { pages::find(&low, |t| self.has_tab(t)) } else { Vec::new() };
+        if pages.is_empty() {
+            pages = self.launch.seek.slips.clone();
+        }
         let clips = self.clip_find(&low).into_iter().chain(self.clip_find(&turned(&low)));
         let sets: Vec<_> = if low.chars().count() > 1 { self.looks_find(&low).into_iter().map(|n| (n, self.looks_name(n), self.looks_worn() == Some(n))).collect() } else { Vec::new() };
         let l = &mut self.launch;
@@ -809,6 +839,11 @@ mod tests {
         i.heard(&json!({"t": "rates", "state": "ok", "day": "25.12.2026", "list": {"USD": 80.0, "EUR": 100.0}}));
         assert_eq!(told(&i), "80 € | курс на 25 декабря | Copy(\"80\")");
         assert_eq!((put(&mut i, "100 usd"), put(&mut i, "10 йен")), ("8 000 ₽ | курс на 25 декабря | Copy(\"8000\")".into(), "-".into()));
+        // опечатка понята, и рядом видно как; Enter при этом остаётся программам
+        assert_eq!((put(&mut i, "10 долар"), put(&mut i, "10 доларов в евро")), ("800 ₽ | 10 $, курс на 25 декабря | Copy(\"800\")".into(), "8 € | 10 $, курс на 25 декабря | Copy(\"8\")".into()));
+        assert_eq!((put(&mut i, "5 киллограм в грамах"), put(&mut i, "10 долл")), ("5 000 г | 5 кг | Copy(\"5000\")".into(), "800 ₽ | курс на 25 декабря | Copy(\"800\")".into()));
+        assert!(put(&mut i, "тамер 5").contains("Таймер на") && !i.launch.seek.answer.as_ref().unwrap().sure);
+        assert_eq!((put(&mut i, "долар"), put(&mut i, "3 карты")), ("-".into(), "-".into()));
         // через три часа курсы стареют; ответа нет: показываем прежние, а без них так и говорим
         i.now += 11_000.0;
         assert!(put(&mut i, "100 usd").starts_with("8 000") && asked() == 2);
