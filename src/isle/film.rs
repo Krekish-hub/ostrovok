@@ -597,10 +597,16 @@ fn rests() {
         f.i.show(t);
     };
     type Set = fn(&mut Film, &dyn Fn(&mut Film, Tab));
-    let all: [(&str, f64, Option<fn(u32) -> Value>, Set); 14] = [
+    let all: [(&str, f64, Option<fn(u32) -> Value>, Set); 15] = [
         ("покой", 1.0, None, |_, _| {}),
         ("песня", 31.0, Some(level), |f, _| f.tell(song())),
         ("тихая песня", 1.0, Some(quiet), |f, _| f.tell(song())),
+        ("слова на паузе", 2.0, Some(quiet), |f, open| {
+            open(f, Tab::Words);
+            let mut s = song();
+            s["playing"] = json!(false);
+            f.tell(s);
+        }),
         ("загрузка", 61.0, None, |f, _| f.tell(json!({"t": "event", "id": "a", "kind": "load", "state": "on", "name": "Snow.zip", "size": 124e6, "speed": 8e6}))),
         ("обзор", 61.0, None, |f, open| open(f, Tab::Home)),
         ("кружки", 61.0, None, |f, open| open(f, Tab::Rings)),

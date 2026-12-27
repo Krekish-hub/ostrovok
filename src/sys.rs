@@ -343,10 +343,10 @@ fn covers_monitor(w: HWND) -> bool {
 }
 
 pub fn fullscreen() -> bool {
-    // проверки за краем экрана идут и тогда, когда человек играет
+    // проверки за краем экрана идут и тогда, когда человек играет. Вместо 1 бывает путь: пока там лежит файл, игра «идёт»
     #[cfg(debug_assertions)]
-    if std::env::var_os("OSTROVOK_NOGAME").is_some() {
-        return false;
+    if let Some(v) = std::env::var_os("OSTROVOK_NOGAME") {
+        return v != "1" && std::path::Path::new(&v).exists();
     }
     match unsafe { SHQueryUserNotificationState() } {
         Ok(QUNS_RUNNING_D3D_FULL_SCREEN | QUNS_PRESENTATION_MODE) => true,
