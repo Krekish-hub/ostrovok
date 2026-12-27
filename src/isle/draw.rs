@@ -207,7 +207,7 @@ impl Isle {
             self.ui.over = over;
             self.live = true;
         }
-        self.live |= self.ui.busy();
+        self.live |= self.ui.busy() || self.ui.slow();
     }
 
     fn inner(&mut self, p: &mut Paint, a: R) {

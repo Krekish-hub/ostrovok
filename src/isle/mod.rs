@@ -466,6 +466,8 @@ enum Due {
     Wheel,
     /// Полку открыли броском, а курсор мог уже уйти.
     Forget,
+    /// Игра идёт давно: отдать ей видеопамять.
+    Fold,
     /// Своё дело вкладки: придёт в её `…_due` с этим номером.
     Own(Part, u8),
 }
@@ -734,6 +736,10 @@ impl Isle {
                 }
                 Due::Look => self.pet.look(self.now, 0.0, 0.0),
                 Due::Joy => {}
+                Due::Fold => {
+                    self.fold();
+                    continue;
+                }
                 Due::Calm => {
                     self.alive = false;
                     self.go();
@@ -1945,15 +1951,17 @@ impl Isle {
             return;
         }
         self.peak = (self.peak * 0.99).max(v).max(8.0);
-        let x = v / self.peak;
+        let (x, was) = (v / self.peak, self.bars);
         for (n, part) in [0.55, 0.8, 0.65, 0.45].into_iter().enumerate() {
             let to = 0.2 + 0.8 * x * x * (part + self.luck() * 0.45);
             let was = self.bars[n];
             self.bars[n] = if v > 0.0 { was + (to - was) * if to > was { 0.6 } else { 0.28 } } else { 0.2 };
         }
         let swing = (self.now / 0.33).sin() as f32;
+        let was = (was, self.pet.sway);
         self.pet.sway = if v > 0.0 { (3.5 * self.bars[0], swing * 11.0 * self.bars[1]) } else { (0.0, 0.0) };
-        self.live |= self.hearing;
+        // тишина: полоски уже легли
+        self.live |= self.hearing && was != (self.bars, self.pet.sway);
     }
 
 
@@ -1983,7 +1991,8 @@ impl Isle {
         self.judge(dt, busy);
         // цифрам, стрелке таймера и взгляду за курсором хватает половины частоты быстрого экрана
         let small = pet && self.hover || self.clip_blinks() || self.clock.busy(now) || self.timer.is_some() && (self.hand.busy(now) || self.left.busy(now));
-        let spin = self.events_spin() || self.sky_spin();
+        // а показаниям и украшениям хватает шестидесяти кадров в секунду на любом экране
+        let spin = self.events_spin() || self.sky_spin() || self.home_spin() || self.pops_spin() || self.ui.slow();
         if let Some(p) = &mut self.p {
             // сам по себе питомец моргает и косится каждые несколько секунд: в покое это почти все кадры
             p.pace = if busy { 1 } else if small || !pet && !spin { self.easy } else if pet { self.eyes } else { self.calm };

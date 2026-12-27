@@ -127,7 +127,7 @@ impl Isle {
             let key = Key(Part::Home, "cell", CELLS.iter().position(|c| *c == id).unwrap_or(0));
             self.ui.hit(r(b.x, a.y, b.w, b.h), key, Kind::Push);
             let (hot, sink) = (self.ui.warm(key), self.ui.sink(key, 0.97));
-            let full = self.ui.tw(key, 0, v, 0.7, OUT) / 100.0 * if self.still { 1.0 } else { bend(OUT, (went - 0.2) / 0.9) };
+            let full = self.ui.dial(key, 0, v, 0.7, OUT) / 100.0 * if self.still { 1.0 } else { bend(OUT, (went - 0.2) / 0.9) };
             p.alpha = was * k;
             p.push(b.mid(), (sink, sink), (0.0, 0.0));
             p.fill(b, 15.0, mix(FILL, 0xffffff2e, hot));

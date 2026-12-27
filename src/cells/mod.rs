@@ -145,18 +145,23 @@ fn tell(kind: Kind, all: &[(&str, Cell)]) -> Value {
 
 pub fn watch(p: EventLoopProxy<Msg>) {
     // спрашиваем раз в минуту, а подключили или вынули провод: сразу и ещё несколько раз, пока вещь не опомнится
+    let bell = hid::Bell::hang();
     let mut was = hid::paths();
     let mut faces = hid::faces(&was);
     let (mut wait, mut again) = (0, 0);
     let mut told: [Value; KINDS.len()] = Default::default();
     while parts::on(parts::Part::Cells) {
-        let now = hid::paths();
-        if now != was {
-            faces = hid::faces(&now);
-            (was, wait, again) = (now, 0, 5);
+        let game = crate::HIDDEN.load(Ordering::Relaxed);
+        // список каналов Windows собирает заметно дольше, чем говорит о переменах. Перед самим вопросом сверяемся всё равно
+        if !game && (wait == 0 || bell.rang()) {
+            let now = hid::paths();
+            if now != was {
+                faces = hid::faces(&now);
+                (was, wait, again) = (now, 0, 5);
+            }
         }
         // под игрой ждём: вопрос мыши посреди игры никому не нужен, а плашку всё равно не видно
-        if wait > 0 || crate::HIDDEN.load(Ordering::Relaxed) {
+        if wait > 0 || game {
             wait = (wait - 1).max(0);
             std::thread::sleep(Duration::from_secs(2));
             continue;

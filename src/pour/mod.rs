@@ -12,7 +12,7 @@ mod veil;
 
 use crate::{bar, dock, log};
 use lens::Lens;
-use mesh::{Mesh, Spot};
+use mesh::{Gpu, Mesh, Spot};
 pub use veil::holds;
 use veil::{Hidden, Veil};
 use std::cell::Cell;
@@ -469,13 +469,13 @@ impl Pour {
                 let module = GetModuleHandleW(None).map_err(|_| "окно")?;
                 let class = WNDCLASSW { lpfnWndProc: Some(plain), hInstance: module.into(), lpszClassName: w!("OstrovokPour"), ..Default::default() };
                 RegisterClassW(&class);
-                let style = WS_EX_NOREDIRECTIONBITMAP | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
+                let style = WS_EX_NOREDIRECTIONBITMAP | WS_EX_LAYERED | WS_EX_TRANSPARENT | lens::tool() | WS_EX_NOACTIVATE;
                 self.glass = CreateWindowExW(style, w!("OstrovokPour"), None, WS_POPUP, 0, 0, 8, 8, None, None, Some(module.into()), None).map_err(|_| "окно")?;
                 let _ = SetLayeredWindowAttributes(self.glass, COLORREF(0), 255, LWA_ALPHA);
                 still(self.glass, true);
             }
-            let card = mesh::card().map_err(|_| "нет видеокарты")?;
-            self.mesh = Some(Mesh::new(self.glass, (8, 8), card).map_err(|_| "видеокарта отказала")?);
+            let gpu = Gpu::wake().map_err(|_| "нет видеокарты")?;
+            self.mesh = Some(Mesh::new(self.glass, (8, 8), gpu).map_err(|_| "видеокарта отказала")?);
         }
         Ok(())
     }
@@ -497,7 +497,7 @@ impl Pour {
             known.set(was.is_some());
             was.copied().unwrap_or_default()
         };
-        let mut lens = Lens::new(h, size, skip, &m.d).map_err(|_| "картинку не дали")?;
+        let mut lens = Lens::new(h, size, skip, &m.gpu.d).map_err(|_| "картинку не дали")?;
         let mut pic = None;
         until(150, || {
             pic = lens.look();
@@ -506,14 +506,14 @@ impl Pour {
         let mut pic = pic.ok_or("картинка не пришла")?;
         // чтобы посмотреть на точки, приходится ждать видеокарту: второй раз у похожих окон не меряем
         let room = if full { i32::MAX } else { field(h) };
-        let empty = if known.get() || room == 0 { (0, 0) } else { lens.edge(&m.d, &pic).unwrap_or_default() };
+        let empty = if known.get() || room == 0 { (0, 0) } else { lens.edge(&m.gpu, &pic).unwrap_or_default() };
         let empty = if fits(empty, room) { empty } else { (0, 0) };
         if empty != (0, 0) && lens.shift(empty).is_ok() {
             self.gaps.insert(gap(h, (lens.size.0 as i32, lens.size.1 as i32), full), lens.from);
             // первой ещё может прийти прежняя, несдвинутая
             until(100, || {
                 let fresh = lens.look();
-                let good = fresh.as_ref().is_some_and(|p| lens.edge(&m.d, p).is_ok_and(|e| e == (0, 0)));
+                let good = fresh.as_ref().is_some_and(|p| lens.edge(&m.gpu, p).is_ok_and(|e| e == (0, 0)));
                 pic = fresh.unwrap_or_else(|| pic.clone());
                 good
             });
@@ -731,6 +731,7 @@ impl Pour {
         let _ = unsafe { DwmFlush() };
         let from = Instant::now();
         while let Some(m) = &self.mesh {
+            m.wait();
             let k = 1.0 - from.elapsed().as_secs_f32() / 0.07;
             if k <= 0.0 || m.draw(s.win, s.to, 0.0, k, s.k, true).is_err() {
                 break;
@@ -757,6 +758,10 @@ impl Pour {
         let mut first = true;
         self.back = None;
         loop {
+            // сначала дождаться экрана, потом считать: на нём окажется самое свежее место
+            let from = Instant::now();
+            self.mesh.iter().for_each(Mesh::wait);
+            let stood = from.elapsed().as_secs_f32() * 1000.0;
             pump();
             let mut keep = VecDeque::new();
             while let Some(a) = next() {
@@ -793,7 +798,7 @@ impl Pour {
             };
             if !std::mem::take(&mut first) {
                 let draw = from.elapsed().as_secs_f32() * 1000.0;
-                log::frame("окна", "", gap * 1000.0, due, 0.0, [draw, 0.0, 0.0, 0.0]);
+                log::frame("окна", "", gap * 1000.0, due, draw, [stood, draw, 0.0, 0.0]);
             }
             if way > 0.0 && t >= 1.0 {
                 return false;
@@ -937,6 +942,11 @@ mod tests {
         all.filter_map(|h| list.iter().position(|l| *l == h)).map(|n| (n, unsafe { GetWindowLongPtrW(list[n], GWL_EXSTYLE) } as u32 & WS_EX_TOPMOST.0 != 0)).collect()
     }
 
+    /// С `OSTROVOK_DOCK` рядом открыты остальные окна, и видеокарта с ними общая. Без него картинка берёт свою.
+    fn dock() -> Option<crate::paint::Card> {
+        std::env::var_os("OSTROVOK_DOCK").map(|_| crate::paint::Card::wake().unwrap())
+    }
+
     fn quietly(h: HWND) {
         let _ = unsafe { ShowWindowAsync(h, SW_SHOWNOACTIVATE) };
     }
@@ -964,6 +974,14 @@ mod tests {
         (HWND(h as _), id)
     }
 
+    /// Служебные окна снимает не каждая Windows, а без съёмки проверять нечего.
+    fn blind() -> bool {
+        let (h, id) = other(lens::tool());
+        let why = lens::able(h).err();
+        let _ = unsafe { PostThreadMessageW(id, WM_QUIT, WPARAM(0), LPARAM(0)) };
+        why.inspect(|e| println!("окна здесь не снять, пропускаем: {:08X}", e.code().0)).is_some()
+    }
+
     /// Сколько ждать картинку каждого окна, которое сейчас открыто. Окна не трогает, картинки никуда не идут.
     #[test]
     #[ignore = "меряет на окнах человека"]
@@ -972,6 +990,7 @@ mod tests {
             SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
             let _ = RoInitialize(RO_INIT_MULTITHREADED);
         }
+        let _dock = dock();
         let mut p = Pour::new(away, quietly, quietly);
         let t = Instant::now();
         p.wake().unwrap();
@@ -1003,11 +1022,15 @@ mod tests {
             SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
             let _ = RoInitialize(RO_INIT_MULTITHREADED);
         }
-        let (h, id) = other(WS_EX_TOOLWINDOW);
+        if blind() {
+            return;
+        }
+        let (h, id) = other(lens::tool());
         let at = frame(h).unwrap();
+        let _dock = dock();
         let mut p = Pour::new(away, quietly, quietly);
         p.wake().unwrap();
-        let d = p.mesh.as_ref().unwrap().d.clone();
+        let d = p.mesh.as_ref().unwrap().gpu.d.clone();
         let (real, w, tall) = lens::grab(h, &d).unwrap();
         let size = (at.right - at.left, at.bottom - at.top);
         assert_eq!((w as i32, tall as i32), size);
@@ -1054,8 +1077,12 @@ mod tests {
             SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
             let _ = RoInitialize(RO_INIT_MULTITHREADED);
         }
+        if blind() {
+            return;
+        }
         let (h, id) = other(WS_EX_APPWINDOW);
         let place = frame(h).unwrap();
+        let _dock = dock();
         let mut p = Pour::new(away, quietly, quietly);
         p.wake().unwrap();
         // со стороны: свёрнуто ли, спрятано ли, знаем ли мы, что прячем его сами
@@ -1113,8 +1140,12 @@ mod tests {
             SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
             let _ = RoInitialize(RO_INIT_MULTITHREADED);
         }
-        let (h, id) = other(WS_EX_TOOLWINDOW);
+        if blind() {
+            return;
+        }
+        let (h, id) = other(lens::tool());
         let place = frame(h).unwrap();
+        let _dock = dock();
         let mut p = Pour::new(away, quietly, quietly);
         let dock = unsafe { CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST, w!("STATIC"), None, WS_POPUP, -5500, 960, 400, 60, None, None, None, None) }.unwrap();
         DOCK.store(dock.0 as isize, Ordering::Relaxed);

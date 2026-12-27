@@ -1,5 +1,6 @@
 //! Служебные каналы USB-устройств (HID): какие есть и как с ними переговорить, не дожидаясь спящих.
 use std::cell::RefCell;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use windows::core::PCWSTR;
 use windows::Win32::Devices::DeviceAndDriverInstallation::*;
@@ -90,6 +91,41 @@ pub fn paths() -> Vec<String> {
             return vec![];
         }
         list.split(|c| *c == 0).filter(|p| !p.is_empty()).map(|one| String::from_utf16_lossy(one).to_lowercase()).collect()
+    }
+}
+
+/// Подключили или вынули что-то с такими каналами. Без этого список пришлось бы перечитывать каждые две секунды.
+static FRESH: AtomicBool = AtomicBool::new(false);
+
+/// Известия Windows о подключённых вещах; `None`: она о них не говорит.
+pub struct Bell(Option<HCMNOTIFICATION>);
+
+unsafe extern "system" fn rung(_: HCMNOTIFICATION, _: *const core::ffi::c_void, _: CM_NOTIFY_ACTION, _: *const CM_NOTIFY_EVENT_DATA, _: u32) -> u32 {
+    FRESH.store(true, Ordering::Relaxed);
+    0
+}
+
+impl Bell {
+    pub fn hang() -> Bell {
+        unsafe {
+            let mut f = CM_NOTIFY_FILTER { cbSize: size_of::<CM_NOTIFY_FILTER>() as u32, FilterType: CM_NOTIFY_FILTER_TYPE_DEVICEINTERFACE, ..Default::default() };
+            f.u.DeviceInterface.ClassGuid = HidD_GetHidGuid();
+            let mut h = HCMNOTIFICATION::default();
+            Bell((CM_Register_Notification(&f, None, Some(rung), &mut h) == CR_SUCCESS).then_some(h))
+        }
+    }
+
+    /// Пора ли перечитать список каналов.
+    pub fn rang(&self) -> bool {
+        FRESH.swap(false, Ordering::Relaxed) || self.0.is_none()
+    }
+}
+
+impl Drop for Bell {
+    fn drop(&mut self) {
+        if let Some(h) = self.0.take() {
+            let _ = unsafe { CM_Unregister_Notification(h) };
+        }
     }
 }
 
@@ -275,6 +311,18 @@ impl Port {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rings() {
+        FRESH.store(false, Ordering::Relaxed);
+        let bell = Bell::hang();
+        // не берётся она только у подделок под Windows: тогда список перечитываем сами, как раньше
+        println!("известия о вещах: {}", bell.0.is_some());
+        assert_eq!(bell.rang(), bell.0.is_none());
+        FRESH.store(true, Ordering::Relaxed);
+        assert!(bell.rang());
+        assert_eq!(bell.rang(), bell.0.is_none(), "одно известие, один взгляд");
+    }
 
     #[test]
     fn numbers() {

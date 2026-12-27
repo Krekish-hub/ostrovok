@@ -4,7 +4,7 @@ use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 use tao::event_loop::EventLoopProxy;
@@ -24,6 +24,8 @@ use windows::Win32::Foundation::PROPERTYKEY;
 use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, SHGetPropertyStoreForWindow};
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
+
+pub mod draw;
 
 pub enum Cmd {
     /// Открыли «Пуск»: нужны окна и свежий список программ.
@@ -126,6 +128,15 @@ pub struct App {
     pub item: IShellItem,
     /// Какой exe она запускает, маленькими буквами.
     pub exe: Option<String>,
+    /// Нашли мы сами, в списке Windows её нет.
+    found: bool,
+}
+
+impl App {
+    /// По этому адресу другой процесс найдёт ту же строку списка. У ссылки в списке Windows свой значок, не как у файла.
+    fn way(&self) -> String {
+        if self.found { self.id.clone() } else { format!("shell:AppsFolder\\{}", self.id) }
+    }
 }
 
 fn property(item: &IShellItem, key: &PROPERTYKEY) -> Option<String> {
@@ -183,7 +194,7 @@ pub fn apps() -> Result<Vec<App>> {
                 break;
             };
             if let (Some(name), Some(id)) = (take(item.GetDisplayName(SIGDN_NORMALDISPLAY)), take(item.GetDisplayName(SIGDN_PARENTRELATIVEPARSING))) {
-                out.push(App { exe: target(&item), id, name, item });
+                out.push(App { exe: target(&item), id, name, item, found: false });
             }
         }
     }
@@ -204,12 +215,12 @@ pub fn apps() -> Result<Vec<App>> {
             known.insert(exe.clone());
         }
         names.insert(name.to_lowercase());
-        out.push(App { id: path, name, item, exe });
+        out.push(App { id: path, name, item, exe, found: true });
     }
     for path in own() {
         let low = path.to_lowercase();
         if let Some(item) = (!known.contains(&low)).then(|| by_path(&path)).flatten() {
-            out.push(App { name: tasks::describe(&path).unwrap_or_else(|| stem(&path)), item, exe: Some(low), id: path });
+            out.push(App { name: tasks::describe(&path).unwrap_or_else(|| stem(&path)), item, exe: Some(low), id: path, found: true });
         }
     }
     Ok(out)
@@ -478,6 +489,8 @@ pub fn watch(p: EventLoopProxy<Msg>, commands: Receiver<Cmd>) {
                 let own = |k: &str| kept.get(k).cloned().unwrap_or_default();
                 sooner(&mut fresh, &own("pins"), &own("used"));
                 let (mut at, mut rest) = (0, Duration::ZERO);
+                let mut lost = false;
+                let mut painter = (fresh.len() > draw::MANY).then(|| draw::Painter::new(&std::env::current_exe().ok()?, calm)).flatten();
                 'icons: while at < fresh.len() {
                     // значков сотни, а щелчок ждать их не должен
                     while let Ok(c) = commands.recv_timeout(std::mem::take(&mut rest)) {
@@ -504,7 +517,12 @@ pub fn watch(p: EventLoopProxy<Msg>, commands: Receiver<Cmd>) {
                     at = fresh.len().min(at + if calm { 2 } else { 8 });
                     let mut list = Vec::new();
                     for a in &fresh[from..at] {
-                        let pic = pixels(&a.item, &[SIDE]).pop();
+                        // помощник не смог или пропал: рисуем сами
+                        let far = painter.as_mut().and_then(|p| p.draw(&a.way()).inspect_err(|_| lost = true).ok()?);
+                        if std::mem::take(&mut lost) {
+                            painter = None;
+                        }
+                        let pic = far.or_else(|| pixels(&a.item, &[SIDE]).pop());
                         sent.insert(a.id.clone(), pic.is_some());
                         list.extend(pic.map(|p| (format!("app:{}", a.id), p)));
                     }
@@ -519,19 +537,34 @@ pub fn watch(p: EventLoopProxy<Msg>, commands: Receiver<Cmd>) {
     }
 }
 
+/// Поток, который держит Alt + Пробел.
+static KEYS: AtomicU32 = AtomicU32::new(0);
+const FULL: u32 = WM_APP + 1;
+
+/// Игра развернулась на весь экран или ушла с него.
+pub fn full(on: bool) {
+    let _ = unsafe { PostThreadMessageW(KEYS.load(Ordering::Relaxed), FULL, WPARAM(on as usize), LPARAM(0)) };
+}
+
 /// Alt + Пробел. В игре на весь экран сочетание отпускаем: оно может быть нужно самой игре.
 pub fn watch_hotkey(p: EventLoopProxy<Msg>) {
     unsafe {
-        let (mut on, mut told) = (false, false);
-        let _ = SetTimer(None, 0, 1000, None);
-        let mut m = MSG { message: WM_TIMER, ..Default::default() };
+        let (mut on, mut told, mut timer) = (false, false, 0);
+        let mut m = MSG::default();
+        let _ = PeekMessageW(&mut m, None, 0, 0, PM_NOREMOVE); // заводит очередь: дальше потоку можно писать
+        KEYS.store(GetCurrentThreadId(), Ordering::Relaxed);
+        let mut game = sys::fullscreen();
+        m.message = WM_TIMER;
         loop {
             if m.message == WM_HOTKEY {
                 if p.send_event(Msg::ToUi(json!({"t": "hotkey"}))).is_err() {
                     return;
                 }
-            } else if m.message == WM_TIMER {
-                let want = !sys::fullscreen();
+            } else if m.message == WM_TIMER || m.message == FULL {
+                if m.message == FULL {
+                    game = m.wParam.0 != 0;
+                }
+                let want = !game;
                 if want && !on {
                     let got = RegisterHotKey(None, 1, MOD_ALT | MOD_NOREPEAT, VK_SPACE.0 as u32);
                     on = got.is_ok();
@@ -541,6 +574,12 @@ pub fn watch_hotkey(p: EventLoopProxy<Msg>) {
                 } else if !want && on {
                     let _ = UnregisterHotKey(None, 1);
                     on = false;
+                }
+                // сочетание занято другой программой: пробуем раз в секунду, вдруг отпустит. Иначе часы не нужны
+                if want && !on && timer == 0 {
+                    timer = SetTimer(None, 0, 1000, None);
+                } else if (on || !want) && timer != 0 {
+                    let _ = KillTimer(None, std::mem::take(&mut timer));
                 }
             }
             if GetMessageW(&mut m, None, 0, 0).0 <= 0 {
@@ -632,11 +671,147 @@ pub fn probe() -> String {
 mod tests {
     use super::*;
 
+    /// Своя память, МБ, и какие библиотеки сейчас в процессе.
+    fn weight() -> (f32, Vec<String>) {
+        use windows::Win32::System::ProcessStatus::*;
+        unsafe {
+            let me = GetCurrentProcess();
+            let mut m = PROCESS_MEMORY_COUNTERS_EX { cb: size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32, ..Default::default() };
+            GetProcessMemoryInfo(me, &mut m as *mut _ as *mut PROCESS_MEMORY_COUNTERS, m.cb).unwrap();
+            let (mut all, mut need) = (vec![HMODULE::default(); 1024], 0);
+            EnumProcessModules(me, all.as_mut_ptr(), 8192, &mut need).unwrap();
+            let mut names: Vec<_> = all[..need as usize / 8].iter().map(|h| {
+                let mut n = [0u16; 260];
+                let len = GetModuleBaseNameW(me, Some(*h), &mut n) as usize;
+                String::from_utf16_lossy(&n[..len])
+            }).collect();
+            names.sort();
+            (m.PrivateUsage as f32 / 1048576.0, names)
+        }
+    }
+
+    /// Из чего своя память: отдельные куски (кучи, стеки) и правленые страницы библиотек, МБ.
+    fn parts() -> (f32, f32) {
+        use windows::Win32::System::Memory::*;
+        let (mut at, mut heaps) = (0usize, 0usize);
+        let mut m = MEMORY_BASIC_INFORMATION::default();
+        while unsafe { VirtualQuery(Some(at as *const c_void), &mut m, size_of_val(&m)) } > 0 {
+            if m.State == MEM_COMMIT && m.Type == MEM_PRIVATE {
+                heaps += m.RegionSize;
+            }
+            at = m.BaseAddress as usize + m.RegionSize;
+        }
+        let heaps = heaps as f32 / 1048576.0;
+        (heaps, weight().0 - heaps)
+    }
+
+    /// Попросить кучи отдать пустые страницы.
+    fn squeeze() {
+        use windows::Win32::System::Memory::*;
+        #[repr(C)]
+        struct Info(u32, u32);
+        let i = Info(1, 0);
+        let _ = unsafe { HeapSetInformation(None, HeapOptimizeResources, Some(&i as *const _ as _), size_of::<Info>()) };
+    }
+
+    /// Сколько весит оболочка Windows внутри нас: список программ, их значки и что остаётся, когда всё отпустили.
+    /// `OSTROVOK_FILES`: то же по одним путям к файлам, без списка, так значки берут события, полка и громкость.
+    #[test]
+    #[ignore = "замер, нужна настоящая Windows"]
+    fn weighs() {
+        let mut was = weight();
+        let mut say = |what: &str, t: Instant| {
+            let ms = t.elapsed().as_millis();
+            std::thread::sleep(Duration::from_millis(1500));
+            let (now, (heaps, books)) = (weight(), parts());
+            let new: Vec<_> = now.1.iter().filter(|n| !was.1.contains(n)).cloned().collect();
+            println!("{what}: {ms} мс, память {:.1} МБ ({:+.1}): кучи {heaps:.1}, библиотеки {books:.1}. Библиотек {} ({:+}) {}", now.0, now.0 - was.0, now.1.len(), now.1.len() as i32 - was.1.len() as i32, new.join(" "));
+            was = now;
+        };
+        std::thread::scope(|s| {
+            s.spawn(|| unsafe {
+                let t = Instant::now();
+                let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+                say("пусто", t);
+                if std::env::var_os("OSTROVOK_FILES").is_some() {
+                    let dir = sys::windows() + "\\System32\\";
+                    let store = "shell:AppsFolder\\windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel";
+                    for path in [dir.clone() + "notepad.exe", dir.clone() + "mspaint.exe", dir + "taskmgr.exe", store.into(), store.into()] {
+                        let t = Instant::now();
+                        let got = by_path(&path).map_or(0, |i| pixels(&i, &[80]).len());
+                        say(&format!("значок {}, вышло {got}", stem(&path)), t);
+                    }
+                    return;
+                }
+                let t = Instant::now();
+                let all = apps().unwrap_or_default();
+                say(&format!("список, программ {}", all.len()), t);
+                let draw = |all: &[App]| all.iter().filter(|a| !pixels(&a.item, &[80]).is_empty()).count();
+                let (few, rest) = all.split_at(all.len().min(20));
+                for (what, list) in [("первые", few), ("остальные", rest), ("первые ещё раз", few), ("остальные ещё раз", rest)] {
+                    let t = Instant::now();
+                    let got = draw(list);
+                    say(&format!("значки, {what}, вышло {got}"), t);
+                }
+                let t = Instant::now();
+                squeeze();
+                say("попросили кучи ужаться", t);
+                let t = Instant::now();
+                drop(all);
+                CoFreeUnusedLibrariesEx(0, None);
+                squeeze();
+                say("отпустили список и попросили снова", t);
+                let t = Instant::now();
+                CoUninitialize();
+                squeeze();
+                say("отпустили COM", t);
+            });
+        });
+        // во что обойдётся короткий помощник: сам запуск процесса
+        let t = Instant::now();
+        let ok = std::process::Command::new(std::env::current_exe().unwrap()).args(["--list", "--exact", "нет такого"]).output().is_ok();
+        println!("запуск процесса {} мс, вышло {ok}", t.elapsed().as_millis());
+    }
+
+    /// Помощник рисует те же значки, что и мы сами, а память остаётся у него. Программа нужна уже собранная.
+    #[test]
+    #[ignore = "замер, нужна настоящая Windows"]
+    fn painted() {
+        let Some(exe) = std::env::var_os("OSTROVOK_EXE") else { return println!("OSTROVOK_EXE не задан") };
+        let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        let all = apps().unwrap();
+        let was = weight().0;
+        let t = Instant::now();
+        let mut p = draw::Painter::new(std::path::Path::new(&exe), false).unwrap();
+        let mut far = Vec::new();
+        for a in &all {
+            far.push(p.draw(&a.way()).unwrap());
+            if far.len() == 1 {
+                println!("первый значок через {} мс", t.elapsed().as_millis());
+            }
+        }
+        let own = far.iter().flatten().count() as f32 * (SIDE * SIDE * 4) as f32 / 1048576.0;
+        println!("{} значков за {} мс, у нас прибавилось {:.1} МБ, из них сами картинки {own:.1}", all.len(), t.elapsed().as_millis(), weight().0 - was);
+        drop(p);
+        let t = Instant::now();
+        let mut other = Vec::new();
+        for (a, f) in all.iter().zip(&far) {
+            let near = pixels(&a.item, &[SIDE]).pop();
+            if near != *f {
+                let far = near.iter().zip(f).flat_map(|(a, b)| a.0.iter().zip(&b.0)).map(|(a, b)| a.abs_diff(*b)).max();
+                let again = by_path(&a.way()).map(|i| pixels(&i, &[SIDE]).pop() == near);
+                other.push(format!("{}: сами {:?}, помощник {:?}, разница {far:?}, сами по адресу так же {again:?}", a.way(), near.map(|p| p.1), f.as_ref().map(|p| p.1)));
+            }
+        }
+        println!("сами: {} мс, прибавилось уже {:.1} МБ", t.elapsed().as_millis(), weight().0 - was);
+        assert!(all.len() > 5 && other.is_empty(), "других значков {}: {:#?}", other.len(), &other[..other.len().min(12)]);
+    }
+
     #[test]
     fn pinned_come_first() {
         let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
         let item = by_path(&std::env::var("SystemRoot").unwrap()).unwrap();
-        let all: Vec<_> = ["а", "б", "в", "г", "д"].map(|id| App { id: id.into(), name: id.into(), item: item.clone(), exe: None }).into();
+        let all: Vec<_> = ["а", "б", "в", "г", "д"].map(|id| App { id: id.into(), name: id.into(), item: item.clone(), exe: None, found: false }).into();
         let order = |pins: Value, used: Value| {
             let mut l: Vec<_> = all.iter().collect();
             sooner(&mut l, &pins, &used);

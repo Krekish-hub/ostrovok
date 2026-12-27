@@ -247,13 +247,8 @@ impl Isle {
         }
         match self.scene {
             _ if self.still => false,
-            Drop => true,
             Power => t < 1.15,
-            Update => match self.pops.mode {
-                Mode::Fresh => self.ticked() < 0.85,
-                Mode::Busy => true,
-                _ => t < 6.9,
-            },
+            Update => self.pops.mode == Mode::Fresh && self.ticked() < 0.85,
             Device => self.gear_moves(),
             Game => t < 1.7,
             Soon => t < 1.3,
@@ -267,6 +262,19 @@ impl Isle {
                 }
                 wait >= 0.49
             }
+            _ => false,
+        }
+    }
+
+    /// Стрелка на плашке покачивается: пока держат файл, качают обновление или ждут ответа.
+    pub(super) fn pops_spin(&self) -> bool {
+        !self.still && match self.scene {
+            Drop => true,
+            Update => match self.pops.mode {
+                Mode::Busy => true,
+                Mode::Fresh => false,
+                _ => self.been(Update) < 6.9,
+            },
             _ => false,
         }
     }

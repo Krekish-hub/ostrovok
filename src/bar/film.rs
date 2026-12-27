@@ -153,3 +153,114 @@ fn dyes() {
     v.kept(&keep(0, 0));
     assert_eq!(paints(&mut v), was);
 }
+
+/// Док в покое на экране 240 Гц: пока ничего не движется, кадров почти нет, а гуляющему питомцу и бегущей полосе
+/// хватает своих шестидесяти и тридцати в секунду. Время тут своё, рисунок настоящий.
+#[test]
+fn rests() {
+    let spot = Spot { x: 0, y: 0, w: 1920, h: 1080, scale: 0.5, covered: false };
+    let load = crate::band::Sign { load: Some((crate::band::Phase::Busy, 0)), ..Default::default() };
+    type Set<'a> = &'a dyn Fn(&mut View);
+    let all: [(&str, f32, Set); 5] = [
+        ("покой", 1.0, &|_| {}),
+        ("курсор на значке", 1.0, &|v| (v.over, v.mouse) = (true, Some(v.item("a").unwrap().x))),
+        ("полоса без числа", 36.0, &|v| v.sign(1, load.clone())),
+        ("полоса с числом", 1.0, &|v| v.sign(1, crate::band::Sign { load: Some((crate::band::Phase::Going, 300)), ..Default::default() })),
+        ("питомец", 64.0, &|v| v.walk_kept(&json!({"walk": true, "id": "cat"}))),
+    ];
+    let mut over = Vec::new();
+    for (what, most, set) in all {
+        let mut v = View::new(HWND::default(), spot, json!({"t": "keep", "pins": ["a", "b"], "look": {}, "dock": {"tools": true}, "tint": null}), Box::new(|_| {}), false);
+        let (k, px) = (v.unit(), v.size());
+        v.p = Paint::off((px.0 as f32 / k, px.1 as f32 / k), k);
+        if v.p.is_none() {
+            return;
+        }
+        // под Новый год гирлянда мигает сама
+        v.snow.on = false;
+        v.heard(json!({"t": "names", "map": {"a": "Paint", "b": "Word"}}));
+        v.heard(json!({"t": "run", "list": [{"h": 1, "title": "Picture", "key": "a", "name": "Paint"}], "alive": ["a"], "tray": [], "front": 1, "lang": "EN"}));
+        v.up = true;
+        let mut now = Instant::now();
+        let mut turn = |v: &mut View, secs: f32| {
+            let (from, mut frames, mut last) = (now, 0, now);
+            v.live = true;
+            while now < from + Duration::from_secs_f32(secs) {
+                // сама панель пусть не прячется
+                (v.later.down, v.up) = (None, true);
+                v.due(now);
+                if v.soon.take_if(|t| now >= *t).is_some() {
+                    v.live = true;
+                }
+                if !std::mem::take(&mut v.live) {
+                    now = v.next().map_or(now + Duration::from_secs(1), |t| t.max(now + Duration::from_millis(1)));
+                    last = now - Duration::from_millis(4);
+                    continue;
+                }
+                v.step(now, (now - last).as_secs_f32().min(0.05));
+                last = now;
+                v.draw(now).expect("кадр");
+                // 240 Гц: питомцу положен каждый четвёртый
+                v.walk.pace = 4;
+                frames += 1;
+                now += Duration::from_secs_f64(v.p.as_ref().unwrap().pace as f64 / 240.0);
+            }
+            frames as f32 / secs
+        };
+        turn(&mut v, 1.0);
+        set(&mut v);
+        turn(&mut v, 2.0);
+        let n = turn(&mut v, 2.5);
+        println!("{what}: {n:.1} кадров в секунду");
+        over.extend((n > most).then(|| format!("{what}: {n:.1} вместо {most}")));
+    }
+    assert!(over.is_empty(), "лишние кадры: {over:?}");
+}
+
+/// Игра на весь экран: док отдаёт видеопамять не сразу, а после неё рисует то же, что и прежде. Значок закрытой
+/// программы места на видеокарте не занимает.
+#[test]
+fn folds() {
+    let spot = Spot { x: 0, y: 0, w: 1920, h: 1080, scale: 1.0, covered: false };
+    let mut v = View::new(HWND::default(), spot, json!({"t": "keep", "pins": ["a"], "look": {}, "dock": {}, "tint": null}), Box::new(|_| {}), true);
+    v.seat();
+    let (k, px) = (v.unit(), v.size());
+    v.p = Paint::off((px.0 as f32 / k, px.1 as f32 / k), k);
+    if v.p.is_none() {
+        return;
+    }
+    v.fixed = Moment::of("2026-10-14T14:05:00");
+    v.heard(json!({"t": "names", "map": {"a": "Paint", "b": "Word"}}));
+    let run = |v: &mut View, on: bool| v.heard(json!({"t": "run", "list": if on { json!([{"h": 1, "title": "Letter", "key": "b", "name": "Word"}]) } else { json!([]) }, "alive": if on { json!(["b"]) } else { json!([]) }, "tray": [], "front": 1, "lang": "EN"}));
+    run(&mut v, true);
+    let side = (ICON * k).round() as u32;
+    for key in ["a", "b"] {
+        v.icons.insert(key.into(), Icon::of(vec![std::sync::Arc::new(([60, 140, 220, 255].repeat((side * side) as usize), side, side))]));
+    }
+    let shot = |v: &mut View| {
+        (v.up, v.slide) = (true, Glide::at(1.0));
+        for _ in 0..10 {
+            v.step(Instant::now(), 0.05);
+        }
+        v.draw(Instant::now()).expect("кадр");
+        v.p.as_ref().unwrap().dots()
+    };
+    let was = shot(&mut v);
+    let loaded = |v: &View, k: &str| !v.icons[k].bmp.is_empty();
+    assert!(loaded(&v, "a") && loaded(&v, "b"));
+    let folded = |v: &View| v.p.as_ref().unwrap().folded();
+    let now = Instant::now();
+    v.place(Spot { covered: true, ..spot });
+    v.due(now + Duration::from_secs(15));
+    assert!(!folded(&v));
+    v.due(now + Duration::from_secs(25));
+    assert!(folded(&v) && !loaded(&v, "a") && !loaded(&v, "b"));
+    v.place(spot);
+    assert!(v.later.fold.is_none());
+    v.probe = None;
+    v.p.as_mut().unwrap().resize(px, k).unwrap();
+    assert!(shot(&mut v) == was, "после игры док другой");
+    run(&mut v, false);
+    shot(&mut v);
+    assert!(loaded(&v, "a") && !loaded(&v, "b") && !v.icons["b"].pics.is_empty());
+}

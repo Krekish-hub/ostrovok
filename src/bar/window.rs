@@ -3,7 +3,7 @@ use super::*;
 use crate::paint::Card;
 use crate::view::window::{quiet, still};
 use crate::{dock, start, Hit as Zone};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU8, Ordering};
 use std::sync::mpsc::channel;
@@ -159,6 +159,8 @@ pub(super) fn double_time() -> Duration {
 /// Док. Пока он жив, окно открыто; `drop` закрывает его и ждёт, пока поток закончит.
 pub struct Bar {
     thread: Option<JoinHandle<()>>,
+    /// Место, о котором док уже знает.
+    last: Cell<Option<Spot>>,
 }
 
 impl Bar {
@@ -177,13 +179,15 @@ impl Bar {
             LIVE.store(false, Ordering::Release);
             WINDOW.store(0, Ordering::Release);
         });
-        let bar = Bar { thread: Some(thread.ok()?) };
+        let bar = Bar { thread: Some(thread.ok()?), last: Default::default() };
         told.recv().unwrap_or(false).then_some(bar)
     }
 
-    /// Зовётся раз в секунду и при переездах; окно трогает, только если место сменилось.
+    /// Зовётся раз в секунду и при переездах; окно трогает, только если место сменилось. Под игрой и поток его не будим.
     pub fn place(&self, spot: Spot) {
-        hand(In::Place(spot));
+        if self.last.replace(Some(spot)) != Some(spot) || !spot.covered {
+            hand(In::Place(spot));
+        }
     }
 }
 
@@ -405,6 +409,9 @@ impl View {
         }
         let seen = !self.spot.covered && (self.up || self.slide.x > 0.0);
         if seen {
+            // под игрой окно сворачивали: разворачиваем
+            let (size, k) = (self.size(), self.unit());
+            self.p.take_if(|p| p.resize(size, k).is_err());
             if let Some(p) = &mut self.p {
                 p.hush = self.probe.is_some();
             }
@@ -442,15 +449,28 @@ impl View {
     /// Новая видеокарта: картинки на ней создаются заново из сохранённых точек.
     fn renew(&mut self, card: Option<Card>) -> Option<()> {
         self.p = None;
+        self.unload();
+        let card = card.or_else(|| Card::wake().ok())?;
+        self.p = Some(Paint::new(self.h, self.size(), self.unit(), card).ok()?);
+        self.live = true;
+        Some(())
+    }
+
+    /// Панели давно не видно за игрой, видеопамять ей нужнее.
+    pub(super) fn fold(&mut self) {
+        if self.spot.covered {
+            self.unload();
+            self.p.take_if(|p| !p.fold());
+        }
+    }
+
+    /// Картинки на видеокарте: понадобятся, создадим снова из сохранённых точек.
+    fn unload(&mut self) {
         self.icons.values_mut().for_each(|i| (i.bmp, i.was) = (Vec::new(), None));
         self.marks.iter_mut().filter_map(|m| m.icon.as_mut()).for_each(|i| i.bmp.clear());
         self.items.iter_mut().filter_map(|i| i.live.icon.as_mut()).for_each(|i| i.bmp.clear());
         self.files.values_mut().flat_map(|f| f.0.iter_mut()).filter_map(|f| f.1.as_mut()).for_each(|i| i.bmp.clear());
         self.walk_fresh();
-        let card = card.or_else(|| Card::wake().ok())?;
-        self.p = Some(Paint::new(self.h, self.size(), self.unit(), card).ok()?);
-        self.live = true;
-        Some(())
     }
 
     pub(super) fn size(&self) -> (u32, u32) {
@@ -491,7 +511,7 @@ impl View {
         }
     }
 
-    fn place(&mut self, spot: Spot) {
+    pub(super) fn place(&mut self, spot: Spot) {
         let other = (spot.x, spot.y) != (self.spot.x, self.spot.y);
         if other && self.shown && self.slide.x > 0.0 {
             // если панель на виду, сначала плавно уезжает на прежнем экране, потом выезжает на новом
@@ -507,6 +527,9 @@ impl View {
             self.probe = Some(super::Probe { from: Instant::now(), calm: None, worst: 0.0 });
             // под игрой кадров нет, а доля выезда от случайных сообщений копилась: начинаем от края
             self.slide = crate::paint::Glide::at(0.0);
+        }
+        if was.covered != spot.covered {
+            self.later.fold = spot.covered.then(|| Instant::now() + crate::paint::AWAY);
         }
         self.night = super::night();
         let tile = self.tile;

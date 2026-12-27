@@ -221,7 +221,7 @@ impl Isle {
         super::pops::lines(p, (left, b.y + 11.5), right - w - 12.0 - left, &[(name, TEXT.bold(), ink)]);
         let bar = r(left, b.y + 20.0, right - left, 22.0);
         self.slider(p, k, bar, v / 100.0, mix(fade(INK, 0.35), INK, awake));
-        let level = self.ui.tw(k, 5, level.unwrap_or(0.0) * awake, 0.12, EASE);
+        let level = self.ui.dial(k, 5, level.unwrap_or(0.0) * awake, 0.12, EASE);
         if level > 0.004 {
             // Windows меряет до громкости программы: выше ползунка уровень не бывает
             let h = self.ui.seen(k, 0) - 2.0;

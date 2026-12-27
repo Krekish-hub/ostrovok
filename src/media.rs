@@ -144,7 +144,9 @@ pub fn watch(p: EventLoopProxy<Msg>, commands: Receiver<Cmd>) {
                 shown_art = found;
             }
         }
-        match commands.recv_timeout(TICK) {
+        // под игрой островка не видно; переключить песню можно и там, на просьбу отвечаем сразу
+        let game = crate::HIDDEN.load(std::sync::atomic::Ordering::Relaxed);
+        match commands.recv_timeout(if game { TICK * 5 } else { TICK }) {
             Ok(cmd) => {
                 if let Some(s) = &session {
                     let _ = run(s, cmd);

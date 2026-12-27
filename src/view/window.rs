@@ -587,6 +587,7 @@ pub fn run(path: &str, begin: impl FnOnce(isize)) -> Result<()> {
             while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
                 if m.message == WM_QUIT {
                     VIEW.with(|v| v.borrow_mut().take());
+                    crate::paint::close();
                     log::close(false);
                     return Ok(());
                 }

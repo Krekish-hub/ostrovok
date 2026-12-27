@@ -57,6 +57,9 @@ pub enum Part {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct Key(pub Part, pub &'static str, pub usize);
 
+/// Столько плавных чисел держим без уборки. На виду их не бывает и половины.
+const MANY: usize = 1500;
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Kind {
     /// Кнопка: отпустили там же, где нажали.
@@ -89,7 +92,10 @@ pub struct Ui {
     pub view: Option<R>,
     pub over: Option<Key>,
     pub held: Option<Key>,
-    tws: HashMap<(Key, u8), Tw>,
+    /// Плавные числа и номер кадра, в котором каждое понадобилось последний раз.
+    tws: HashMap<(Key, u8), (Tw, u32)>,
+    /// То же для показаний: идут к новому числу не спеша, см. `dial`.
+    dials: HashMap<(Key, u8), (Tw, u32)>,
     /// Подсветка кнопок и номер кадра, в котором каждую рисовали последний раз.
     warms: HashMap<Key, (Tw, u32)>,
     turn: u32,
@@ -121,6 +127,14 @@ impl Ui {
     pub fn fresh(&mut self) {
         self.hits.clear();
         self.turn = self.turn.wrapping_add(1);
+        // у каждой записки, файла и программы числа свои, и без уборки они копились бы, пока открыт островок
+        if self.tws.len() + self.dials.len() + self.warms.len() > MANY && self.turn % 64 == 0 {
+            let now = self.turn;
+            let new = |n: u32| now.wrapping_sub(n) <= 64;
+            self.tws.retain(|_, t| new(t.1));
+            self.dials.retain(|_, t| new(t.1));
+            self.warms.retain(|_, t| new(t.1));
+        }
     }
 
     pub fn hit(&mut self, a: R, key: Key, kind: Kind) {
@@ -138,19 +152,29 @@ impl Ui {
     /// Плавное число, как `transition`: показали впервые, сразу на месте, дальше идёт к `to` за `long` секунд.
     pub fn tw(&mut self, key: Key, slot: u8, to: f32, long: f32, how: Bez) -> f32 {
         let (now, long) = (self.now, if self.still { 0.0 } else { long });
-        let t = self.tws.entry((key, slot)).or_insert(Tw::at(to));
+        let (t, seen) = self.tws.entry((key, slot)).or_insert((Tw::at(to), 0));
+        *seen = self.turn;
+        t.go(now, to, long, 0.0, how);
+        t.x(now)
+    }
+
+    /// То же для показаний, которые меняются сами: кружок загрузки, уровень звука. Частоты быстрого экрана им не нужно.
+    pub fn dial(&mut self, key: Key, slot: u8, to: f32, long: f32, how: Bez) -> f32 {
+        let (now, long) = (self.now, if self.still { 0.0 } else { long });
+        let (t, seen) = self.dials.entry((key, slot)).or_insert((Tw::at(to), 0));
+        *seen = self.turn;
         t.go(now, to, long, 0.0, how);
         t.x(now)
     }
 
     /// Поставить плавное число сразу на место: отсюда начнётся следующий переход.
     pub fn put(&mut self, key: Key, slot: u8, x: f32) {
-        self.tws.insert((key, slot), Tw::at(x));
+        self.tws.insert((key, slot), (Tw::at(x), self.turn));
     }
 
     /// Где плавное число сейчас.
     pub fn seen(&self, key: Key, slot: u8) -> f32 {
-        self.tws.get(&(key, slot)).map_or(0.0, |t| t.x(self.now))
+        self.tws.get(&(key, slot)).map_or(0.0, |t| t.0.x(self.now))
     }
 
     /// То же для того, что светится под курсором: загорается быстро, гаснет мягко.
@@ -186,14 +210,12 @@ impl Ui {
     }
 
     pub fn busy(&self) -> bool {
-        self.tws.values().chain(self.warms.values().map(|w| &w.0)).any(|t| t.busy(self.now))
+        self.tws.values().chain(self.warms.values()).any(|t| t.0.busy(self.now))
     }
 
-    /// Островок закрыли: переходы кнопок больше не нужны.
-    pub fn forget(&mut self) {
-        self.tws.clear();
-        self.warms.clear();
-        self.tip = Tip::default();
+    /// Движутся показания.
+    pub fn slow(&self) -> bool {
+        self.dials.values().any(|t| t.0.busy(self.now))
     }
 }
 
@@ -235,7 +257,10 @@ impl Roller {
 
 /// Картинки, которые прислала программа: значки программ, файлов, уведомлений. Имя начинается с того, чья она: `app:`, `file:`, `note:`.
 #[derive(Default)]
-pub struct Pics(HashMap<String, (crate::bar::Pic, HashMap<u32, ID2D1Bitmap1>)>);
+pub struct Pics(HashMap<String, (crate::bar::Pic, HashMap<u32, (ID2D1Bitmap1, u64)>)>, u64);
+
+/// Столько готовых картинок держим на видеокарте. На виду их десятка три, а программ в списке бывает несколько сотен.
+const READY: usize = 200;
 
 impl Pics {
     pub fn put(&mut self, id: String, pic: crate::bar::Pic) {
@@ -257,13 +282,27 @@ impl Pics {
     }
     /// Готовая картинка со стороной `side` точек сцены: ужимается один раз хорошим фильтром. Не квадратная отдаётся как есть.
     pub fn at(&mut self, p: &Paint, id: &str, side: f32) -> Option<ID2D1Bitmap1> {
+        self.1 += 1;
         let (pic, done) = self.0.get_mut(id)?;
         let px = if pic.1 == pic.2 { ((side * p.scale).round() as u32).clamp(1, pic.1.max(1)) } else { 0 };
-        if !done.contains_key(&px) {
-            let own = if px == 0 { pic.clone() } else { crate::bar::shrink(&pic.0, pic.1, px) };
-            done.insert(px, p.bitmap(&own.0, own.1, own.2).ok()?);
+        if let Some(b) = done.get_mut(&px) {
+            b.1 = self.1;
+            return Some(b.0.clone());
         }
-        done.get(&px).cloned()
+        let own = if px == 0 { pic.clone() } else { crate::bar::shrink(&pic.0, pic.1, px) };
+        let b = p.bitmap(&own.0, own.1, own.2).ok()?;
+        done.insert(px, (b.clone(), self.1));
+        self.thin();
+        Some(b)
+    }
+    /// Готовых стало слишком много: отпускаем те, что рисовали давнее всего, сразу четверть.
+    fn thin(&mut self) {
+        let mut all: Vec<u64> = self.0.values().flat_map(|p| p.1.values().map(|b| b.1)).collect();
+        if all.len() > READY {
+            all.sort_unstable();
+            let old = all[READY / 4];
+            self.0.values_mut().for_each(|p| p.1.retain(|_, b| b.1 > old));
+        }
     }
 }
 
@@ -608,6 +647,41 @@ mod tests {
         assert!(!u.busy());
     }
 
+    /// Плавные числа того, чего давно нет, убираются, а те, что на виду, идут своим ходом.
+    #[test]
+    fn sweeps() {
+        let mut u = Ui::default();
+        let k = |n| Key(Part::Shelf, "tile", n);
+        for f in 0..9000 {
+            (u.now, u.over) = (f as f64 / 240.0, Some(k(f / 60)));
+            u.fresh();
+            for n in 0..12 {
+                // каждую четверть секунды в списке новая строка
+                let key = k(f / 60 + n);
+                for slot in 0..3 {
+                    u.tw(key, slot, (n % 2) as f32, 0.3, OUT);
+                }
+                u.warm(key);
+                u.dial(key, 0, n as f32, 0.3, OUT);
+            }
+        }
+        let all = u.tws.len() + u.dials.len() + u.warms.len();
+        assert!(all < MANY + 100 * 5, "{all}");
+        // уборка пришлась на середину перехода: он не прыгает
+        let mut u = Ui::default();
+        (0..MANY).for_each(|n| { u.tw(k(n + 10), 0, 0.0, 0.3, OUT); });
+        u.tw(k(0), 0, 0.0, 1.0, OUT);
+        let mut was = 0.0;
+        for f in 1..=240 {
+            u.now = f as f64 / 240.0;
+            u.fresh();
+            let x = u.tw(k(0), 0, 100.0, 1.0, OUT);
+            assert!((0.0..8.0).contains(&(x - was)), "кадр {f}: {was} и {x}");
+            was = x;
+        }
+        assert_eq!(u.tws.len(), 1);
+    }
+
     #[test]
     fn finding() {
         let mut u = Ui::default();
@@ -621,6 +695,30 @@ mod tests {
         assert_eq!(u.at((5.0, 5.0), false).map(|h| h.1), Some(k(1)));
         assert_eq!(u.at((80.0, 80.0), false), None);
         assert_eq!(u.at((80.0, 80.0), true).map(|h| h.1), Some(k(0)));
+    }
+
+    /// Список на сотни программ прокрутили до конца: готовых картинок не больше предела, видимые среди них.
+    #[test]
+    fn thins() {
+        let Some(p) = Paint::off((8.0, 8.0), 1.0) else { return println!("Direct2D не ответил") };
+        let mut all = Pics::default();
+        let name = |n: usize| format!("app:{n}");
+        for n in 0..500 {
+            all.put(name(n), std::sync::Arc::new((vec![n as u8; 80 * 80 * 4], 80, 80)));
+        }
+        let ready = |all: &Pics| all.0.values().map(|p| p.1.len()).sum::<usize>();
+        for top in (0..470).step_by(5) {
+            // на экране тридцать значков, каждый рисуют не один кадр, а тот, что под курсором, ещё и крупнее
+            for _ in 0..3 {
+                (top..top + 30).for_each(|n| assert!(all.at(&p, &name(n), 32.0).is_some()));
+                assert!(all.at(&p, &name(top + 3), 34.6).is_some());
+            }
+            assert!(ready(&all) <= READY);
+            assert!((top..top + 30).all(|n| all.0[&name(n)].1.contains_key(&32)));
+        }
+        assert!(ready(&all) > READY / 2 && all.0.len() == 500 && all.0[&name(0)].1.is_empty());
+        // вернулись к началу
+        assert!(all.at(&p, &name(0), 32.0).is_some() && all.at(&p, "app:нет", 32.0).is_none());
     }
 
     #[test]

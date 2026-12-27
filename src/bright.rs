@@ -408,13 +408,13 @@ pub fn watch(p: EventLoopProxy<Msg>, wanted: Receiver<u32>) {
                 shown = Some(v);
             }
             Err(RecvTimeoutError::Timeout) => {
+                // в игре на весь экран ни встроенный экран, ни мониторы не трогаем
+                if crate::HIDDEN.load(std::sync::atomic::Ordering::Relaxed) {
+                    continue;
+                }
                 if panel.is_some() || count() != plugged || asked.elapsed() > Duration::from_secs(600) {
                     panel = read_panel();
                     asked = Instant::now();
-                }
-                // в игре на весь экран мониторы не трогаем
-                if crate::HIDDEN.load(std::sync::atomic::Ordering::Relaxed) {
-                    continue;
                 }
                 // мониторы подключают и отключают, но часто их опрашивать нельзя: DDC/CI медленный
                 if scanned.elapsed() > Duration::from_secs(30) || count() != plugged {

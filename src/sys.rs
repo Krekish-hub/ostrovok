@@ -145,9 +145,24 @@ pub fn watch_cursor(p: Proxy, area: Arc<Mutex<Hit>>) {
     let mut held: Option<Hit> = None;
     let mut pace = Pace::default();
     loop {
+        // под игрой островка на экране нет, и ловить нечего
+        if crate::HIDDEN.load(Ordering::Relaxed) {
+            held = None;
+            if std::mem::take(&mut near) > 0 {
+                shelf::catch(None);
+                let _ = p.send_event(Msg::Near { catch: false, hint: false });
+            }
+            if std::mem::take(&mut inside) && p.send_event(Msg::Hover(false)).is_err() {
+                return;
+            }
+            sleep(Duration::from_millis(400));
+            continue;
+        }
         let mut c = POINT::default();
+        let mut far = 0;
         if !shelf::DRAGGING.load(Ordering::Relaxed) && unsafe { GetCursorPos(&mut c) }.is_ok() {
             let a = *area.lock().unwrap();
+            far = away(c, &a);
             let within = |a: &Hit| c.x >= a.left && c.x < a.right && c.y >= a.top && c.y < a.bottom;
             let mut now = within(&a);
             if a != last {
@@ -191,7 +206,24 @@ pub fn watch_cursor(p: Proxy, area: Arc<Mutex<Hit>>) {
                 }
             }
         }
-        pace.rest(c, 25);
+        pace.rest(c, 25, far);
+    }
+}
+
+/// Сколько точек от курсора до этого места, внутри ноль.
+pub fn away(c: POINT, a: &Hit) -> i32 {
+    let side = |v: i32, from: i32, to: i32| (from - v).max(v - to).max(0);
+    side(c.x, a.left, a.right).max(side(c.y, a.top, a.bottom))
+}
+
+/// Через сколько миллисекунд взглянуть на курсор снова: `still` взглядов подряд он на месте, до нас ему `far` точек.
+/// Мышь оставили надолго и далеко: разогнаться и доехать она всё равно успеет не раньше, чем мы это заметим.
+fn nap(still: u32, ms: u64, far: i32) -> u64 {
+    match still {
+        0..=40 => ms,
+        41..=180 => 70,
+        _ if far < 300 => 70,
+        _ => 140,
     }
 }
 
@@ -203,10 +235,10 @@ pub struct Pace {
 }
 
 impl Pace {
-    pub fn rest(&mut self, c: POINT, ms: u64) {
-        self.still = if c == self.last { self.still + 1 } else { 0 };
+    pub fn rest(&mut self, c: POINT, ms: u64, far: i32) {
+        self.still = if c == self.last { self.still.saturating_add(1) } else { 0 };
         self.last = c;
-        sleep(Duration::from_millis(if self.still > 40 { 70 } else { ms }));
+        sleep(Duration::from_millis(nap(self.still, ms, far)));
     }
 }
 
@@ -348,6 +380,7 @@ pub fn watch_system(p: Proxy) {
     let mut busy = None;
     let mut sent = Value::Null;
     let mut games = crate::game::Games::new();
+    let mut full = None;
     loop {
         sleep(Duration::from_millis(1000));
         let now = cpu_times();
@@ -365,7 +398,11 @@ pub fn watch_system(p: Proxy) {
         }
         // Игра занимает свой экран, пока открыта на нём целиком, даже если человек щёлкнул на соседнем.
         // Когда экран один, всё проще: ушёл из игры, значит островок снова нужен.
-        game = if fullscreen() {
+        let whole = fullscreen();
+        if full.replace(whole) != Some(whole) {
+            crate::start::full(whole);
+        }
+        game = if whole {
             Some(unsafe { GetForegroundWindow() }.0 as isize)
         } else {
             game.filter(|g| unsafe {
@@ -606,7 +643,7 @@ pub fn watch_notifications(p: Proxy) {
         }
         seen = Some(ids);
         while parts::on(parts::Part::Notes) {
-            sleep(Duration::from_millis(500));
+            sleep(Duration::from_millis(if crate::HIDDEN.load(Ordering::Relaxed) { 2000 } else { 500 }));
             if asks.due(journal(), asked.elapsed()) {
                 asked = Instant::now();
                 break;
@@ -671,6 +708,17 @@ pub fn selftest() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn naps() {
+        let a = Hit { left: 100, top: 0, right: 300, bottom: 40 };
+        let far = |x, y| away(POINT { x, y }, &a);
+        assert_eq!([far(200, 20), far(90, 20), far(340, 540), far(300, 0)], [0, 10, 500, 0]);
+        // мышь в руке: смотрим так же часто, как всегда, где бы она ни была
+        assert!((0..=40).all(|n| nap(n, 25, 5000) == 25));
+        // отложили: реже, а совсем редко только вдали от нас
+        assert_eq!((nap(41, 25, 5000), nap(9000, 25, 299), nap(9000, 25, 300)), (70, 70, 140));
+    }
 
     /// Часы `Instant` идут от включения компьютера. Отнять от них минуту в первую минуту после включения нельзя, это сбой:
     /// так падали обои у тех, у кого островок открывается вместе с Windows. «Ещё не было» это `None`, а не «минуту назад».
