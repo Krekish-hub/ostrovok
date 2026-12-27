@@ -494,7 +494,9 @@ impl Isle {
             w.max(wide(p, "100%", LARGE)) + 23.0
         };
         let by = rise(p, 0.09);
-        let room = right - left - clock - tail;
+        // место считаем по конечной ширине: пока островок ещё растёт, погода не поместилась бы, а потом столкнула бы дату
+        let room = self.peek_wide() - 32.0 - clock - tail;
+        let left = STAGE.0 / 2.0 - self.peek_wide() / 2.0 + 16.0;
         // в праздник рядом с числом его название, если помещается
         let feast = self.feast.and_then(|f| [format!("{}, {f}", self.time().short()), f.into()].into_iter().find(|t| p.exact(t, TEXT) < room - 12.0));
         let date = feast.as_ref().unwrap_or(&self.date);
@@ -513,6 +515,11 @@ impl Isle {
             self.sky_mark(p, (x + w + 10.0, y), by, &t);
         }
         p.alpha = was;
+    }
+
+    /// Ширина островка под курсором. С погодой чуть шире: ей хватает места и рядом с самой длинной датой.
+    pub(super) fn peek_wide(&self) -> f32 {
+        268.0 + if self.timer.is_some() { 20.0 } else if self.sky_on() { 14.0 } else { 0.0 } + if self.pet_on && !self.out { 32.0 } else { 0.0 }
     }
 
     /// Показание рядом с кольцом.

@@ -109,6 +109,59 @@ fn peek_stands() {
     assert!(all[0] > 0.0 && all.iter().all(|x| *x == all[0]), "дата вздрагивает: {all:?}");
 }
 
+/// Каждый кадр раскрытия и закрытия: дата с погодой сразу на своём месте и никуда не едет.
+#[test]
+fn peek_opens() {
+    for at in ["2026-12-27T11:11:00", "2026-12-31T20:48:00", "2026-09-30T20:48:00"] {
+        for pet in [true, false] {
+            let Some(mut f) = Film::new("opens", json!({"pet": pet, "pet.id": "cat", "sky": {"on": true, "auto": true}, "rings": ["cpu", "ram"]})) else { return };
+            f.i.fixed = Moment::of(at);
+            f.i.tick();
+            f.tell(forecast());
+            f.tell(json!({"t": "sys", "cpu": 8, "ram": 50}));
+            f.run();
+            let mut all = Vec::new();
+            for n in 0..80 {
+                if n == 0 || n == 60 {
+                    f.tell(json!({"t": "hover", "on": n == 0}));
+                }
+                f.i.now += 1.0 / 60.0;
+                f.i.overdue();
+                let busy = f.i.step(1.0 / 60.0);
+                f.i.frame(busy).expect("кадр");
+                all.push(f.i.ui.seen(Key(Part::Home, "date", 0), 0));
+            }
+            // самое начало: строку ещё не рисовали
+            let all: Vec<f32> = all.into_iter().skip_while(|x| *x == 0.0).collect();
+            assert!(all.len() > 70 && all.iter().all(|x| (x - all[0]).abs() < 0.01), "{at}, питомец {pet}: дата едет, {all:?}");
+        }
+    }
+}
+
+/// Погоде рядом с датой хватает места в любой день, на обоих языках.
+#[test]
+fn peek_fits() {
+    let look = || {
+        for pet in [true, false] {
+            let Some(mut f) = Film::new("fits", json!({"pet": pet, "sky": {"on": true, "auto": true}})) else { return };
+            f.i.hover(true);
+            for (y, m) in (2026..2029).flat_map(|y| (1..=12).map(move |m| (y, m))) {
+                for d in 1..=28 {
+                    f.i.fixed = Moment::of(&format!("{y}-{m:02}-{d:02}T20:48:00"));
+                    f.i.tick();
+                    let (date, room) = (f.i.date.clone(), f.i.peek_wide() - 32.0 - if pet { 35.0 } else { 0.0 });
+                    let p = f.i.p.as_mut().unwrap();
+                    let big = super::draw::LARGE;
+                    let need = super::draw::wide(p, "00:00", big) + super::draw::wide(p, "100%", big) + 23.0 + p.exact(&date, crate::paint::TEXT) + 10.0 + p.exact("−20°", crate::paint::TEXT) + 21.0 + 12.0;
+                    assert!(need < room, "{date}: нужно {need}, есть {room}");
+                }
+            }
+        }
+    };
+    look();
+    lang::english(look);
+}
+
 /// Островок, на котором есть всё: музыка, погода, датчики, буфер, заметки.
 fn rich(name: &'static str) -> Option<Film> {
     let rich = json!({"pet": true, "pet.id": "cat", "sky": {"on": true, "auto": true}, "clip": true, "shot": true, "hours": true, "jot": true, "focus": true, "wall": {"id": "waves", "tone": 1}, "rings": ["cpu", "ram", "batt"]});
