@@ -1,0 +1,129 @@
+# Run only on an ephemeral GitHub-hosted Windows runner. Never run on a user's PC.
+param([Parameter(Mandatory)][string]$Setup, [Parameter(Mandatory)][string]$Version)
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:RUNNER_OS -ne 'Windows') {
+    throw 'Migration requires an ephemeral GitHub-hosted Windows runner'
+}
+if ($Version -ne '2.19.3') { throw 'Review this migration scenario before using another version' }
+$lab = Join-Path $env:RUNNER_TEMP 'migration-2.19.3'
+if (Test-Path $lab) { throw 'Migration folder must be fresh' }
+New-Item -ItemType Directory $lab | Out-Null
+$Setup = (Resolve-Path $Setup).Path
+$old = Join-Path $lab 'ostrovok-setup-2.19.2.exe'
+Invoke-WebRequest 'https://github.com/Krekish-hub/ostrovok/releases/download/v2.19.2/ostrovok-setup-2.19.2.exe' -OutFile $old
+if ((Get-FileHash $old).Hash -ne '058139BDCC0EEF5E751D596E1BB5EF0E809A128DDF44A6E66917B1993C2577EB') { throw 'Unexpected 2.19.2 installer' }
+$dir = Join-Path $lab 'app'
+$exe = Join-Path $dir 'ostrovok.exe'
+$env:LOCALAPPDATA = Join-Path $lab 'profile'
+$data = Join-Path $env:LOCALAPPDATA 'Ostrovok'
+New-Item -ItemType Directory $data | Out-Null
+Add-Type @'
+using System;
+using System.Runtime.InteropServices;
+public static class MigrationWindow {
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr FindWindowW(string cls, string title);
+    [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+    [DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr h, uint msg, IntPtr w, IntPtr l);
+}
+'@
+function Invoke-Installer([string]$File, [bool]$Update) {
+    $args = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/DIR=`"$dir`"", "/LOG=`"$lab\setup-$Update.log`"")
+    if ($Update) { $args += '/UPDATE' } else { $args += '/MERGETASKS="!autostart,!desktop"' }
+    $process = Start-Process $File -ArgumentList $args -PassThru -WindowStyle Hidden
+    if (!$process.WaitForExit(120000)) { throw 'Installer timed out' }
+    if ($process.ExitCode -ne 0) { throw "Installer exit $($process.ExitCode)" }
+}
+function Wait-Island([int]$ExpectedPid = 0) {
+    $deadline = [DateTime]::UtcNow.AddSeconds(45)
+    do {
+        $window = [MigrationWindow]::FindWindowW('Window Class', 'Островок')
+        [uint32]$owner = 0
+        if ($window -ne [IntPtr]::Zero) {
+            [void][MigrationWindow]::GetWindowThreadProcessId($window, [ref]$owner)
+            $process = Get-Process -Id $owner -ErrorAction Stop
+            $null = $process.Handle
+            if ($process.Path -ne $exe) { throw 'Unexpected island executable' }
+            if (!$ExpectedPid -or $owner -eq $ExpectedPid) {
+                Start-Sleep -Seconds 3
+                if ($process.HasExited) { throw 'Island exited during startup' }
+                return @{ Process = $process; Window = $window }
+            }
+        }
+        Start-Sleep -Milliseconds 200
+    } while ([DateTime]::UtcNow -lt $deadline)
+    throw 'Island window did not appear'
+}
+function Stop-Island($Island) {
+    if (![MigrationWindow]::PostMessageW($Island.Window, 16, [IntPtr]::Zero, [IntPtr]::Zero)) { throw 'WM_CLOSE failed' }
+    if (!$Island.Process.WaitForExit(30000)) { throw 'Island did not shut down gracefully' }
+    if ($Island.Process.ExitCode -ne 0) { throw "Island exit $($Island.Process.ExitCode)" }
+}
+function Assert-Profile([bool]$Migrated) {
+    $actual = Get-Content "$data/island.json" -Raw | ConvertFrom-Json -AsHashtable
+    foreach ($key in $expected.Keys) {
+        if (($actual[$key] | ConvertTo-Json -Compress -Depth 10) -cne ($expected[$key] | ConvertTo-Json -Compress -Depth 10)) { throw "Lost setting $key" }
+    }
+    if ($Migrated -and $actual['island.schema'] -ne 1) { throw 'Settings schema was not migrated' }
+    if ((Get-FileHash "$data/hours.json").Hash -ne $hoursHash) { throw 'Disabled statistics changed' }
+    if ((Get-FileHash "$data/clips.json").Hash -ne $clipsHash) { throw 'Disabled clipboard changed' }
+    if (Test-Path "$data/fall.txt") { throw 'Application reported a crash' }
+}
+Invoke-Installer $old $false
+if ((Get-Item $exe).VersionInfo.ProductVersion -ne '2.19.2') { throw 'Old version not installed' }
+# Block all network traffic from either app version, including automatic updates.
+New-NetFirewallRule -DisplayName 'Ostrovok migration offline' -Direction Outbound -Program $exe -Action Block | Out-Null
+$expected = @{
+    lang='en'; shift=27.0; hours=$false; clip=$false; shot=$false
+    'part.cells'=$false; 'part.notes'=$false; 'part.shelf'=$false; 'part.files'=$false; 'part.tasks'=$false
+    'migration.canary'='synthetic-profile-2.19.2'
+}
+$expected | ConvertTo-Json -Depth 10 | Set-Content "$data/island.json" -Encoding utf8NoBOM
+@{day=20000; hours=@(1..24); apps=@(@{path='C:\synthetic.exe'; name='Synthetic'; days=@(,@(20000,321))})} | ConvertTo-Json -Depth 10 | Set-Content "$data/hours.json" -Encoding utf8NoBOM
+Add-Type -AssemblyName System.Security
+$bytes = [Text.Encoding]::UTF8.GetBytes('tSynthetic pinned text')
+$sealed = [Security.Cryptography.ProtectedData]::Protect($bytes, $null, [Security.Cryptography.DataProtectionScope]::CurrentUser)
+@{pins=@(,@(1700000000000,[Convert]::ToBase64String($sealed)))} | ConvertTo-Json -Depth 10 | Set-Content "$data/clips.json" -Encoding utf8NoBOM
+$statistics = Get-Content "$data/hours.json" -Raw | ConvertFrom-Json
+if ($statistics.apps[0].days[0].Count -ne 2 -or $statistics.apps[0].days[0][1] -ne 321) { throw 'Invalid statistics fixture' }
+$clipboard = Get-Content "$data/clips.json" -Raw | ConvertFrom-Json
+if ($clipboard.pins[0].Count -ne 2) { throw 'Invalid clipboard fixture' }
+$roundtrip = [Security.Cryptography.ProtectedData]::Unprotect([Convert]::FromBase64String($clipboard.pins[0][1]), $null, [Security.Cryptography.DataProtectionScope]::CurrentUser)
+if ([Text.Encoding]::UTF8.GetString($roundtrip) -cne 'tSynthetic pinned text') { throw 'Invalid DPAPI fixture' }
+$hoursHash = (Get-FileHash "$data/hours.json").Hash
+$clipsHash = (Get-FileHash "$data/clips.json").Hash
+$started = Start-Process $exe -PassThru -WindowStyle Hidden
+$before = Wait-Island $started.Id
+Stop-Island $before
+Assert-Profile $false
+Write-Output 'PASS 2.19.2 launched and preserved the synthetic profile'
+# Exercise update of a running app, graceful installer shutdown, restart and disabled autostart.
+$started = Start-Process $exe -PassThru -WindowStyle Hidden
+$before = Wait-Island $started.Id
+$runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+if (Get-ItemProperty $runKey -Name Ostrovok -ErrorAction SilentlyContinue) { throw 'Autostart must start disabled' }
+Invoke-Installer $Setup $true
+if (!$before.Process.WaitForExit(30000)) { throw 'Update did not close old process' }
+if ($before.Process.ExitCode -ne 0) { throw 'Old process did not exit cleanly' }
+if ((Get-Item $exe).VersionInfo.ProductVersion -ne $Version) { throw 'New version not installed' }
+if ((Get-FileHash $exe).Hash -ne (Get-FileHash 'target/release/ostrovok.exe').Hash) { throw 'Installed binary differs from build' }
+$after = Wait-Island
+if ($after.Process.Id -eq $before.Process.Id) { throw 'Old process still owns window' }
+$deadline = [DateTime]::UtcNow.AddSeconds(30)
+while ((Get-Content "$data/island.json" -Raw | ConvertFrom-Json -AsHashtable)['island.schema'] -ne 1) {
+    if ($after.Process.HasExited -or [DateTime]::UtcNow -gt $deadline) { throw 'Migration did not complete during startup' }
+    Start-Sleep -Milliseconds 200
+}
+Stop-Island $after
+Assert-Profile $true
+if (Get-ItemProperty $runKey -Name Ostrovok -ErrorAction SilentlyContinue) { throw 'Update enabled autostart' }
+Write-Output 'PASS running 2.19.2 updated to 2.19.3 and preserved profile and disabled autostart'
+$started = Start-Process $exe -PassThru -WindowStyle Hidden
+Stop-Island (Wait-Island $started.Id)
+Assert-Profile $true
+Write-Output 'PASS 2.19.3 restarted and preserved profile'
+$uninstall = Start-Process "$dir/unins000.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -PassThru -WindowStyle Hidden
+if (!$uninstall.WaitForExit(120000) -or $uninstall.ExitCode -ne 0) { throw 'Uninstall failed' }
+if (Test-Path $exe) { throw 'Executable remains after uninstall' }
+Assert-Profile $true
+Write-Output 'PASS uninstall retained synthetic user data'
