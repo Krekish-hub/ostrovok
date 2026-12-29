@@ -33,7 +33,7 @@ try {
     if ($u.notes -isnot [string] -or $u.notes -match '[\x00-\x1f]') { throw 'Недопустимое описание' }
     $provider = [Security.Cryptography.CngProvider]::new('Microsoft Platform Crypto Provider')
     $key = [Security.Cryptography.CngKey]::Open($name,$provider)
-    if ($key.IsMachineKey -or $key.IsEphemeral -or [int]$key.ExportPolicy -ne 0 -or $key.Algorithm.Algorithm -ne 'ECDSA_P256' -or ([int]$key.UIPolicy.ProtectionLevel -band 3) -ne 3) { throw 'Не подтверждена защита TPM' }
+    if ($key.IsMachineKey -or $key.IsEphemeral -or [int]$key.ExportPolicy -ne 0 -or $key.AlgorithmGroup.AlgorithmGroup -ne 'ECDSA' -or $key.KeySize -ne 256 -or $key.KeyUsage -ne 'Signing' -or ([int]$key.UIPolicy.ProtectionLevel -band 3) -ne 3) { throw 'Не подтверждена защита TPM' }
     $public = Public $key
     # островки ждут подпись ключом из исходников этого же тега
     $code = gh api "repos/$repo/contents/src/update.rs?ref=$Commit" -H 'Accept: application/vnd.github.raw' | Out-String
@@ -42,6 +42,7 @@ try {
     if (!$pins.Success -or ($pins.Groups[1].Value -split ',\s*') -notcontains ('"' + $public + '"')) { throw "Ключа с этого компьютера нет в KEYS у $Tag" }
 
     $ecdsa = New-Object Security.Cryptography.ECDsaCng $key
+    if ($ecdsa.ExportParameters($false).Curve.Oid.Value -ne '1.2.840.10045.3.1.7') { throw 'Expected P-256' }
     $sign = $ecdsa.SignData($utf8.GetBytes("ostrovok`n$version`n$sum`n$($u.notes)"), [Security.Cryptography.HashAlgorithmName]::SHA256)
     $json = [ordered]@{ version = $version; sha256 = $sum; notes = $u.notes; sign = (Hex $sign) } | ConvertTo-Json
     [IO.File]::WriteAllText($page, $json, $utf8)
