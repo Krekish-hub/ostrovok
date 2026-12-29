@@ -1,4 +1,5 @@
 ﻿# Только подписать черновик. Создание и экспорт ключей здесь не поддерживаются.
+#requires -Version 7.2
 param([Parameter(Mandatory)][string]$Tag, [Parameter(Mandatory)][ValidatePattern('^[0-9a-f]{40}$')][string]$Commit)
 $key=$null
 $ecdsa=$null
@@ -7,6 +8,8 @@ $repo = 'Krekish-hub/ostrovok'
 $name = 'Ostrovok update'
 $blob = [Security.Cryptography.CngKeyBlobFormat]
 $utf8 = New-Object Text.UTF8Encoding $false
+[Console]::OutputEncoding = $OutputEncoding = $utf8
+. "$PSScriptRoot/compat-manifest.ps1"
 
 function Hex([byte[]]$b) { -join ($b | ForEach-Object { $_.ToString('x2') }) }
 # в открытой части 8 байт заголовка, потом X и Y
@@ -48,13 +51,18 @@ try {
     [IO.File]::WriteAllText($page, $json, $utf8)
 
     if (!$ecdsa.VerifyData($utf8.GetBytes("ostrovok`n$version`n$sum`n$($u.notes)"), $sign, [Security.Cryptography.HashAlgorithmName]::SHA256)) { throw 'Ошибка проверки подписи' }
-    gh release upload $Tag $page --repo $repo --clobber
+    # Старые клиенты читают другое имя. Копия появляется только после проверки настоящей подписи.
+    $compatDir = Join-Path $dir 'compat'
+    New-Item -ItemType Directory $compatDir | Out-Null
+    $compat = Join-Path $compatDir 'update.json'
+    New-SignedCompatibilityManifest -ManifestPath $page -InstallerPath $setup -Version $version -Keys @($public) -OutputPath $compat
+    gh release upload $Tag $page $compat --repo $repo --clobber
     if ($LASTEXITCODE) { throw 'Подпись не загрузилась' }
     $check = Join-Path $dir 'verify'
     gh release download $Tag --repo $repo --dir $check
     if ($LASTEXITCODE) { throw 'Нет подтверждения загрузки' }
-    if (Test-Path (Join-Path $check 'update.json')) { throw 'Обнаружен старый канал обновлений' }
-    foreach ($asset in @($page, $setup)) {
+    if ((Get-FileHash (Join-Path $check 'update.json')).Hash -ne (Get-FileHash (Join-Path $check 'update-v1.json')).Hash) { throw 'Манифесты не совпадают' }
+    foreach ($asset in @($page, $compat, $setup)) {
         $remote = Join-Path $check (Split-Path $asset -Leaf)
         if ((Get-FileHash $asset).Hash -ne (Get-FileHash $remote).Hash) { throw 'Файлы черновика изменились' }
     }

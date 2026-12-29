@@ -1,0 +1,53 @@
+name: update-compat
+on:
+  push:
+    branches: ["fix/update-compat"]
+  workflow_dispatch:
+    inputs:
+      automatic:
+        description: "Exercise existing clients' automatic update against the published compatibility feed"
+        type: boolean
+        default: false
+permissions:
+  contents: read
+jobs:
+  manifests:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - name: Signed manifests and protected client policy
+        run: .github/check-update-policy.ps1
+  upgrade:
+    needs: manifests
+    runs-on: windows-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        old: ["1.1.0", "1.2.0", "2.0.0", "2.19.2"]
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - name: Installed legacy client to current signed release
+        env:
+          OLD_VERSION: ${{ matrix.old }}
+          EXERCISE_AUTOMATIC: ${{ inputs.automatic }}
+        run: |
+          $automatic = $env:EXERCISE_AUTOMATIC -eq 'true' -and $env:OLD_VERSION -ne '1.1.0'
+          .github/compat-upgrade.ps1 -OldVersion $env:OLD_VERSION -ExerciseAutomatic:$automatic
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4
+        if: always()
+        with:
+          name: compatibility-${{ matrix.old }}
+          path: ${{ runner.temp }}/compat-*/*.log
+          retention-days: 7
