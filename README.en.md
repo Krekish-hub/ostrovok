@@ -4,6 +4,25 @@ Ostrovok (Russian “Островок”, “little island”) is a free, open s
 
 [По-русски](README.md)
 
+## See Ostrovok in action
+
+![Ostrovok overview: compact capsule, system stats, timer and shelf](docs/ostrovok-overview.gif)
+
+*An animated montage of real test screenshots with sample data. [Still preview](docs/ostrovok-overview.png).*
+
+## Dock: a desktop in motion
+
+![Ostrovok dock: reveal, hover magnification, active app indicator and quick settings](docs/ostrovok-dock.gif)
+
+*Sequential frames from the real dock's offscreen test renderer, with sample apps and winter decorations. [Still preview](docs/ostrovok-dock.png).*
+
+- An optional replacement for the Windows taskbar, switchable in Settings.
+- Pinned and running apps together, with window-state and active-app indicators.
+- Hover magnifies the icons smoothly, with app names and previews of open windows.
+- The dock can auto-hide and reveal itself at the bottom edge. A minimized window flows into its icon and returns when clicked.
+- Quick settings for network, Bluetooth, volume and brightness; a clock and calendar with Russian public holidays.
+- Customize icon appearance with matching tiles, the apps' own colors, a shared color or clear glass.
+
 ## What it does
 - Capsule: clock, music controls, volume and brightness, timer, notifications, download progress, a microphone switch during calls, weather with a card half an hour before rain
 - Rings on the Overview page: CPU, memory, GPU, fan, disk, device batteries and network speed (download and upload)
