@@ -104,6 +104,8 @@ fn set_zoom(k: f64) {
 
 /// Экран, на который его перенесли. Пусто или экран отключён: живёт на главном.
 static SCREEN: Mutex<String> = Mutex::new(String::new());
+/// Сам монитор на том экране, см. `sys::panel`: номера экранов Windows меняет.
+static PANEL: Mutex<String> = Mutex::new(String::new());
 /// Экран, занятый игрой: левый верхний угол.
 static GAME: Mutex<Option<(i32, i32)>> = Mutex::new(None);
 /// Островок спрятан под игрой: свободного экрана нет.
@@ -165,9 +167,12 @@ fn screens(window: &Window) -> Vec<(String, Area)> {
 fn monitor(window: &Window) -> Option<(Area, bool)> {
     let all = screens(window);
     let main = window.primary_monitor().and_then(|m| m.name()).unwrap_or_default();
-    let name = SCREEN.lock().unwrap().clone();
-    let find = |n: &str| all.iter().position(|(own, _)| !n.is_empty() && own == n);
-    let own = find(&name).or_else(|| find(&main)).unwrap_or(0);
+    let (name, panel) = (SCREEN.lock().unwrap().clone(), PANEL.lock().unwrap().clone());
+    // самих мониторов спрашиваем, только когда есть из чего выбирать
+    let ids: Vec<_> = all.iter().map(|(n, _)| if panel.is_empty() || all.len() < 2 { String::new() } else { sys::panel(n) }).collect();
+    let known: Vec<_> = all.iter().zip(&ids).map(|((n, _), id)| (n.as_str(), id.as_str())).collect();
+    let find = |n: &str, id: &str| sys::whose(n, id, &known).map(|(n, _)| n);
+    let own = Some(()).filter(|_| !name.is_empty()).and_then(|_| find(&name, &panel)).or_else(|| find(&main, "")).unwrap_or(0);
     let areas: Vec<_> = all.iter().map(|(_, a)| *a).collect();
     let (n, covered) = free(&areas, own, *GAME.lock().unwrap());
     areas.get(n).map(|a| (*a, covered))
@@ -182,7 +187,10 @@ fn drag(window: &Window, grab: f64) {
     let all = screens(window);
     let areas: Vec<_> = all.iter().map(|(_, a)| *a).collect();
     if let Some((n, shift)) = settle(&areas, (c.x, c.y), grab) {
-        *SCREEN.lock().unwrap() = all[n].0.clone();
+        let was = std::mem::replace(&mut *SCREEN.lock().unwrap(), all[n].0.clone());
+        if was != all[n].0 {
+            *PANEL.lock().unwrap() = sys::panel(&all[n].0);
+        }
         SHIFT.store(shift, Ordering::Relaxed);
     }
 }
@@ -263,7 +271,9 @@ fn hit_area(at: &isle::Spot, (w, h, extra): (f64, f64, f64)) -> Hit {
 /// Имя потока видно в любом измерителе: сразу понятно, кто из них тратит процессор.
 fn spawn(proxy: &EventLoopProxy<Msg>, name: &str, f: impl FnOnce(EventLoopProxy<Msg>) + Send + 'static) {
     let proxy = proxy.clone();
-    let _ = std::thread::Builder::new().name(name.into()).spawn(move || f(proxy));
+    if let Err(e) = std::thread::Builder::new().name(name.into()).spawn(move || f(proxy)) {
+        log::note(format!("не запустился поток {name}: {:?}", e.kind()));
+    }
 }
 
 fn main() {
@@ -342,6 +352,7 @@ fn main() {
     parts::read(&own);
     SHIFT.store(own.get("shift").and_then(Value::as_f64).unwrap_or(0.0) as i32, Ordering::Relaxed);
     *SCREEN.lock().unwrap() = own.get("screen").and_then(Value::as_str).unwrap_or_default().into();
+    *PANEL.lock().unwrap() = own.get("panel").and_then(Value::as_str).unwrap_or_default().into();
     set_zoom(isle::zoom(&own));
     // экранов может не быть совсем: ждём спрятанными, пока не появятся
     let mut at = stand(monitor(&window)).unwrap_or(isle::Spot { x: 960, y: 0, scale: 1.0, covered: true });
@@ -466,6 +477,13 @@ fn main() {
             }
             Msg::Ipc(v) => match v["t"].as_str().unwrap_or("") {
                 "ready" => {
+                    // прежние версии помнили только номер экрана: дописываем сам монитор
+                    let (name, mut panel) = (SCREEN.lock().unwrap().clone(), PANEL.lock().unwrap());
+                    if panel.is_empty() && !name.is_empty() {
+                        *panel = sys::panel(&name);
+                        to_ui(json!({"t": "place", "x": SHIFT.load(Ordering::Relaxed), "screen": name, "panel": *panel}));
+                    }
+                    drop(panel);
                     to_ui(json!({"t": "autostart", "on": sys::autostart()}));
                     to_ui(json!({"t": "version", "v": update::VERSION}));
                     to_ui(log::about());
@@ -506,6 +524,7 @@ fn main() {
                 "move" => {
                     SHIFT.store(v["x"].as_f64().unwrap_or(0.0) as i32, Ordering::Relaxed);
                     *SCREEN.lock().unwrap() = v["screen"].as_str().unwrap_or_default().into();
+                    *PANEL.lock().unwrap() = v["panel"].as_str().unwrap_or_default().into();
                     move_to(&mut at);
                     *hit.lock().unwrap() = hit_area(&at, size);
                 }
@@ -514,7 +533,7 @@ fn main() {
                     let room = spot(move_to(&mut at));
                     *hit.lock().unwrap() = hit_area(&at, size);
                     if v["end"] == true {
-                        to_ui(json!({"t": "place", "x": SHIFT.load(Ordering::Relaxed), "screen": *SCREEN.lock().unwrap()}));
+                        to_ui(json!({"t": "place", "x": SHIFT.load(Ordering::Relaxed), "screen": *SCREEN.lock().unwrap(), "panel": *PANEL.lock().unwrap()}));
                         if let (Some(d), Some(at)) = (&dock, room) {
                             d.place(at); // нижняя панель переезжает вместе с островком
                         }
@@ -763,10 +782,15 @@ fn main() {
                     });
                 }
 
-                "update" if v["do"] == "auto" => update::AUTO.store(v["on"].as_bool().unwrap_or(false), Ordering::Relaxed),
-                "update" => {
-                    let _ = updater.send(if v["do"] == "install" { update::Cmd::Install } else { update::Cmd::Check });
-                }
+                "update" => match update::Request::parse(&v) {
+                    Some(update::Request::Auto(on)) => update::AUTO.store(on, Ordering::Relaxed),
+                    Some(update::Request::Run(cmd)) => {
+                        if updater.send(cmd).is_err() {
+                            to_ui(json!({"t":"update", "state":"failed"}));
+                        }
+                    }
+                    None => log::note("неизвестная команда обновления"),
+                },
                 "wall" => wall::Wall::hang(&mut wall, &v),
                 // свои обои: выбрать файл или прислать картинку для карточки
                 "own" if v["do"] == "pick" => pick::ask(),

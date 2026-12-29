@@ -102,10 +102,22 @@ impl Fresh {
         if self.sure.is_empty() {
             return;
         }
-        let Some(mut all) = load() else { return };
-        self.sure.drain(..).for_each(|b| put(&mut all, &b));
+        self.flush(&file());
+    }
+
+    fn flush(&mut self, path: &Path) {
+        let Some(mut all) = open(path) else { return };
+        self.sure.iter().for_each(|b| put(&mut all, b));
         trim(&mut all);
-        sys::keep(&file(), &pack(&all).to_string());
+        let text = pack(&all).to_string();
+        if sys::keep(path, &text).is_ok() {
+            self.sure.clear();
+            if sys::keep(&path.with_extension("bak"), &text).is_err() {
+                crate::log::note("ошибка копии статистики");
+            }
+        } else {
+            crate::log::note("статистика ожидает записи");
+        }
     }
 }
 
@@ -133,6 +145,12 @@ fn open(file: &Path) -> Option<Store> {
     };
     serde_json::from_slice(&text).ok().and_then(|v| parse(&v)).or_else(|| {
         // свет погас во время записи: откладываем в сторону, а не затираем
+        let backup = file.with_extension("bak");
+        if backup.try_exists().ok()? {
+            let old = serde_json::from_slice(&std::fs::read(backup).ok()?).ok().and_then(|v| parse(&v))?;
+            std::fs::copy(file, file.with_extension("bad")).ok()?;
+            return Some(old);
+        }
         std::fs::rename(file, file.with_extension("bad")).ok().map(|_| Store::default())
     })
 }
@@ -165,7 +183,7 @@ pub fn wipe() {
     (fresh.sure, fresh.wait) = (Vec::new(), Vec::new());
     if !cfg!(test) {
         // и отложенную испорченную копию: стереть значит стереть
-        ["json", "bad"].iter().for_each(|end| drop(std::fs::remove_file(file().with_extension(end))));
+        ["bak", "json", "bad"].iter().for_each(|end| drop(std::fs::remove_file(file().with_extension(end))));
     }
 }
 
@@ -585,6 +603,25 @@ mod tests {
         let v = json!({"day": "x", "hours": [1e9, "y", -5], "apps": [1, {"path": "a"}, {"path": "a", "name": "b", "days": [[5, 60], [6, 1e9], [-1, 5], 3]}, {"path": "c", "name": "d", "days": []}]});
         let all = parse(&v).unwrap();
         assert_eq!((all.day, all.hours[0], all.hours[1], all.hours[2], all.apps.len(), &all.apps[0].days), (0, 3600.0, 0.0, 0.0, 1, &vec![(5, 60.0)]));
+    }
+
+    #[test]
+    fn failed_flush() {
+        let dir = std::env::temp_dir().join(format!("hours-fail-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut fresh = Fresh { sure: vec![bit("a.exe", 1000, 9, 300.0)], wait: vec![] };
+        let f = dir.join("hours.json");
+        std::fs::write(&f, "busy").unwrap();
+        fresh.flush(&f.join("impossible"));
+        assert_eq!(fresh.sure.len(), 1);
+        std::fs::remove_file(&f).unwrap();
+        fresh.flush(&f);
+        assert!(fresh.sure.is_empty());
+        let all = open(&f).unwrap();
+        assert_eq!(all.apps.len(), 1);
+        std::fs::write(&f, "{").unwrap();
+        assert_eq!(open(&f), Some(all));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

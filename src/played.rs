@@ -82,7 +82,7 @@ pub fn add(path: &str, name: &str, secs: f64, hot: u32, fresh: bool) {
     let _one = FILE.lock();
     let Some(mut all) = load() else { return };
     put(&mut all, path, name, Day { day: Moment::now().number(), secs, times: fresh as u32, hot });
-    sys::keep(&file(), &pack(&all).to_string());
+    if sys::keep(&file(), &pack(&all).to_string()).is_err() { crate::log::note("ошибка записи локальных данных"); }
 }
 
 fn put(all: &mut Vec<Game>, path: &str, name: &str, new: Day) {

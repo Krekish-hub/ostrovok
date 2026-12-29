@@ -1,4 +1,4 @@
-//! Обновления из выпусков на GitHub. В каждом выпуске лежит `update.json`: { version, sha256, notes, sign }.
+//! Обновления из выпусков на GitHub. В каждом выпуске лежит `update-v1.json`: { version, sha256, notes, sign }.
 //! `sign`: подпись автора, без неё чужой установщик не поставится, даже если его подложат прямо в выпуск. См. `KEYS`.
 //! Ставим сами: сразу после включения компьютера и выхода из сна, позже когда за ним никого нет. Или по кнопке. Автоматику можно выключить в настройках.
 use crate::{sys, Msg};
@@ -34,11 +34,29 @@ fn releases() -> String {
 }
 /// Открытые ключи автора (P-256, X и Y подряд, 128 знаков): подойдёт подпись любым из них. Второй нужен для смены ключа.
 /// Делает ключ и подписывает выпуск `installer/sign.ps1`, сам закрытый ключ с компьютера автора не уходит.
-/// Пока ключа нет, обновление сверяем только по sha256. Выпуск на GitHub смотрит сюда же и без подписи не публикуется.
+/// Пустой список отключает установку обновлений до добавления доверенного ключа.
 const KEYS: &[&str] = &[];
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+#[derive(Debug, PartialEq)]
+pub enum Request {
+    Auto(bool),
+    Run(Cmd),
+}
+
+impl Request {
+    pub fn parse(v: &Value) -> Option<Self> {
+        match v["do"].as_str()? {
+            "auto" => Some(Self::Auto(v["on"].as_bool()?)),
+            "check" => Some(Self::Run(Cmd::Check)),
+            "install" => Some(Self::Run(Cmd::Install)),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, PartialEq)]
 pub enum Cmd {
     Check,
     Install,
@@ -177,7 +195,7 @@ fn signed(key: &str, text: &str, sign: &str) -> Option<()> {
     }
 }
 
-/// Что в `update.json`. `Ok(None)`: стоит последняя версия.
+/// Что в `update-v1.json`. `Ok(None)`: стоит последняя версия.
 fn read(raw: &[u8], keys: &[&str]) -> std::result::Result<Option<Found>, Miss> {
     let v: Value = serde_json::from_slice(raw).map_err(|_| Miss::Offline)?;
     let text = |k: &str| v[k].as_str().unwrap_or("").to_string();
@@ -189,7 +207,7 @@ fn read(raw: &[u8], keys: &[&str]) -> std::result::Result<Option<Found>, Miss> {
     let f = Found { version: format!("{a}.{b}.{c}"), sha256: text("sha256").to_lowercase(), notes: text("notes") };
     // подписано всё, чему мы верим: подменить нельзя ни версию, ни файл, ни слова о нём
     let all = format!("ostrovok\n{}\n{}\n{}", f.version, f.sha256, f.notes);
-    if !keys.is_empty() && !keys.iter().any(|k| signed(k, &all, &text("sign")).is_some()) {
+    if !keys.iter().any(|k| signed(k, &all, &text("sign")).is_some()) {
         crate::log::note(format!("версия {} без настоящей подписи, не ставим", f.version));
         return Err(Miss::Forged);
     }
@@ -198,7 +216,7 @@ fn read(raw: &[u8], keys: &[&str]) -> std::result::Result<Option<Found>, Miss> {
 
 /// `Ok(None)`: стоит последняя версия.
 fn look() -> std::result::Result<Option<Found>, Miss> {
-    let raw = fetch(&format!("{}/latest/download/update.json", releases())).and_then(|b| bytes(&b)).map_err(|_| Miss::Offline)?;
+    let raw = fetch(&format!("{}/latest/download/update-v1.json", releases())).and_then(|b| bytes(&b)).map_err(|_| Miss::Offline)?;
     read(&raw, KEYS)
 }
 
@@ -347,6 +365,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn commands() {
+        assert_eq!(Request::parse(&json!({"do":"auto","on":"yes"})), None);
+        assert_eq!(Request::parse(&json!({"do":"other"})), None);
+        assert_eq!(Request::parse(&json!({"do":"install"})), Some(Request::Run(Cmd::Install)));
+        assert_eq!(Request::parse(&json!({"do":"auto","on":false})), Some(Request::Auto(false)));
+    }
+
+    #[test]
     fn moments() {
         let s = Duration::from_secs;
         assert!(may(true, s(0), s(0))); // только что включили
@@ -372,8 +398,13 @@ mod tests {
         for bad in [page("99.0.2", &sum, "Новое: «волны»", SIGN), page("99.0.1", &"ac".repeat(32), "Новое: «волны»", SIGN), page("99.0.1", &sum, "Новое", SIGN), page("99.0.1", &sum, "Новое: «волны»", ""), page("99.0.1", &sum, "Новое: «волны»", &"я".repeat(64)), page("99.0.1", &sum, "Новое: «волны»", &"00".repeat(64))] {
             assert_eq!(read(&bad, &[KEY]).err(), Some(Miss::Forged));
         }
-        // ключа ещё нет: как раньше, по sha256
-        assert!(read(&page("99.0.1", &sum, "", ""), &[]).unwrap().is_some());
+        // Без якоря доверия нельзя принять даже корректную подпись.
+        assert_eq!(read(&good, &[]).err(), Some(Miss::Forged));
+        let missing = json!({"version": "99.0.1", "sha256": sum, "notes": ""}).to_string();
+        for keys in [&[][..], &[KEY][..]] {
+            assert_eq!(read(missing.as_bytes(), keys).err(), Some(Miss::Forged));
+            assert_eq!(read(&page("99.0.1", &sum, "", ""), keys).err(), Some(Miss::Forged));
+        }
         assert!(read(&page("0.0.1", &sum, "", ""), &[KEY]).unwrap().is_none());
         assert_eq!(read(b"<html>", &[]).err(), Some(Miss::Offline));
         // вписанный ключ должен быть целым: с опечаткой не обновился бы уже никто

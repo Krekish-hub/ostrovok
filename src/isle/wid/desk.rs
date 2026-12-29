@@ -5,7 +5,7 @@
 use super::cards::{nest, strip, Face, Pen, Strip, AIR};
 use super::super::chart::icons;
 use super::feed::{bit, Feed};
-use super::grid::{first, land, Place, Screen, Size, EDGE};
+use super::grid::{clear, first, land, Place, Screen, Size, EDGE};
 use super::{spent, *};
 use crate::bar::night;
 use crate::paint::{Card, R};
@@ -213,7 +213,7 @@ unsafe fn make(covered: bool, act: Box<dyn Fn(Value) + Send>) -> Result<()> {
     let mut feed = Feed::default();
     feed.cover = ART.lock().unwrap().as_ref().map(Cover::twin);
     let mut desk = Desk {
-        h, act, on: false, covered, asleep: true, born: Instant::now(), now: 0.0, last: 0.0, moving: false, tiles: Vec::new(), carry: None, edit: None, screens: Vec::new(), root: (0, 0), pace: 1,
+        h, act, on: false, covered, asleep: true, born: Instant::now(), now: 0.0, last: 0.0, moving: false, tiles: Vec::new(), carry: None, edit: None, screens: Vec::new(), queue: Vec::new(), told: None, root: (0, 0), pace: 1,
         gear: None, failed: -9.0, look: Look::read(&Value::Null, tint::GRAY), skin: 0, light: false, lite: false, still: still(), looks: VecDeque::new(), looked: -9.0, top: false, wants: (false, false), loaded: -9.0, read: [NEVER; 2], asked: HashMap::new(), hidden: None,
         feed: Feed::default(), hooks: Vec::new(), blind: Vec::new(), stiff: false, #[cfg(debug_assertions)] sent: Vec::new(), #[cfg(debug_assertions)] count: [0; 4],
     };
@@ -599,6 +599,10 @@ struct Desk {
     /// Идёт правка: до какого времени.
     edit: Option<f64>,
     screens: Vec<Screen>,
+    /// Карточки, которым пока негде лечь: Windows не назвала ни одного экрана.
+    queue: Vec<Slot>,
+    /// Что о карточках уже записано в журнал: сколько их и сколько без своего экрана.
+    told: Option<(u32, u32)>,
     /// Начало сцены на общем столе.
     root: (i32, i32),
     /// Сколько обновлений экрана длится кадр содержимого.
@@ -709,6 +713,9 @@ impl Desk {
     }
 
     fn save(&mut self) {
+        if !self.queue.is_empty() {
+            return; // ещё не легли: такой список стёр бы их из настроек
+        }
         let list: Vec<Value> = self.tiles.iter().filter(|t| !t.gone).map(|t| t.slot.json()).collect();
         self.say(json!({"t": "cards", "list": list}));
     }
@@ -835,6 +842,11 @@ impl Desk {
     /// Список из настроек. Свой же, присланный обратно, ничего не меняет.
     fn list(&mut self, all: Vec<Slot>) {
         self.screens();
+        if self.screens.is_empty() {
+            // Windows ещё не назвала ни одного экрана: ляжем, когда назовёт, иначе карточки пропали бы, а за ними и память о них
+            self.queue = all;
+            return;
+        }
         for n in 0..self.tiles.len() {
             if all.iter().all(|s| s.id != self.tiles[n].slot.id) {
                 self.leave(n, self.now);
@@ -859,6 +871,26 @@ impl Desk {
             }
         }
         self.arrange();
+        self.learn();
+    }
+
+    /// Прежние версии помнили только номер экрана: дописываем сам монитор. И строка в журнал: все ли карточки дома.
+    fn learn(&mut self) {
+        let (mut new, mut away, mut all) = (false, 0, 0);
+        for t in self.tiles.iter_mut().filter(|t| !t.gone) {
+            let home = t.slot.at.home(&self.screens).map(|(s, _)| s.id.clone());
+            (all, away) = (all + 1, away + home.is_none() as u32);
+            if let Some(id) = home.filter(|id| t.slot.at.id.is_empty() && !id.is_empty()) {
+                (t.slot.at.id, new) = (id, true);
+            }
+        }
+        if self.told != Some((all, away)) && !quiet() {
+            self.told = Some((all, away));
+            crate::log::note(format!("карточки: {all}, без своего экрана {away}, экранов {}", self.screens.len()));
+        }
+        if new {
+            self.save();
+        }
     }
 
     /// Новая карточка со страницы настроек: сама находит свободное место и ложится сверху.
@@ -911,20 +943,20 @@ impl Desk {
         self.tiles.iter().filter(|t| !t.gone && t.slot.id != but && t.screen.name == name).map(|t| t.area()).collect()
     }
 
-    /// Каждой своё место: экран из памяти, а если он отключён, свободное место на главном. Память при этом не меняется.
+    /// Каждой своё место: экран из памяти, а если он отключён, то же место на главном или свободное, если там занято.
+    /// Память при этом не меняется.
     fn arrange(&mut self) {
         let mut busy: Vec<(String, R)> = Vec::new();
         // гости с отключённого экрана ищут место последними
         let mut order: Vec<usize> = (0..self.tiles.len()).filter(|n| !self.tiles[*n].gone).collect();
-        order.sort_by_key(|n| self.screens.iter().all(|s| s.name != self.tiles[*n].slot.at.screen));
+        order.sort_by_key(|n| self.tiles[*n].slot.at.home(&self.screens).map_or(2, |h| !h.1 as u8));
         for n in order {
             let (slot, size) = (&self.tiles[n].slot, self.tiles[n].slot.size);
-            let own = self.screens.iter().find(|s| s.name == slot.at.screen);
+            let own = slot.at.home(&self.screens).map(|h| h.0);
             let Some(s) = own.or(self.screens.first()).cloned() else { return };
             let others: Vec<R> = busy.iter().filter(|b| b.0 == s.name).map(|b| b.1).collect();
-            let at = if own.is_some() { Some(slot.at.on(size, &s)) } else { first(size, &s, &others) };
-            let at = at.unwrap_or((EDGE, EDGE));
-            let (w, h) = size.wh();
+            let ((w, h), at) = (size.wh(), slot.at.on(size, &s));
+            let at = if own.is_some() || clear(r(at.0, at.1, w, h), &others) { at } else { first(size, &s, &others).unwrap_or((EDGE, EDGE)) };
             // экран стал меньше, и двое сошлись на одном месте
             let at = if others.iter().any(|o| o.touches(&r(at.0, at.1, w, h))) { land(at, size, &s, &others) } else { at };
             busy.push((s.name.clone(), r(at.0, at.1, w, h)));
@@ -1002,6 +1034,12 @@ impl Desk {
         self.pace = calm(self.h);
         self.arrange();
         self.looks.push_front(self.now);
+        let late = std::mem::take(&mut self.queue);
+        if late.is_empty() {
+            self.learn();
+        } else {
+            self.list(late);
+        }
     }
 
     // ---------- сон и пробуждение ----------
@@ -1754,7 +1792,7 @@ impl Desk {
             "screens" => {
                 let all = v["all"].as_array().map(|l| l.as_slice()).unwrap_or_default();
                 let i = |s: &Value, k: &str| s[k].as_i64().unwrap_or(0) as i32;
-                self.stand(all.iter().map(|s| Screen { name: s["name"].as_str().unwrap_or("").into(), x: i(s, "x"), y: i(s, "y"), w: i(s, "w"), h: i(s, "h"), scale: s["scale"].as_f64().unwrap_or(1.0) as f32 }).collect());
+                self.stand(all.iter().map(|s| Screen { name: s["name"].as_str().unwrap_or("").into(), id: s["id"].as_str().unwrap_or("").into(), x: i(s, "x"), y: i(s, "y"), w: i(s, "w"), h: i(s, "h"), scale: s["scale"].as_f64().unwrap_or(1.0) as f32 }).collect());
             }
             "over" => {
                 if let (Some(n), Some(at)) = (tile, spot(self, n("x"), n("y"))) {
@@ -1902,7 +1940,8 @@ fn monitors() -> Vec<Screen> {
             let (mut x, mut y) = (96, 96);
             let _ = GetDpiForMonitor(m, MDT_EFFECTIVE_DPI, &mut x, &mut y);
             let (a, name) = (i.monitorInfo.rcWork, String::from_utf16_lossy(&i.szDevice));
-            all.push((i.monitorInfo.dwFlags & 1 == 1, Screen { name: name.trim_end_matches('\0').into(), x: a.left, y: a.top, w: a.right - a.left, h: a.bottom - a.top, scale: x as f32 / 96.0 }));
+            let name = name.trim_end_matches('\0').to_string();
+            all.push((i.monitorInfo.dwFlags & 1 == 1, Screen { id: crate::sys::panel(&name), name, x: a.left, y: a.top, w: a.right - a.left, h: a.bottom - a.top, scale: x as f32 / 96.0 }));
         }
         true.into()
     }
@@ -1915,7 +1954,7 @@ fn monitors() -> Vec<Screen> {
 /// Экран для проверок: за краем настоящих и в стороне от остальных наших окон, которые в это же время проверяют рядом.
 fn aside() -> Vec<Screen> {
     let scale = std::env::var("OSTROVOK_SCALE").ok().and_then(|s| s.parse().ok()).unwrap_or(1.0);
-    vec![Screen { name: "A".into(), x: -12000, y: 0, w: 1920, h: 1032, scale }]
+    vec![Screen { name: "A".into(), id: String::new(), x: -12000, y: 0, w: 1920, h: 1032, scale }]
 }
 
 #[cfg(test)]

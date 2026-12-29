@@ -441,7 +441,10 @@ impl Isle {
         let at = all.iter().position(|n| *n == now).unwrap_or(0);
         let to = all[(at + if next { 1 } else { all.len() - 1 }) % all.len()];
         let mut dusk = self.pref("dusk").clone();
-        dusk[if night { "night" } else { "day" }] = self.dusk_id(to);
+        let part = if night { "night" } else { "day" };
+        dusk[part] = self.dusk_id(to);
+        // выбрали тему заново: прежние правки к ней не относятся
+        dusk["own"].as_object_mut().map(|m| m.remove(part));
         self.store("dusk", dusk);
         // выбирают то, что сейчас и надето: сразу видно
         if night != self.sunny() {
@@ -449,19 +452,38 @@ impl Isle {
         }
     }
 
+    /// Вид, который человек поправил руками поверх темы дня или вечера. None: стоит сама тема.
+    fn dusk_mine(&self, night: bool) -> Option<Value> {
+        let part = if night { "night" } else { "day" };
+        if self.dusk_on() && self.pref("dusk")["last"] == part {
+            return (self.looks_worn() != Some(self.dusk_at(night))).then(|| bare(&self.style_now())).flatten();
+        }
+        bare(&self.pref("dusk")["own"][part])
+    }
+
     /// Раз в минуту вместе с часами. Меняем только на границе дня: до неё выбранное руками остаётся.
+    /// А на границе запоминаем его: через сутки вернётся оно, а не голая тема, иначе настройки будто сбрасывались бы сами.
     pub(super) fn dusk_tick(&mut self) {
         let part = if self.sunny() { "day" } else { "night" };
         // под игрой не трогаем: смена подождёт её конца
         if !self.dusk_on() || self.pref("dusk")["last"] == part || self.spot.covered {
             return;
         }
+        let (mut own, new) = (Map::new(), self.dusk_mine(part == "night"));
+        for (k, night) in [("day", false), ("night", true)] {
+            if let Some(v) = self.dusk_mine(night) {
+                own.insert(k.into(), v);
+            }
+        }
         let mut dusk = self.pref("dusk").clone();
-        dusk["last"] = json!(part);
+        (dusk["last"], dusk["own"]) = (json!(part), json!(own));
         self.store("dusk", dusk);
-        if let Some(v) = self.looks_one(self.dusk_at(part == "night")).cloned() {
+        if let Some(v) = new.or_else(|| self.looks_one(self.dusk_at(part == "night")).cloned()) {
             self.looks.was = Value::Null;
             self.style_wear(&v);
+            if !cfg!(test) {
+                crate::log::note(if part == "night" { "вид: надели вечерний" } else { "вид: надели дневной" });
+            }
         }
     }
 
@@ -651,7 +673,9 @@ impl Isle {
             let now = self.ui.tw(Key(Part::Options, own, 9), 0, (night == dark) as u8 as f32, 0.4, EASE);
             p.icon(icon, r(b.x, y - 8.0, 16.0, 16.0), mix(DIM, AMBER, now), 1.8);
             say(p, name, TEXT, r(b.x + 24.0, y - 10.0, 96.0, 20.0), mix(DIM, INK, 0.5 + 0.5 * now));
-            let at = self.dusk_at(night);
+            // поправленное руками показываем таким, какое оно есть: оно и вернётся
+            let mine = self.dusk_mine(night);
+            let at = if mine.is_some() { usize::MAX } else { self.dusk_at(night) };
             for (n, icon, x) in [(0, PREV, b.x + 106.0), (1, super::knobs::NEXT, b.right() - 26.0)] {
                 self.round(p, Key(Part::Options, own, n), r(x, y - 13.0, 26.0, 26.0), icon, 14.0, 2.0, INK);
             }
@@ -665,6 +689,15 @@ impl Isle {
                 Isle::looks_pic(p, mid, 8.0, f, 0.0, 0.0);
                 p.alpha = was * k * k;
                 say(p, &self.looks_name(m), TEXT, r(mid.right() + 11.0, y - 10.0 + if m == at { 5.0 } else { -5.0 } * (1.0 - k), b.right() - 32.0 - mid.right() - 11.0, 20.0), INK);
+            }
+            let k = self.ui.tw(Key(Part::Options, own, 8), 0, mine.is_some() as u8 as f32, 0.35, EASE);
+            if let Some(v) = mine {
+                let worn = self.looks_all().find(|n| self.looks_one(*n).is_some_and(|set| same(set, &v)));
+                let name = worn.map_or(t!("Мой вид", "My look").into(), |n| self.looks_name(n));
+                p.alpha = was * k;
+                Isle::looks_pic(p, mid, 8.0, self.face(&v), 0.0, 0.0);
+                p.alpha = was * k * k;
+                say(p, &name, TEXT, r(mid.right() + 11.0, y - 10.0 + 5.0 * (1.0 - k), b.right() - 32.0 - mid.right() - 11.0, 20.0), INK);
             }
             p.alpha = was;
         }
@@ -905,6 +938,28 @@ mod tests {
         assert_eq!(day(&mut i, "2026-12-26T21:00:00"), Some(2));
         i.spot.covered = false;
         assert_eq!(day(&mut i, "2026-12-26T21:01:00"), Some(1));
+        // поправили руками и день, и вечер: через сутки вернулось поправленное, а не голые темы
+        let (mut i, _) = isle(json!({"dusk": {"on": true, "day": "sun", "night": "noir", "last": "day"}}), "12:00");
+        tap(&mut i, "set", SUN);
+        let pick = |i: &mut Isle, k: &str, v: u64| {
+            let mut look = i.whole("look");
+            look[k] = json!(v);
+            i.store("look", look);
+        };
+        pick(&mut i, "bg", 2);
+        assert_eq!(day(&mut i, "2026-12-26T21:00:00"), i.looks_all().find(|n| SETS.get(*n).is_some_and(|s| s.id == "noir")));
+        pick(&mut i, "bg", 5);
+        assert_eq!((day(&mut i, "2026-12-27T12:00:00"), i.whole("look")["bg"].clone()), (None, json!(2)));
+        assert_eq!((day(&mut i, "2026-12-27T21:00:00"), i.whole("look")["bg"].clone()), (None, json!(5)));
+        assert!(i.dusk_mine(false).is_some_and(|v| v["look"]["bg"] == 2) && i.dusk_mine(true).is_some());
+        // вернулись к самой теме: правок больше нет
+        let noir = i.dusk_at(true);
+        tap(&mut i, "set", noir);
+        day(&mut i, "2026-12-28T12:00:00");
+        assert_eq!(day(&mut i, "2026-12-28T21:00:00"), Some(noir));
+        // выбрали другую дневную: правки к прежней забыты
+        tap(&mut i, "dusk.day", 1);
+        assert!(i.dusk_mine(false).is_none());
         // тему убрали: вместо неё готовая
         let (mut i, _) = isle(json!({"dusk": {"on": true, "day": 77, "night": "???", "last": "day"}}), "12:00");
         assert_eq!((i.dusk_at(false), i.dusk_at(true), day(&mut i, "2026-12-26T21:01:00")), (SUN, 0, Some(0)));

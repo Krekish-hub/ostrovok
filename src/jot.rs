@@ -173,7 +173,7 @@ pub fn flush() -> bool {
     let _own = FILE.lock().unwrap();
     let Some(text) = LAST.lock().unwrap().take() else { return true };
     let path = file();
-    sys::keep(&path, &text);
+    if sys::keep(&path, &text).is_err() { crate::log::note("ошибка записи локальных данных"); }
     let ok = std::fs::read(&path).is_ok_and(|b| b == text.as_bytes());
     if !ok {
         // за это время могли прислать и новее

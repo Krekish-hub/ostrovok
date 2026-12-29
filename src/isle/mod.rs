@@ -1863,6 +1863,7 @@ impl Isle {
             "place" => {
                 self.store("shift", v["x"].clone());
                 self.store("screen", v["screen"].clone());
+                self.store("panel", v["panel"].clone());
             }
             "sys" => {
                 let was = std::mem::replace(&mut self.sys, v.clone());

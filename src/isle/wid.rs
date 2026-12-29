@@ -191,8 +191,13 @@ mod tests {
 
     #[test]
     fn written() {
-        let s = Slot { id: 7, kind: Kind::Pc, size: Size::L, face: 1, at: Place { screen: "A".into(), right: true, low: false, x: 20.0, y: 48.0 } };
+        let s = Slot { id: 7, kind: Kind::Pc, size: Size::L, face: 1, at: Place { screen: "A".into(), id: "B".into(), right: true, low: false, x: 20.0, y: 48.0 } };
         assert_eq!(Slot::read(&s.json()), Some(s.clone()));
+        let legacy = json!({"id":7,"kind":"clock","screen":"A","x":16,"y":20});
+        let old = Slot::read(&legacy).unwrap();
+        assert_eq!(old.at.screen, "A");
+        assert!(old.at.id.is_empty());
+        assert_eq!(Slot::read(&old.json()), Some(old));
         // чужое, повторы и мусор
         let v = json!([s.json(), s.json(), {"id": 1, "kind": "bank"}, {"kind": "clock"}, 5, {"id": 2, "kind": "clock", "size": 99, "face": 99, "x": "?"}]);
         let all = Slot::list(&v);

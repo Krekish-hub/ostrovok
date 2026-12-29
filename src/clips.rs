@@ -237,6 +237,7 @@ struct Store {
     file: Option<PathBuf>,
     /// Файл прочитали. Пока он занят, писать поверх нельзя.
     read: bool,
+    pending: bool,
 }
 
 impl Store {
@@ -330,15 +331,36 @@ impl Store {
     // ---------- закреплённое ----------
 
     fn save(&mut self) {
+        self.pending = self.file.is_some();
         if !self.read {
             self.recall();
         }
         let Some(file) = self.file.as_ref().filter(|_| self.read) else { return };
         if self.pins() == 0 {
-            return drop(std::fs::remove_file(file));
+            for path in [file.with_extension("bak"), file.with_extension("bad"), file.clone()] {
+                if let Err(e) = std::fs::remove_file(path) {
+                    if e.kind() != std::io::ErrorKind::NotFound {
+                        crate::log::note("не удалось удалить закреплённое");
+                        return;
+                    }
+                }
+            }
+            self.pending = false;
+            return;
         }
-        let pins: Vec<Value> = self.list.iter().filter(|c| c.pin).filter_map(|c| Some(json!([c.at.round(), text64(&unsafe { seal(&c.what.pack()) }?)?]))).collect();
-        sys::keep(file, &json!({"pins": pins}).to_string());
+        let pins: Option<Vec<Value>> = self.list.iter().filter(|c| c.pin).map(|c| Some(json!([c.at.round(), text64(&unsafe { seal(&c.what.pack()) }?)?]))).collect();
+        let Some(pins) = pins else {
+            crate::log::note("не удалось защитить закреплённое");
+            return;
+        };
+        let encrypted = json!({"pins": pins}).to_string();
+        if sys::keep(file, &encrypted).is_err() {
+            crate::log::note("не удалось записать закреплённое");
+        } else if sys::keep(&file.with_extension("bak"), &encrypted).is_err() {
+            crate::log::note("не удалось обновить защищённую копию закреплённого");
+        } else {
+            self.pending = false;
+        }
     }
 
     /// Прочитать записанное. Файл занят: попробуем в следующий раз, а до тех пор не пишем.
@@ -361,7 +383,15 @@ fn open(file: &Path) -> Option<Vec<(f64, What)>> {
         Ok(t) => t,
         Err(e) => return (e.kind() == std::io::ErrorKind::NotFound).then(Vec::new),
     };
-    let all: Value = serde_json::from_slice(&text).unwrap_or_default();
+    let mut all: Value = serde_json::from_slice(&text).unwrap_or_default();
+    if !all["pins"].is_array() {
+        std::fs::copy(file, file.with_extension("bad")).ok()?;
+        let backup = file.with_extension("bak");
+        if backup.try_exists().ok()? {
+            all = serde_json::from_slice(&std::fs::read(backup).ok()?).ok()?;
+            all["pins"].as_array()?;
+        }
+    }
     let one = |v: &Value| Some((v[0].as_f64()?, What::unpack(&unsafe { unseal(&bytes64(v[1].as_str()?)?) }?)?));
     let list: Vec<_> = all["pins"].as_array().into_iter().flatten().filter_map(one).collect();
     // что-то не прочиталось (свет погас посреди записи, файл с другого компьютера): прежний откладываем, а не затираем
@@ -779,6 +809,12 @@ fn serve(file: Option<PathBuf>, seen: &dyn Fn(Option<&Store>)) {
                     tries = 8;
                     SetTimer(Some(h), 1, PAUSE, None);
                 }
+                WM_TIMER if m.wParam.0 == 2 => {
+                    let _ = KillTimer(Some(h), 2);
+                    if let Some(s) = all.as_mut().filter(|s| s.pending) {
+                        s.save();
+                    }
+                }
                 WM_TIMER => {
                     let _ = KillTimer(Some(h), 1);
                     // это мы сами и положили
@@ -883,9 +919,13 @@ fn serve(file: Option<PathBuf>, seen: &dyn Fn(Option<&Store>)) {
                 },
                 _ => {}
             }
+            if all.as_ref().is_some_and(|s| s.pending) && (m.message == WM_APP || m.message == WM_TIMER && m.wParam.0 == 2) {
+                SetTimer(Some(h), 2, 5000, None);
+            }
             seen(all.as_ref());
             DispatchMessageW(&m);
         }
+        if let Some(s) = all.as_mut().filter(|s| s.pending) { s.save(); }
         WINDOW.store(0, SeqCst);
         // пока уходили, могли позвать снова: тогда просьбы уже новые
         if WANT.load(SeqCst) == 0 {
@@ -1039,7 +1079,8 @@ mod tests {
         std::fs::write(&file, v.to_string()).unwrap();
         assert_eq!((Store::new(Some(file.clone())).list.len(), file.with_extension("bad").exists()), (2, true));
         std::fs::write(&file, "{\"pins").unwrap();
-        assert!(Store::new(Some(file.clone())).list.is_empty());
+        assert_eq!(Store::new(Some(file.clone())).pins(), 3);
+        assert_eq!(std::fs::read_to_string(file.with_extension("bak")).unwrap(), raw);
         assert_eq!(std::fs::read_to_string(file.with_extension("bad")).unwrap(), "{\"pins");
         // открепили последнюю: и файла нет
         std::fs::write(&file, &raw).unwrap();
@@ -1049,7 +1090,7 @@ mod tests {
         s.pin(ids[1], false);
         assert_eq!(Store::new(Some(file.clone())).list.len(), 1);
         s.drop(ids[2]);
-        assert!(!file.exists());
+        assert!(!file.exists() && !file.with_extension("bak").exists() && !file.with_extension("bad").exists());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -1069,8 +1110,11 @@ mod tests {
         assert!(!s.read && s.list.is_empty());
         let id = s.add(text("новое"), 2.0);
         s.pin(id, true);
+        assert!(s.pending);
         drop(held);
         assert!(std::fs::read(&file).unwrap() == was, "занятый файл не тронули");
+        s.save();
+        assert!(!s.pending && Store::new(Some(file.clone())).pins() == 2);
         let id = s.add(text("ещё"), 3.0);
         s.pin(id, true);
         let mut all = names(&Store::new(Some(file.clone())));

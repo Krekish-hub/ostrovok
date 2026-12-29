@@ -227,6 +227,7 @@ pub struct Paint {
     fluent: bool,
     formats: HashMap<S, IDWriteTextFormat>,
     words: HashMap<Said, Words>,
+    lookup_text: String,
     shapes: HashMap<&'static str, ID2D1PathGeometry1>,
     folders: HashMap<u32, ID2D1Bitmap1>,
     /// Готовые тени: скругление, размытие и стороны в пикселях (0: сторона любая, середина растягивается).
@@ -541,7 +542,7 @@ impl Paint {
             let mut me = Paint {
                 scale, alpha: 1.0, rest: true, frame: 0, pace: 1, free: Default::default(), owed: Default::default(), rush: Default::default(), name: log::name(h), place: "", due: log::period(), from: Instant::now(), last: None, stood: Default::default(), took: 0.0, hush: false, #[cfg(debug_assertions)] stuck: 0, size, d2, dc, swap, ready, _hold: hold, brush, round, write, fluent,
                 family: if fluent { "Segoe UI Variable Text" } else { "Segoe UI" }.into(),
-                formats: HashMap::new(), words: HashMap::new(), shapes: HashMap::new(), folders: HashMap::new(), casts: HashMap::new(), stills: Default::default(), sketches: HashMap::new(), stickers: HashMap::new(), pane: None, mists: Default::default(), haze: None, plain: false, firm: false, lamps: HashMap::new(), moved: Vec::new(), clips: Default::default(), aside: None,
+                formats: HashMap::new(), words: HashMap::new(), lookup_text: String::new(), shapes: HashMap::new(), folders: HashMap::new(), casts: HashMap::new(), stills: Default::default(), sketches: HashMap::new(), stickers: HashMap::new(), pane: None, mists: Default::default(), haze: None, plain: false, firm: false, lamps: HashMap::new(), moved: Vec::new(), clips: Default::default(), aside: None,
                 #[cfg(test)]
                 cut: Default::default(),
                 fine: false, folded: false, card,
@@ -1506,9 +1507,16 @@ impl Paint {
 
     /// Готовая надпись; `mark`: первая и последняя буква выделенного цветом (упаковано).
     pub fn words(&mut self, t: &str, s: S, w: f32, h: f32, mark: u32) -> Option<IDWriteTextLayout> {
-        let key = (t.to_string(), s, (w * 4.0) as i32, (h * 4.0) as i32, mark);
+        // Повторный поиск не выделяет строку заново. При промахе ключ переходит в кеш.
+        let mut text = std::mem::take(&mut self.lookup_text);
+        text.push_str(t);
+        let key = (text, s, (w * 4.0) as i32, (h * 4.0) as i32, mark);
         let now = self.frame;
         if let Some(l) = self.words.get_mut(&key) {
+            if key.0.capacity() <= 256 {
+                self.lookup_text = key.0;
+                self.lookup_text.clear();
+            }
             l.used = now;
             return Some(l.layout.clone());
         }
@@ -1914,6 +1922,48 @@ mod one {
         // пропавшую меняем сразу, а упрямую не чаще раза в десять секунд
         assert!(!fit(false, false, s(0)) && !fit(false, true, s(0)));
         assert!(fit(true, true, s(9)) && !fit(true, true, s(11)));
+    }
+
+    /// Сравнивать один и тот же профиль сборки на одной машине, без параллельных тестов.
+    #[test]
+    #[ignore]
+    fn cached_labels() {
+        let mut p = Paint::off((240.0, 120.0), 1.0).expect("Direct2D");
+        let labels: Vec<_> = (0..128).map(|i| format!("Виджет {i} · 12:34")).collect();
+        let measure = |p: &mut Paint| {
+            let mut sum = 0.0;
+            for label in &labels {
+                sum += std::hint::black_box(p.wide(label, TEXT));
+            }
+            sum
+        };
+        let expected = measure(&mut p);
+        assert!(expected > 0.0);
+        let mut samples = Vec::new();
+        for _ in 0..9 {
+            let start = Instant::now();
+            for _ in 0..1000 {
+                assert_eq!(measure(&mut p), expected);
+            }
+            samples.push(start.elapsed().as_micros());
+        }
+        samples.sort_unstable();
+        assert_eq!(p.words.len(), labels.len());
+        println!("128000 hits, us {samples:?}");
+    }
+
+    #[test]
+    fn reused_label() {
+        let Some(mut p) = Paint::off((240.0, 120.0), 1.0) else { return };
+        for t in ["Часы", "Погода", "Часы", "Погода", "Часы"] {
+            assert!(p.wide(t, TEXT) > 0.0);
+        }
+        assert_eq!(p.words.len(), 2);
+        assert!(p.lookup_text.is_empty() && p.lookup_text.capacity() > 0);
+        let long = "а".repeat(512);
+        let width = p.wide(&long, TEXT);
+        assert_eq!(p.wide(&long, TEXT), width);
+        assert!(p.lookup_text.capacity() <= 256);
     }
 
     /// Окна открываются разом, а видеокарту будит кто-то один.

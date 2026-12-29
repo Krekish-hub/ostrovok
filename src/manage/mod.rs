@@ -391,7 +391,7 @@ impl View {
 
     fn save(&self) {
         let _ = std::fs::create_dir_all(crate::sys::data_dir());
-        crate::sys::keep(&keep_file(), &json!({"place": self.place, "full": self.full}).to_string());
+        if crate::sys::keep(&keep_file(), &json!({"place": self.place, "full": self.full}).to_string()).is_err() { crate::log::note("ошибка записи локальных данных"); }
     }
 
     /// Просьба к потоку с данными.

@@ -22,6 +22,7 @@ jobs:
         env:
           OSTROVOK_FILM: ${{ runner.temp }}\film
         run: |
+          ./.github/check-update-policy.ps1
           mkdir $env:OSTROVOK_FILM | Out-Null
           cargo test --release --locked
           if ($LASTEXITCODE) { exit 1 }

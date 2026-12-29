@@ -15,7 +15,6 @@ jobs:
       attestations: write
     outputs:
       v: ${{ steps.v.outputs.v }}
-      sign: ${{ steps.v.outputs.sign }}
     defaults:
       run:
         shell: pwsh
@@ -27,12 +26,13 @@ jobs:
       - name: Версия
         id: v
         run: |
+          ./.github/check-update-policy.ps1
           $v = (Select-String -Path Cargo.toml -Pattern '^version = "(\d+\.\d+\.\d+)"').Matches[0].Groups[1].Value
           if ("v$v" -ne $env:GITHUB_REF_NAME) { throw "Тег $env:GITHUB_REF_NAME не совпадает с версией $v в Cargo.toml" }
           "v=$v" >> $env:GITHUB_OUTPUT
           # ключ автора вписан: выпуск ждёт подписи черновиком, см. installer\sign.ps1
-          $free = Select-String -Path src\update.rs -SimpleMatch 'const KEYS: &[&str] = &[];' -Quiet
-          "sign=$(if ($free) { 'no' } else { 'yes' })" >> $env:GITHUB_OUTPUT
+          $pins = Select-String -Path src\update.rs -Pattern '^const KEYS: &\[&str\] = &\[("[0-9a-fA-F]{128}"(?:,\s*"[0-9a-fA-F]{128}")*)\];$'
+          if (@($pins).Count -ne 1) { throw 'Нет доверенного ключа обновления' }
       - name: Сборка
         run: |
           cargo test --release --locked
@@ -66,7 +66,7 @@ jobs:
           # этого требуют условия SignPath Foundation: ссылка на странице, откуда скачивают
           "$notes`n`n[Code signing policy](https://github.com/$env:GITHUB_REPOSITORY#code-signing-policy)" | Set-Content out\notes.md
           $first = ($notes -split "\r?\n")[0] -replace '^[-*]\s*', ''
-          @{ version = $v; sha256 = (Get-FileHash "out\ostrovok-setup-$v.exe" -Algorithm SHA256).Hash.ToLower(); notes = $first } | ConvertTo-Json | Set-Content out\update.json
+          @{ version = $v; sha256 = (Get-FileHash "out\ostrovok-setup-$v.exe" -Algorithm SHA256).Hash.ToLower(); notes = $first } | ConvertTo-Json | Set-Content out\update-v1.json
       - uses: actions/attest-build-provenance@96278af6caaf10aea03fd8d33a09a777ca52d62f # v3.2.0
         with:
           subject-path: out/ostrovok-setup-*.exe
@@ -90,8 +90,5 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           V: ${{ needs.build.outputs.v }}
-          SIGN: ${{ needs.build.outputs.sign }}
         run: |
-          draft=()
-          [ "$SIGN" = no ] || draft=(--draft)
-          gh release create "v$V" "ostrovok-setup-$V.exe" update.json --title "Островок $V" --notes-file notes.md --verify-tag "${draft[@]}"
+          gh release create "v$V" "ostrovok-setup-$V.exe" update-v1.json --title "Островок $V" --notes-file notes.md --verify-tag --draft

@@ -58,14 +58,45 @@ pub fn single_instance() -> bool {
 }
 
 /// Запись настроек целиком: рядом и потом на место. Погаснет свет посреди записи, останутся прежние.
-pub fn keep(path: &std::path::Path, text: &str) {
-    let _ = std::fs::create_dir_all(data_dir());
-    let part = path.with_extension("part");
-    // без `sync_all` имя меняется на диске раньше содержимого: погас свет, и под именем настроек лежат одни нули
-    let write = || std::fs::File::create(&part).and_then(|mut f| std::io::Write::write_all(&mut f, text.as_bytes()).and_then(|_| f.sync_all()));
-    if write().is_ok() && std::fs::rename(&part, path).is_err() {
-        let _ = std::fs::write(path, text);
+pub fn keep(path: &std::path::Path, text: &str) -> std::io::Result<()> {
+    atomic_write(path, |f| std::io::Write::write_all(f, text.as_bytes()))
+}
+
+fn atomic_write(path: &std::path::Path, write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>) -> std::io::Result<()> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
     }
+    let mut name = path.as_os_str().to_owned();
+    name.push(format!(".{}.{}.part", std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed)));
+    let part = std::path::PathBuf::from(name);
+    let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(&part)?;
+    let ready = write(&mut f).and_then(|_| f.sync_all());
+    drop(f);
+    let result = ready.and_then(|_| std::fs::rename(&part, path));
+    if result.is_err() {
+        let _ = std::fs::remove_file(part);
+    }
+    result
+}
+
+#[test]
+fn interrupted_write() {
+    use std::io::Write;
+    let dir = std::env::temp_dir().join(format!("atomic-{}", std::process::id()));
+    let p = dir.join("data.json");
+    keep(&p, "old").unwrap();
+    assert!(atomic_write(&p, |f| {
+        f.write_all(b"partial")?;
+        Err(std::io::Error::from_raw_os_error(112))
+    }).is_err());
+    assert_eq!(std::fs::read(&p).unwrap(), b"old");
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+    keep(&p, "new").unwrap();
+    assert_eq!(std::fs::read(&p).unwrap(), b"new");
+    std::fs::remove_file(p).unwrap();
+    std::fs::remove_dir(dir).unwrap();
 }
 
 /// Прочитать свой файл. Его на миг держат антивирус и резервная копия, поэтому пробуем несколько раз.
@@ -81,6 +112,38 @@ pub fn kept(path: &std::path::Path) -> std::io::Result<Option<Vec<u8>>> {
         }
         tries += 1;
     }
+}
+
+/// Сам монитор на экране `name` («\\.\DISPLAY1»): модель и разъём. Номера экранов Windows после перезагрузки или нового
+/// драйвера раздаёт иначе, а это имя остаётся. Пусто: Windows не сказала.
+pub fn panel(name: &str) -> String {
+    use windows::Win32::Graphics::Gdi::{EnumDisplayDevicesW, DISPLAY_DEVICEW};
+    const PATH: u32 = 1; // EDD_GET_DEVICE_INTERFACE_NAME
+    let mut d = DISPLAY_DEVICEW { cb: size_of::<DISPLAY_DEVICEW>() as u32, ..Default::default() };
+    if !unsafe { EnumDisplayDevicesW(&HSTRING::from(name), 0, &mut d, PATH) }.as_bool() {
+        return String::new();
+    }
+    let id = String::from_utf16_lossy(&d.DeviceID);
+    id.trim_end_matches('\0').to_uppercase()
+}
+
+/// Который из подключённых экранов (номер и сам монитор) тот самый и точно ли это он. Монитор переткнули в другой разъём:
+/// узнаём по модели, если такая одна. Монитор заменили: остаётся номер. Пустой `id`: прежние версии помнили только номер.
+pub fn whose(name: &str, id: &str, all: &[(&str, &str)]) -> Option<(usize, bool)> {
+    let named = all.iter().position(|s| s.0 == name && !name.is_empty());
+    if id.is_empty() {
+        return named.map(|n| (n, true));
+    }
+    let mut exact = (0..all.len()).filter(|n| all[*n].1 == id);
+    if let Some(n) = exact.next() {
+        if exact.next().is_some() {
+            return named.filter(|i| all[*i].1 == id).map(|i| (i, false));
+        }
+        return Some((n, true));
+    }
+    let model = |id: &str| id.split('#').nth(1).map(String::from);
+    let mut same = (0..all.len()).filter(|n| model(id).is_some() && model(all[*n].1) == model(id));
+    same.next().filter(|_| same.next().is_none()).or(named).map(|n| (n, false))
 }
 
 pub fn data_dir() -> PathBuf {

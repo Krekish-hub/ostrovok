@@ -20,13 +20,24 @@ fn file() -> PathBuf {
 /// Файл есть, но прочитать его не дали: настройки в памяти неполные, и записать их поверх нельзя.
 static SHUT: AtomicBool = AtomicBool::new(false);
 
+const SCHEMA: &str = "island.schema";
+const CURRENT: u64 = 1;
+
 /// Испорченный файл (свет погас во время записи) откладываем в сторону. Ошибка: файл держит другая программа.
 fn read(path: &Path) -> std::io::Result<Option<Map<String, Value>>> {
     let Some(text) = crate::sys::kept(path)? else { return Ok(None) };
     Ok(match serde_json::from_slice(&text) {
-        Ok(Value::Object(m)) => Some(m),
+        Ok(Value::Object(mut m)) => {
+            // Схема 0 — плоский JSON до 2.19.2 включительно. Содержимое сохраняем.
+            if let Some(version) = m.remove(SCHEMA) {
+                if !matches!(version.as_u64(), Some(0 | CURRENT)) {
+                    return Err(std::io::Error::from(std::io::ErrorKind::Unsupported));
+                }
+            }
+            Some(m)
+        }
         _ => {
-            let _ = std::fs::rename(path, path.with_extension("bad"));
+            std::fs::rename(path, path.with_extension("bad"))?;
             None
         }
     })
@@ -36,18 +47,53 @@ fn read(path: &Path) -> std::io::Result<Option<Map<String, Value>>> {
 /// прежнего, а если файл всё ещё занят, ждём следующего раза. Возвращает, полны ли теперь настройки.
 fn write(path: &Path, all: &mut Map<String, Value>, shut: bool) -> bool {
     if shut {
-        let Ok(old) = read(path) else { return false };
+        let Ok(old) = whole(path) else { return false };
         for (k, v) in old.unwrap_or_default() {
             all.entry(k).or_insert(v);
         }
     }
-    crate::sys::keep(path, &serde_json::to_string_pretty(&*all).unwrap_or_default());
+    all.insert(SCHEMA.into(), json!(CURRENT));
+    let encoded = serde_json::to_string_pretty(&*all);
+    all.remove(SCHEMA);
+    let Ok(text) = encoded else { return false };
+    if crate::sys::keep(path, &text).is_err() {
+        return false;
+    }
+    if crate::sys::keep(&spare(path), &text).is_err() {
+        crate::log::note("не удалось сохранить резервную копию настроек");
+    }
     true
 }
 
 /// Островок здесь впервые: настроек не было совсем, ни целых, ни испорченных. Не дали посмотреть: считаем, что были.
 fn first(path: &Path) -> bool {
-    [path.to_path_buf(), path.with_extension("bad")].iter().all(|p| p.try_exists().is_ok_and(|there| !there))
+    [path.to_path_buf(), path.with_extension("bad"), spare(path)].iter().all(|p| p.try_exists().is_ok_and(|there| !there))
+}
+
+/// Настройки, какими они были при прошлом запуске: из них поднимаемся, если сам файл испорчен.
+fn spare(path: &Path) -> PathBuf {
+    path.with_file_name("island-old.json")
+}
+
+/// Настройки из файла, а если он испорчен, из запасного. Для полного сброса удаляют оба файла.
+fn whole(path: &Path) -> std::io::Result<Option<Map<String, Value>>> {
+    if let Some(all) = read(path)? {
+        if !spare(path).try_exists().unwrap_or(true) {
+            if let Err(e) = crate::sys::keep(&spare(path), &Value::Object(all.clone()).to_string()) {
+                crate::log::note(format!("резерв настроек: {:?}", e.kind()));
+            }
+        }
+        return Ok(Some(all));
+    }
+    let mut old = read(&spare(path))?;
+    if let Some(m) = &mut old {
+        // Старая копия не должна возвращать ранее отозванное согласие.
+        for key in ["share", "share-more", "hours", "shot", "clip", "upd"] {
+            m.insert(key.into(), json!(false));
+        }
+        crate::log::note("настройки восстановлены из копии");
+    }
+    Ok(old)
 }
 
 /// Прочитать файл и начать записывать изменения. Пишет отдельный поток, когда изменения на миг стихли.
@@ -57,16 +103,19 @@ pub fn open() {
         std::thread::spawn(move || {
             while rx.recv().is_ok() {
                 while !matches!(rx.recv_timeout(Duration::from_millis(400)), Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected)) {}
-                save();
+                for delay in [0, 1, 3, 10] {
+                    std::thread::sleep(Duration::from_secs(delay));
+                    if persist() { break; }
+                }
             }
         });
     }
     let (data, now) = (crate::sys::data_dir(), SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()));
     let new = first(&file()) && !data.join("EBWebView").exists();
-    let kept = read(&file());
+    let kept = whole(&file());
     SHUT.store(kept.is_err(), Ordering::Relaxed);
     if kept.is_err() {
-        crate::log::note("настройки не дались: файл держит другая программа");
+        crate::log::note("настройки недоступны или записаны более новой версией");
     }
     let mut all = kept.unwrap_or(Some(Map::new())).or_else(|| {
         let mut old = crate::legacy::settings(&data)?;
@@ -131,11 +180,27 @@ pub fn all() -> Map<String, Value> {
 }
 
 pub fn save() {
-    // замок держим до конца записи: иначе закрытие программы и поток записали бы файл одновременно
-    let mut all = ALL.lock().unwrap();
-    if write(&file(), &mut all, SHUT.load(Ordering::Relaxed)) {
+    persist();
+}
+
+fn persist() -> bool {
+    static WRITER: Mutex<()> = Mutex::new(());
+    let _writer = WRITER.lock().unwrap_or_else(|e| e.into_inner());
+    let mut all = ALL.lock().unwrap_or_else(|e| e.into_inner());
+    let shut = SHUT.load(Ordering::Relaxed);
+    let ok = if shut {
+        write(&file(), &mut all, true)
+    } else {
+        let mut snapshot = all.clone();
+        drop(all);
+        write(&file(), &mut snapshot, false)
+    };
+    if ok {
         SHUT.store(false, Ordering::Relaxed);
+    } else {
+        crate::log::note("не удалось сохранить настройки");
     }
+    ok
 }
 
 /// Просьба островка: запомнить одно изменение.
@@ -149,6 +214,7 @@ pub fn heard(v: &Value) {
 /// Изменилось ли что-нибудь.
 fn merge(all: &mut Map<String, Value>, v: &Value) -> bool {
     let Some(k) = v["k"].as_str() else { return false };
+    if k == SCHEMA { return false; }
     let new = &v["v"];
     if new.is_null() {
         return all.remove(k).is_some();
@@ -161,6 +227,31 @@ mod tests {
     use super::*;
 
     /// Знакомство показываем только тому, у кого настроек ещё не было.
+    #[test]
+    fn upgrade_profile() {
+        let dir = std::env::temp_dir().join(format!("upgrade-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("island.json");
+        let old = json!({"wid.list":[{"id":7,"kind":"clock","screen":"A","x":16,"y":20}],
+                         "lang":"en","share":false,"future.feature":{"v":42}});
+        std::fs::write(&f, old.to_string()).unwrap();
+        let mut settings = settled(whole(&f).unwrap(), false, false);
+        assert!(write(&f, &mut settings, false));
+        let after = Value::Object(whole(&f).unwrap().unwrap());
+        for (k, v) in old.as_object().unwrap() {
+            assert_eq!(&after[k], v);
+        }
+        assert!(after.get("meet").is_none());
+        let raw: Value = serde_json::from_slice(&std::fs::read(&f).unwrap()).unwrap();
+        assert_eq!(raw[SCHEMA], CURRENT);
+        let future = r#"{"island.schema":999,"new":true}"#;
+        std::fs::write(&f, future).unwrap();
+        assert!(whole(&f).is_err());
+        assert!(!write(&f, &mut settings, true));
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), future);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn newcomer() {
         let dir = std::env::temp_dir().join(format!("ostrovok-first-{}", std::process::id()));
@@ -209,6 +300,27 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// Файл испортился: берём запасной, а не начинаем с нуля. То же при пропаже основного файла.
+    #[test]
+    fn spares() {
+        let dir = std::env::temp_dir().join(format!("ostrovok-spare-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("island.json");
+        std::fs::write(&f, "{обрыв").unwrap();
+        assert!(whole(&f).unwrap().is_none(), "запасного ещё нет");
+        std::fs::write(&f, r#"{"mins": 3}"#).unwrap();
+        assert_eq!(whole(&f).unwrap().unwrap()["mins"], 3);
+        std::fs::write(&f, r#"{"mins": 4"#).unwrap();
+        assert_eq!(whole(&f).unwrap().unwrap()["mins"], 3);
+        assert!(!f.exists() && !first(&f));
+        let backup = whole(&f).unwrap().unwrap();
+        assert_eq!(backup["mins"], 3);
+        assert_eq!(backup["share"], false);
+        std::fs::write(spare(&f), "{").unwrap();
+        assert!(whole(&f).unwrap().is_none());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// При запуске файл держала другая программа. Раньше островок считал, что настроек нет, и тут же записывал пустые поверх.
     #[test]
     fn busy() {
@@ -222,6 +334,7 @@ mod tests {
         let mut all = Map::new();
         merge(&mut all, &json!({"k": "mins", "v": 7}));
         assert!(!write(&f, &mut all, true));
+        assert!(!write(&f, &mut all, false));
         drop(held);
         assert!(write(&f, &mut all, true));
         assert_eq!(Value::Object(read(&f).unwrap().unwrap()), json!({"mins": 7, "pet": true}), "сменили одно, остальное цело");

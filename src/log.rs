@@ -593,6 +593,14 @@ fn choice() -> String {
     let dock = all.get("dock").map(|d| ["hide", "size", "grow", "tray", "live", "shape", "paint", "snow"].iter().filter(|k| !d[**k].is_null()).map(|k| format!("{k} {}", d[*k])).collect::<Vec<_>>().join(", "));
     let mut list: Vec<String> = ["bar", "look", "wall", "win", "upd", "notes", "track", "pet", "pet.id", "pet.desk", "rest", "rings", "shift", "tired"].iter().filter_map(|k| own(k)).collect();
     list.extend(dock.filter(|d| !d.is_empty()).map(|d| format!("док: {d}")));
+    // карточки: только сколько их и на скольких экранах; вечерняя смена вида: включена ли и поправлена ли руками
+    if let Some(cards) = all.get("wid.list").and_then(Value::as_array).filter(|l| !l.is_empty()) {
+        let on: std::collections::HashSet<_> = cards.iter().map(|c| c["screen"].as_str()).collect();
+        list.push(format!("карточек {}{}, экранов у них {}", cards.len(), if all.get("wid") == Some(&json!(true)) { "" } else { " (выключены)" }, on.len()));
+    }
+    if let Some(d) = all.get("dusk").filter(|d| d["on"] == true) {
+        list.push(format!("вечером другой вид, поправлено руками {}", d["own"].as_object().map_or(0, |m| m.len())));
+    }
     list.join("; ").replace('"', "")
 }
 
@@ -653,12 +661,12 @@ fn text(most: usize, full: bool) -> String {
     if !fall.is_empty() {
         let _ = writeln!(out, "Последний сбой: {fall}\n");
     }
+    let log = if full { log } else { bare(&log) };
     let sums = sums::sums(&log);
     out += &sums;
     out += "\nЖурнал:\n";
     // вместе не больше прежнего: у формы есть предел
     // согласие забрали, а в журнале ещё есть строчки, записанные при нём
-    let log = if full { log } else { bare(&log) };
     out += tail(&sums::pack(&log), most.saturating_sub(sums.len()));
     clean(&out).replace("\r\n", "\n").replace('\n', "\r\n")
 }
@@ -667,10 +675,12 @@ fn text(most: usize, full: bool) -> String {
 fn bare(log: &str) -> String {
     let mut out = String::with_capacity(log.len());
     for line in log.split_inclusive('\n') {
-        match line.split_once(OPEN).and_then(|(a, b)| Some((a, b.split_once('»')?.1))) {
-            Some((a, b)) => out.extend([a, b]),
-            None => out += line,
+        let mut rest = line;
+        while let Some((before, page)) = rest.split_once(OPEN) {
+            out += before;
+            rest = page.split_once('»').map_or_else(|| &page[page.trim_end_matches(['\r', '\n']).len()..], |(_, suffix)| suffix);
         }
+        out += rest;
     }
     out
 }
@@ -702,6 +712,8 @@ mod tests {
 
     #[test]
     fn pages_need_a_yes() {
+        assert_eq!(bare(&format!("ok{OPEN}A»{OPEN}B»!")), "ok!");
+        assert_eq!(bare(&format!("ok{OPEN}A\r\nnext")), "ok\r\nnext");
         let log = "27.12 1:00 островок: плавность, островок: кадров 9, до 2, в худшем открыто «Погода», в очереди до 3\r\n27.12 1:01 островок: закрылся\r\n";
         assert_eq!(bare(log), "27.12 1:00 островок: плавность, островок: кадров 9, до 2, в очереди до 3\r\n27.12 1:01 островок: закрылся\r\n");
     }

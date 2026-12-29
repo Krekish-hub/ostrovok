@@ -37,6 +37,8 @@ impl Size {
 #[derive(Clone, PartialEq, Debug)]
 pub struct Screen {
     pub name: String,
+    /// Сам монитор: `name` это лишь его порядковый номер, и после перезагрузки или нового драйвера Windows раздаёт их иначе.
+    pub id: String,
     /// В пикселях.
     pub x: i32,
     pub y: i32,
@@ -60,6 +62,8 @@ impl Screen {
 #[derive(Clone, PartialEq, Debug, Default)]
 pub struct Place {
     pub screen: String,
+    /// Пусто: записала версия до 2.19.3, она помнила только номер.
+    pub id: String,
     pub right: bool,
     pub low: bool,
     pub x: f32,
@@ -72,7 +76,13 @@ impl Place {
         let (far, under) = (wide - x - w, tall - y - h);
         let near = |a: f32, b: f32| (b < a, (if b < a { b } else { a } * 10.0).round() / 10.0);
         let ((right, x), (low, y)) = (near(x, far), near(y, under));
-        Place { screen: s.name.clone(), right, low, x, y }
+        Place { screen: s.name.clone(), id: s.id.clone(), right, low, x, y }
+    }
+
+    /// Свой экран среди подключённых и точно ли это он.
+    pub fn home<'a>(&self, all: &'a [Screen]) -> Option<(&'a Screen, bool)> {
+        let known: Vec<_> = all.iter().map(|s| (s.name.as_str(), s.id.as_str())).collect();
+        crate::sys::whose(&self.screen, &self.id, &known).map(|(n, sure)| (&all[n], sure))
     }
 
     /// Левый верхний угол на экране, каким бы он ни стал.
@@ -84,11 +94,11 @@ impl Place {
 
     pub fn read(v: &Value) -> Place {
         let n = |k: &str| v[k].as_f64().filter(|n| n.abs() < 1e5).unwrap_or(EDGE as f64) as f32;
-        Place { screen: v["screen"].as_str().unwrap_or("").into(), right: v["right"] == true, low: v["low"] == true, x: n("x"), y: n("y") }
+        Place { screen: v["screen"].as_str().unwrap_or("").into(), id: v["id_screen"].as_str().unwrap_or("").into(), right: v["right"] == true, low: v["low"] == true, x: n("x"), y: n("y") }
     }
 
     pub fn json(&self) -> Value {
-        json!({"screen": self.screen, "right": self.right, "low": self.low, "x": self.x, "y": self.y})
+        json!({"screen": self.screen, "id_screen": self.id, "right": self.right, "low": self.low, "x": self.x, "y": self.y})
     }
 }
 
@@ -143,7 +153,7 @@ pub fn land(at: (f32, f32), size: Size, s: &Screen, others: &[R]) -> (f32, f32) 
 }
 
 /// Никого не задевает, просвет вокруг цел.
-fn clear(a: R, others: &[R]) -> bool {
+pub fn clear(a: R, others: &[R]) -> bool {
     others.iter().all(|o| !a.touches(&o.grow(GAP - 0.5)))
 }
 
@@ -161,7 +171,32 @@ mod tests {
     use super::*;
 
     fn screen(w: i32, h: i32, scale: f32) -> Screen {
-        Screen { name: "A".into(), x: 0, y: 0, w, h, scale }
+        Screen { name: "A".into(), id: String::new(), x: 0, y: 0, w, h, scale }
+    }
+
+    /// Windows раздала номера заново: карточка находит свой монитор, а не свой номер.
+    #[test]
+    fn homes() {
+        let at = |name: &str, id: &str| Screen { name: name.into(), id: id.into(), ..screen(1920, 1032, 1.0) };
+        let (left, right) = ("\\\\?\\DISPLAY#AOC2701#5&1&0&UID4352#{e6}", "\\\\?\\DISPLAY#GSM5B7F#5&1&0&UID4353#{e6}");
+        let p = Place::pin((20.0, 20.0), Size::S, &at("1", left));
+        let find = |p: &Place, all: &[Screen]| p.home(all).map(|(s, sure)| (s.name.clone(), sure));
+        assert_eq!(Place::read(&p.json()), p);
+        assert_eq!(find(&p, &[at("1", right), at("2", left)]), Some(("2".into(), true)));
+        assert_eq!(find(&p, &[at("5", right), at("6", &left.replace("4352", "4355"))]), Some(("6".into(), false)), "другой разъём");
+        assert_eq!(find(&p, &[at("1", right)]), Some(("1".into(), false)), "монитор заменили");
+        assert_eq!(find(&p, &[at("2", right)]), None);
+        // два одинаковых: по модели не угадать
+        let twins = [at("7", &left.replace("4352", "1")), at("8", &left.replace("4352", "2"))];
+        assert_eq!(find(&p, &twins), None);
+        // Один идентификатор у двух виртуальных экранов не даёт точного совпадения.
+        assert_eq!(find(&p, &[at("7", left), at("8", left)]), None);
+        assert_eq!(find(&p, &[at("7", left), at("1", left)]), Some(("1".into(), false)));
+        assert_eq!(find(&p, &[]), None);
+        // запись прежней версии: только номер
+        let old = Place { id: String::new(), ..p.clone() };
+        assert_eq!((find(&old, &[at("1", right)]), find(&old, &[at("2", left)])), (Some(("1".into(), true)), None));
+        assert_eq!(Place { id: "?".into(), ..p }.home(&[Screen { name: "3".into(), ..at("", "") }]), None);
     }
 
     fn card(at: (f32, f32), size: Size) -> R {

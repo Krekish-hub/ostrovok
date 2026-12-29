@@ -277,7 +277,7 @@ impl Mic {
         if self.ours.is_empty() {
             let _ = std::fs::remove_file(mark());
         } else {
-            sys::keep(&mark(), &self.ours.join("\n"));
+            if sys::keep(&mark(), &self.ours.join("\n")).is_err() { crate::log::note("ошибка записи локальных данных"); }
         }
     }
 
