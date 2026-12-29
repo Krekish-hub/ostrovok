@@ -4,6 +4,7 @@
 mod deep;
 mod ear;
 pub mod own;
+mod pacing;
 mod rain;
 mod reel;
 mod scenes;
@@ -14,6 +15,7 @@ use crate::log;
 use crate::paint::{ease, Card, Paint};
 use ear::Song;
 use own::{Load, Why};
+use pacing::{pace, Refresh};
 use scenes::{Kit, Mouse, Scene, Tone, TALL, TONES};
 use sea::Sea;
 use serde_json::{json, Value};
@@ -200,6 +202,10 @@ unsafe extern "system" fn heard(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESUL
     match m {
         WM_ERASEBKGND => LRESULT(1),
         WM_NCHITTEST => LRESULT(HTTRANSPARENT as isize),
+        WM_DISPLAYCHANGE => {
+            DISPLAY_CHANGED.with(|changed| changed.set(true));
+            DefWindowProcW(h, m, w, l)
+        }
         // WM_PAINT тоже отдаём Windows: со своим ответом сообщения у дока шли без конца
         _ => DefWindowProcW(h, m, w, l),
     }
@@ -280,6 +286,7 @@ unsafe fn seen(all: &[RECT], desk: HWND) -> bool {
 
 thread_local! {
     static OPENED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static DISPLAY_CHANGED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 unsafe fn is_desk(h: HWND, desk: HWND) -> bool {
@@ -639,9 +646,16 @@ impl Drop for Nap {
     }
 }
 
-/// Сколько вертикальных обновлений экрана приходится на кадр, чтобы их было около `fps`.
-fn pace(refresh: u32, fps: u32) -> u32 {
-    ((refresh as f32 / fps as f32).round() as u32).clamp(1, 4)
+fn refresh_rate() -> Option<u32> {
+    let mut mode = DEVMODEW { dmSize: size_of::<DEVMODEW>() as u16, ..Default::default() };
+    unsafe { EnumDisplaySettingsW(None, ENUM_CURRENT_SETTINGS, &mut mode).as_bool() }.then_some(mode.dmDisplayFrequency)
+}
+
+fn same_screens(before: &[RECT], after: &[RECT]) -> bool {
+    // EnumDisplayMonitors order is not the identity of a monitor layout.
+    before.len() == after.len() && before.iter().all(|r| {
+        before.iter().filter(|b| *b == r).count() == after.iter().filter(|a| *a == r).count()
+    })
 }
 
 unsafe fn run(h: HWND, desk: HWND, icons: Option<HWND>, whole: RECT, all: &[RECT], asks: &Receiver<Value>, want: &mut Want) -> Result<()> {
@@ -652,9 +666,8 @@ unsafe fn run(h: HWND, desk: HWND, icons: Option<HWND>, whole: RECT, all: &[RECT
     if !quiet() {
         SetWindowPos(h, Some(icons.unwrap_or(HWND_BOTTOM)), 0, 0, whole.right - whole.left, whole.bottom - whole.top, SWP_NOACTIVATE)?;
     }
-    let mut mode = DEVMODEW { dmSize: size_of::<DEVMODEW>() as u16, ..Default::default() };
-    let _ = EnumDisplaySettingsW(None, ENUM_CURRENT_SETTINGS, &mut mode);
-    let refresh = if mode.dmDisplayFrequency > 1 { mode.dmDisplayFrequency } else { 60 };
+    let mut refresh = Refresh::new(Instant::now(), refresh_rate());
+    show.p.refresh(refresh.hz());
     let (mut t, mut last, mut looked, mut powered) = (40.0f32, Instant::now(), Instant::now() - Duration::from_secs(1), None::<Instant>);
     let (mut open, mut thrifty, mut held, mut leaving, mut moved) = (true, false, true, false, Instant::now() - Duration::from_secs(9));
     let mut fake: Option<(f32, f32, bool)> = None;
@@ -748,8 +761,13 @@ unsafe fn run(h: HWND, desk: HWND, icons: Option<HWND>, whole: RECT, all: &[RECT
         if now - looked > Duration::from_millis(250) {
             looked = now;
             let (size, here) = screens();
+            let was_open = open;
             open = if quiet() { !cover } else { seen(&here, desk) };
-            if settled(&mut odd, size == whole, open, now) {
+            let changed = DISPLAY_CHANGED.with(|changed| changed.replace(false)) || open && !was_open;
+            if refresh.update(now, changed, refresh_rate) {
+                show.p.refresh(refresh.hz());
+            }
+            if settled(&mut odd, size == whole && same_screens(all, &here), open, now) {
                 return Err(Error::new(E_FAIL, OURS[2]));
             }
         }
@@ -898,7 +916,7 @@ unsafe fn run(h: HWND, desk: HWND, icons: Option<HWND>, whole: RECT, all: &[RECT
             }
         }
         // пока с обоями играют, кадров больше; под музыку тоже: удар должен попасть в такт
-        show.p.pace = pace(refresh, if awake || leaving || show.shown < 1.0 || want.own() { 120 } else if show.song.on > 0.0 { 60 } else { 48 });
+        show.p.pace = pace(refresh.hz(), if awake || leaving || show.shown < 1.0 || want.own() { 120 } else if show.song.on > 0.0 { 60 } else { 48 });
         if want.own() {
             // кадры идут со скоростью видео или только за курсором: промежутки между ними не рывки
             show.p.doze();
@@ -976,5 +994,50 @@ mod tests {
     #[test]
     fn paces() {
         assert_eq!([(240, 120), (240, 48), (144, 120), (60, 120), (60, 48), (165, 48)].map(|(r, f)| super::pace(r, f)), [2, 4, 1, 1, 1, 3]);
+    }
+
+    #[test]
+    fn individual_screens_can_change_without_changing_desktop_bounds() {
+        let rect = |left, right| RECT { left, top: 0, right, bottom: 1080 };
+        let before = [rect(0, 1920), rect(1920, 3840)];
+        assert!(super::same_screens(&before, &[before[1], before[0]]));
+        assert!(!super::same_screens(&before, &[rect(0, 1280), rect(1280, 3840)]));
+        assert!(!super::same_screens(&before, &[before[0]]));
+        assert!(!super::same_screens(&[before[0], before[0]], &before));
+        let (now, mut odd) = (Instant::now(), None);
+        let same = super::same_screens(&before, &[rect(0, 1280), rect(1280, 3840)]);
+        assert!(!super::settled(&mut odd, same, false, now));
+        assert!(!super::settled(&mut odd, same, true, now));
+        assert!(super::settled(&mut odd, same, true, now + Duration::from_millis(1250)));
+    }
+
+    /// Passive API cost only. A simulated minute does not measure rendered FPS or game performance.
+    #[test]
+    #[ignore = "opt-in passive display query measurement"]
+    fn refresh_probe() {
+        println!("pair,policy,queries,microseconds_per_simulated_minute");
+        for pair in 0..3 {
+            let order = if pair == 1 { [true, false] } else { [false, true] };
+            for candidate in order {
+                let now = Instant::now();
+                let Some(hz) = super::refresh_rate().filter(|hz| *hz > 1) else {
+                    println!("display refresh query unavailable");
+                    return;
+                };
+                let mut queries = 1;
+                let mut refresh = super::Refresh::new(now, Some(hz));
+                for n in 1..=240 {
+                    if candidate {
+                        refresh.update(now + Duration::from_millis(n * 250), false, || {
+                            queries += 1;
+                            super::refresh_rate()
+                        });
+                    }
+                    std::hint::black_box(super::pace(refresh.hz(), 60));
+                }
+                assert_eq!(queries, if candidate { 13 } else { 1 });
+                println!("{},{},{queries},{:.1}", pair + 1, if candidate { "candidate" } else { "2.19.3-one-query" }, now.elapsed().as_secs_f64() * 1e6);
+            }
+        }
     }
 }

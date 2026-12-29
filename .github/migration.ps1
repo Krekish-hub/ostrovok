@@ -5,14 +5,19 @@ Set-StrictMode -Version Latest
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:RUNNER_OS -ne 'Windows') {
     throw 'Migration requires an ephemeral GitHub-hosted Windows runner'
 }
-if ($Version -ne '2.19.3') { throw 'Review this migration scenario before using another version' }
-$lab = Join-Path $env:RUNNER_TEMP 'migration-2.19.3'
+$baseline = switch ($Version) {
+    '2.19.3' { @{ Version='2.19.2'; Sha='058139BDCC0EEF5E751D596E1BB5EF0E809A128DDF44A6E66917B1993C2577EB' } }
+    '2.19.4' { @{ Version='2.19.3'; Sha='5AC2A999B773C4A4660A7CBF3D66DD4CF515C37A9830F13A10A23619BD654B95' } }
+    default { throw 'Review this migration scenario before using another version' }
+}
+$previous = $baseline.Version
+$lab = Join-Path $env:RUNNER_TEMP "migration-$Version"
 if (Test-Path $lab) { throw 'Migration folder must be fresh' }
 New-Item -ItemType Directory $lab | Out-Null
 $Setup = (Resolve-Path $Setup).Path
-$old = Join-Path $lab 'ostrovok-setup-2.19.2.exe'
-Invoke-WebRequest 'https://github.com/Krekish-hub/ostrovok/releases/download/v2.19.2/ostrovok-setup-2.19.2.exe' -OutFile $old
-if ((Get-FileHash $old).Hash -ne '058139BDCC0EEF5E751D596E1BB5EF0E809A128DDF44A6E66917B1993C2577EB') { throw 'Unexpected 2.19.2 installer' }
+$old = Join-Path $lab "ostrovok-setup-$previous.exe"
+Invoke-WebRequest "https://github.com/Krekish-hub/ostrovok/releases/download/v$previous/ostrovok-setup-$previous.exe" -OutFile $old
+if ((Get-FileHash $old).Hash -ne $baseline.Sha) { throw "Unexpected $previous installer" }
 $dir = Join-Path $lab 'app'
 $exe = Join-Path $dir 'ostrovok.exe'
 $env:LOCALAPPDATA = Join-Path $lab 'profile'
@@ -70,7 +75,7 @@ function Assert-Profile([bool]$Migrated) {
     if (Test-Path "$data/fall.txt") { throw 'Application reported a crash' }
 }
 Invoke-Installer $old $false
-if ((Get-Item $exe).VersionInfo.ProductVersion -ne '2.19.2') { throw 'Old version not installed' }
+if ((Get-Item $exe).VersionInfo.ProductVersion -ne $previous) { throw 'Old version not installed' }
 # Block all network traffic from either app version, including automatic updates.
 New-NetFirewallRule -DisplayName 'Ostrovok migration offline' -Direction Outbound -Program $exe -Action Block | Out-Null
 $expected = @{
@@ -96,7 +101,7 @@ $started = Start-Process $exe -PassThru -WindowStyle Hidden
 $before = Wait-Island $started.Id
 Stop-Island $before
 Assert-Profile $false
-Write-Output 'PASS 2.19.2 launched and preserved the synthetic profile'
+Write-Output "PASS $previous launched and preserved the synthetic profile"
 # Exercise update of a running app, graceful installer shutdown, restart and disabled autostart.
 $started = Start-Process $exe -PassThru -WindowStyle Hidden
 $before = Wait-Island $started.Id
@@ -117,11 +122,11 @@ while ((Get-Content "$data/island.json" -Raw | ConvertFrom-Json -AsHashtable)['i
 Stop-Island $after
 Assert-Profile $true
 if (Get-ItemProperty $runKey -Name Ostrovok -ErrorAction SilentlyContinue) { throw 'Update enabled autostart' }
-Write-Output 'PASS running 2.19.2 updated to 2.19.3 and preserved profile and disabled autostart'
+Write-Output "PASS running $previous updated to $Version and preserved profile and disabled autostart"
 $started = Start-Process $exe -PassThru -WindowStyle Hidden
 Stop-Island (Wait-Island $started.Id)
 Assert-Profile $true
-Write-Output 'PASS 2.19.3 restarted and preserved profile'
+Write-Output "PASS $Version restarted and preserved profile"
 $uninstall = Start-Process "$dir/unins000.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -PassThru -WindowStyle Hidden
 if (!$uninstall.WaitForExit(120000) -or $uninstall.ExitCode -ne 0) { throw 'Uninstall failed' }
 if (Test-Path $exe) { throw 'Executable remains after uninstall' }

@@ -773,8 +773,10 @@ mod tests {
     fn isle(keep: Value, at: &str) -> (Isle, Log) {
         let log = Log::default();
         let own = log.clone();
-        let mut i = Isle::new(HWND::default(), Spot { x: 0, y: 0, scale: 1.0, covered: false }, keep.as_object().unwrap(), Box::new(move |v| own.lock().unwrap().push(v)), false);
-        i.fixed = Moment::of(&format!("2026-12-25T{at}:00"));
+        // Конструктор уже вызывает tick. До установки вымышленных часов смену темы откладываем.
+        let mut i = Isle::new(HWND::default(), Spot { x: 0, y: 0, scale: 1.0, covered: true }, keep.as_object().unwrap(), Box::new(move |v| own.lock().unwrap().push(v)), false);
+        i.fixed = Some(Moment::of(&format!("2026-12-25T{at}:00")).expect("valid fixture time"));
+        i.spot.covered = false;
         i.show(Tab::Sets);
         (i, log)
     }
@@ -940,6 +942,7 @@ mod tests {
         assert_eq!(day(&mut i, "2026-12-26T21:01:00"), Some(1));
         // поправили руками и день, и вечер: через сутки вернулось поправленное, а не голые темы
         let (mut i, _) = isle(json!({"dusk": {"on": true, "day": "sun", "night": "noir", "last": "day"}}), "12:00");
+        assert_eq!(i.pref("dusk")["last"], "day", "fixture must use its fixed clock from the start");
         tap(&mut i, "set", SUN);
         let pick = |i: &mut Isle, k: &str, v: u64| {
             let mut look = i.whole("look");

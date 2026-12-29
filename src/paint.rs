@@ -689,6 +689,14 @@ impl Paint {
         self.last = None;
     }
 
+    /// Режим экрана сменился: обновляем бюджет кадра и начинаем отсчёт заново.
+    pub fn refresh(&mut self, hz: u32) {
+        if hz > 1 {
+            self.due = 1000.0 / hz as f32;
+            self.doze();
+        }
+    }
+
     pub fn begin(&mut self) {
         // экрана ещё не ждали: движение только началось, и прошлый кадр мог быть когда угодно
         if !self.free.get() {

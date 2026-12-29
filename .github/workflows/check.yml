@@ -2,7 +2,7 @@
 name: check
 on:
   push:
-    branches: ["claude/**", "prep/2.19.3-not-release"]
+    branches: ["claude/**", "prep/2.19.3-not-release", "perf/**"]
   pull_request:
 permissions:
   contents: read
@@ -134,14 +134,14 @@ jobs:
           (Get-Item $setup).VersionInfo | Format-List ProductName, ProductVersion, CompanyName
           (Get-Item "$dir\ostrovok.exe").VersionInfo | Format-List ProductName, ProductVersion, CompanyName
           Start-Process "$dir\unins000.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait
-      - name: Migration 2.19.2 to 2.19.3
+      - name: Migration from previous release
         run: |
           $v = (Select-String -Path Cargo.toml -Pattern '^version = "(\d+\.\d+\.\d+)"').Matches[0].Groups[1].Value
-          if ($v -ne '2.19.3') { exit 0 }
+
           .github/migration.ps1 -Setup "target/installer/ostrovok-setup-$v.exe" -Version $v
       - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5.0.0
         if: always()
         with:
           name: migration-logs
-          path: ${{ runner.temp }}/migration-2.19.3/*.log
+          path: ${{ runner.temp }}/migration-*/*.log
           retention-days: 7
