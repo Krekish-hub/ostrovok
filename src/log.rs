@@ -107,6 +107,37 @@ fn clean(text: &str) -> String {
     out
 }
 
+#[derive(Default, Clone, Copy)]
+struct Dxgi {
+    max_gap: Option<u32>,
+    samples: u64,
+    repeated: u64,
+    unavailable: u64,
+    resets: u64,
+}
+
+impl Dxgi {
+    fn record(&mut self, sample: crate::paint::present::Sample) {
+        use crate::paint::present::Sample;
+        self.samples += 1;
+        match sample {
+            Sample::Observed { gap, repeated } => {
+                self.max_gap = self.max_gap.max(Some(gap));
+                self.repeated += u64::from(repeated);
+            }
+            Sample::Unavailable => self.unavailable += 1,
+            Sample::Reset => self.resets += 1,
+        }
+    }
+
+    fn text(&self) -> String {
+        if self.samples == 0 { return String::new(); }
+        let gap = self.max_gap.map_or_else(|| "неизвестна".to_owned(), |n| format!("до {n} (не очередь)"));
+        format!(", DXGI разность {gap}, DXGI выборок {}, DXGI повторов {}, DXGI недоступно {}, DXGI несопоставимо {}",
+            self.samples, self.repeated, self.unavailable, self.resets)
+    }
+}
+
 /// Кадры одного окна с прошлой записи.
 #[derive(Default, Clone, Copy)]
 struct Frames {
@@ -120,9 +151,9 @@ struct Frames {
     draw_worst: f32,
     /// Из чего сложился худший кадр: экран, свои расчёты, видеокарта, показ, прочее.
     why: [f32; 5],
-    /// Сколько раз экран не ответил вовремя и сколько кадров самое большее стояло в очереди к нему.
+    /// Число тайм-аутов ожидания экрана.
     missed: u32,
-    queue: u32,
+    dxgi: Dxgi,
     /// Что было открыто в худшем кадре.
     place: &'static str,
 }
@@ -144,9 +175,7 @@ impl Frames {
         if self.missed > 0 {
             out += &format!(", экран не ответил {}", self.missed);
         }
-        if self.queue > 0 {
-            out += &format!(", в очереди до {}", self.queue);
-        }
+        out += &self.dxgi.text();
         out
     }
 }
@@ -158,11 +187,10 @@ pub fn missed(name: &'static str) {
     }
 }
 
-/// Сколько кадров сейчас ждёт экрана.
-pub fn queued(name: &'static str, n: u32) {
+/// Выборка счётчиков DXGI, включая недоступные значения и сбросы.
+pub fn dxgi(name: &'static str, sample: crate::paint::present::Sample) {
     if let Ok(mut all) = FRAMES.lock() {
-        let f = all.entry(name).or_default();
-        f.queue = f.queue.max(n);
+        all.entry(name).or_default().dxgi.record(sample);
     }
 }
 

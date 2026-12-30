@@ -181,6 +181,8 @@ struct Words {
     used: u32,
 }
 
+pub(crate) mod present;
+
 /// Всё, что нужно окну для рисования. Пропала видеокарта (обновление драйвера): создаётся заново.
 pub struct Paint {
     pub scale: f32,
@@ -210,6 +212,7 @@ pub struct Paint {
     pub took: f32,
     /// Кадров никто не видит: в журнал плавности они не идут.
     pub hush: bool,
+    present_stats: present::Tracker,
     /// Для проверок: столько мс экран «не отвечает» на следующий кадр.
     #[cfg(debug_assertions)]
     pub stuck: u64,
@@ -540,7 +543,7 @@ impl Paint {
             let fluent = fluent.as_bool();
             let ready = swap.as_ref().map_or(HANDLE::default(), |s| s.GetFrameLatencyWaitableObject());
             let mut me = Paint {
-                scale, alpha: 1.0, rest: true, frame: 0, pace: 1, free: Default::default(), owed: Default::default(), rush: Default::default(), name: log::name(h), place: "", due: log::period(), from: Instant::now(), last: None, stood: Default::default(), took: 0.0, hush: false, #[cfg(debug_assertions)] stuck: 0, size, d2, dc, swap, ready, _hold: hold, brush, round, write, fluent,
+                scale, alpha: 1.0, rest: true, frame: 0, pace: 1, free: Default::default(), owed: Default::default(), rush: Default::default(), name: log::name(h), place: "", due: log::period(), from: Instant::now(), last: None, stood: Default::default(), took: 0.0, hush: false, present_stats: Default::default(), #[cfg(debug_assertions)] stuck: 0, size, d2, dc, swap, ready, _hold: hold, brush, round, write, fluent,
                 family: if fluent { "Segoe UI Variable Text" } else { "Segoe UI" }.into(),
                 formats: HashMap::new(), words: HashMap::new(), lookup_text: String::new(), shapes: HashMap::new(), folders: HashMap::new(), casts: HashMap::new(), stills: Default::default(), sketches: HashMap::new(), stickers: HashMap::new(), pane: None, mists: Default::default(), haze: None, plain: false, firm: false, lamps: HashMap::new(), moved: Vec::new(), clips: Default::default(), aside: None,
                 #[cfg(test)]
@@ -673,15 +676,18 @@ impl Paint {
         log::missed(self.name);
     }
 
-    /// Сколько показанных нами кадров экран ещё не вывел.
-    fn queue(&self) -> Option<u32> {
-        let s = self.swap.as_ref()?;
+    /// Разность счётчиков DXGI и признаки качества наблюдения. Это не глубина очереди.
+    fn present_sample(&self) -> present::Sample {
+        let Some(s) = self.swap.as_ref() else { return present::Sample::Unavailable };
         let mut done = DXGI_FRAME_STATISTICS::default();
         let _hold = self.card.hold();
-        unsafe {
-            s.GetFrameStatistics(&mut done).ok()?;
-            Some(s.GetLastPresentCount().ok()?.saturating_sub(done.PresentCount))
-        }
+        let counts = unsafe {
+            s.GetFrameStatistics(&mut done).and_then(|_| s.GetLastPresentCount()).ok()
+        }.map(|submitted| present::Counts {
+            submitted, presented: done.PresentCount, refresh: done.PresentRefreshCount,
+            sync_refresh: done.SyncRefreshCount, qpc: done.SyncQPCTime,
+        });
+        self.present_stats.observe(counts)
     }
 
     /// Двигаться больше нечему, поток засыпает. Следующий кадр будет началом нового движения: перерыв до него не рывок.
@@ -744,8 +750,8 @@ impl Paint {
             log::frame(self.name, self.place, gap, self.due * self.pace.max(1) as f32, ms(self.from), parts);
         }
         self.last = Some(now);
-        if self.frame % 32 == 0 && !self.hush {
-            self.queue().iter().for_each(|n| log::queued(self.name, *n));
+        if self.frame % 32 == 0 && !self.hush && self.swap.is_some() {
+            log::dxgi(self.name, self.present_sample());
         }
         // надписи, которых давно нет на экране, больше не держим
         if self.frame % 256 == 0 || self.words.len() > 3000 {
@@ -2101,7 +2107,7 @@ mod one {
     }
 }
 
-/// Очередь кадров к экрану. Нужен настоящий экран, поэтому сами по себе не идут: окошко 8 на 8 точек в углу.
+/// Историческая аппаратная проверка расхождения DXGI, не измеритель глубины очереди. Окно 8 на 8: только вручную.
 #[cfg(test)]
 mod queue {
     use super::*;
@@ -2119,7 +2125,7 @@ mod queue {
         Paint::new(h, (8, 8), 1.0, Card::wake().unwrap()).unwrap()
     }
 
-    /// Столько кадров подряд, как во время движения. Сколько их в среднем стоит в очереди под конец.
+    /// Средняя наблюдаемая разность DXGI во второй половине прогона; это не число ожидающих кадров.
     fn run(p: &mut Paint, n: u32) -> f32 {
         let mut all = Vec::new();
         for i in 0..n {
@@ -2127,8 +2133,9 @@ mod queue {
             p.begin();
             p.fill(r(0.0, 0.0, 8.0, 8.0), 0.0, if i % 2 == 0 { 0x10101020 } else { 0x20202020 });
             p.end().unwrap();
-            all.extend(p.queue().map(|q| q as f32));
+            if let present::Sample::Observed { gap, .. } = p.present_sample() { all.push(gap as f32); }
         }
+        assert!(!all.is_empty(), "DXGI statistics unavailable; queue depth was not measured" );
         let end = &all[all.len() / 2..];
         end.iter().sum::<f32>() / end.len() as f32
     }
@@ -2160,8 +2167,8 @@ mod queue {
                 while after.len() < 3 && after.last().is_none_or(|a| *a >= usual + 0.5) {
                     after.push(run(&mut p, 120));
                 }
-                println!("шаг {pace}, экран не ответил {miss}: в очереди было {usual:.1}, сразу после {first:.1} ({long} мс на 4 кадра), стало {after:.1?}");
-                assert!(after.last().is_some_and(|a| *a < usual + 0.5), "лишние кадры остались в очереди");
+                println!("шаг {pace}, экран не ответил {miss}: DXGI разность была {usual:.1}, сразу после {first:.1} ({long} мс на 4 кадра), стало {after:.1?}");
+                assert!(after.last().is_some_and(|a| *a < usual + 0.5), "расхождение DXGI не вернулось к исходному; глубина очереди не измерена");
             }
             // пропажу не заметили: рассасывается в первом же перерыве
             asleep(&mut p, 3);
@@ -2170,7 +2177,7 @@ mod queue {
             p.begin();
             p.end().unwrap();
             std::thread::sleep(std::time::Duration::from_millis(150));
-            assert!(run(&mut p, 120) < usual + 0.5, "лишние кадры остались после перерыва");
+            assert!(run(&mut p, 120) < usual + 0.5, "расхождение DXGI осталось после перерыва; глубина очереди не измерена");
         }
     }
 
