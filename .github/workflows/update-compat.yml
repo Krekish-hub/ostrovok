@@ -49,5 +49,7 @@ jobs:
         if: always()
         with:
           name: compatibility-${{ matrix.old }}
-          path: ${{ runner.temp }}/compat-*/*.log
+          path: |
+            ${{ runner.temp }}/compat-*/*.log
+            ${{ runner.temp }}/compat-*/process-exits.jsonl
           retention-days: 7

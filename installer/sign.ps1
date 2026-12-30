@@ -19,8 +19,10 @@ $version = $Matches[1]
 $dir = Join-Path ([IO.Path]::GetTempPath()) "ostrovok-sign-$([Guid]::NewGuid().ToString('N'))"
 New-Item -ItemType Directory $dir | Out-Null
 try {
-    $draft = gh release view $Tag --repo $repo --json isDraft --jq '.isDraft'
-    if ($LASTEXITCODE -or $draft -ne 'true') { throw 'Подписывать можно только черновик' }
+    $releaseJson = gh release view $Tag --repo $repo --json isDraft,databaseId,tagName
+    if ($LASTEXITCODE) { throw 'Cannot read draft release' }
+    $release = ($releaseJson -join "`n") | ConvertFrom-Json
+    if (!$release.isDraft -or $release.tagName -cne $Tag) { throw 'Подписывать можно только черновик' }
     gh release download $Tag --repo $repo --dir $dir
     if ($LASTEXITCODE) { throw 'Выпуск не скачался' }
     $setup = Join-Path $dir "ostrovok-setup-$version.exe"
@@ -56,6 +58,13 @@ try {
     New-Item -ItemType Directory $compatDir | Out-Null
     $compat = Join-Path $compatDir 'update.json'
     New-SignedCompatibilityManifest -ManifestPath $page -InstallerPath $setup -Version $version -Keys @($public) -OutputPath $compat
+    # A local TPM prompt may take time. Recheck before touching remote files.
+    $currentJson = gh release view $Tag --repo $repo --json isDraft,databaseId,tagName
+    if ($LASTEXITCODE) { throw 'Cannot recheck draft release' }
+    $current = ($currentJson -join "`n") | ConvertFrom-Json
+    if (!$current.isDraft -or $current.databaseId -ne $release.databaseId -or $current.tagName -cne $Tag) { throw 'Draft changed during signing; upload blocked' }
+    $currentCommit = gh api "repos/$repo/commits/$Tag" --jq '.sha'
+    if ($LASTEXITCODE -or $currentCommit -cne $Commit) { throw 'Tag changed during signing; upload blocked' }
     gh release upload $Tag $page $compat --repo $repo --clobber
     if ($LASTEXITCODE) { throw 'Подпись не загрузилась' }
     $check = Join-Path $dir 'verify'

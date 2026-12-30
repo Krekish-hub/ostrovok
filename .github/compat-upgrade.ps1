@@ -69,15 +69,18 @@ function Invoke-Installer([string]$File,[bool]$Update,[string]$InstallDir=$dir) 
  if (!$process.WaitForExit(120000)) { throw 'Installer timeout; no forced termination attempted' }
  if ($process.ExitCode -ne 0) { throw "Installer exit $($process.ExitCode)" }
 }
-function Wait-Island([int]$ExpectedPid=0) {
+function Wait-Island([int]$ExpectedPid=0,[Diagnostics.Process]$StartedProcess=$null) {
  $deadline=[DateTime]::UtcNow.AddSeconds(45)
  do {
   foreach ($process in @(Get-Process -Name ostrovok -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe })) {
    if ($ExpectedPid -and $process.Id -ne $ExpectedPid) { continue }
    $window=[CompatWindow]::Find([uint32]$process.Id)
    if ($window -ne [IntPtr]::Zero) {
+    # Retain a real OS handle BEFORE shutdown; Get-Process alone may lose ExitCode after exit.
+    $tracked=if ($null -ne $StartedProcess) { $StartedProcess } else { $process }
+    $null=$tracked.Handle
     Start-Sleep -Milliseconds 500
-    if (!$process.HasExited) { return @{Process=$process;Window=$window} }
+    if (!$tracked.HasExited) { return @{Process=$tracked;Window=$window} }
    }
   }
   Start-Sleep -Milliseconds 200
@@ -86,11 +89,26 @@ function Wait-Island([int]$ExpectedPid=0) {
 }
 function Start-Island {
  $childEnv=@{ WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = if ($legacy) { "--remote-debugging-port=$port --remote-debugging-address=127.0.0.1" } else { "" } }; $started=Start-Process $exe -PassThru -WindowStyle Hidden -Environment $childEnv
- Wait-Island $started.Id
+ $null=$started.Handle
+ Wait-Island $started.Id $started
+}
+function Assert-ObservedExit([Diagnostics.Process]$Process,[string]$Phase) {
+ # Caller retained Handle while alive. Never treat missing ExitCode as success.
+ $clock=[Diagnostics.Stopwatch]::StartNew()
+ $completed=$Process.WaitForExit(30000)
+ $Process.Refresh()
+ $code=if ($completed) { $Process.ExitCode } else { $null }
+ $fall=Join-Path $data 'fall.txt'
+ $diagnostic=[ordered]@{phase=$Phase;pid=$Process.Id;elapsedMs=$clock.ElapsedMilliseconds;completed=$completed;exitCode=$code;exitCodeNull=($null -eq $code);fallReport=(Test-Path -LiteralPath $fall)}
+ if ($diagnostic.fallReport) { $diagnostic.fallReportSha256=(Get-FileHash -LiteralPath $fall).Hash }
+ $line=$diagnostic | ConvertTo-Json -Compress
+ Write-Host "Exit diagnostic: $line"
+ Add-Content -LiteralPath (Join-Path $lab 'process-exits.jsonl') -Value $line -Encoding utf8NoBOM
+ if (!$completed -or $null -eq $code -or $code -ne 0) { throw "Non-graceful exit in $Phase; fixture not safe to edit (completed=$completed, code=$code, null=$($null -eq $code))" }
 }
 function Stop-Island($Island) {
  if (![CompatWindow]::PostMessageW($Island.Window,16,[IntPtr]::Zero,[IntPtr]::Zero)) { throw 'WM_CLOSE failed' }
- if (!$Island.Process.WaitForExit(30000) -or $Island.Process.ExitCode -ne 0) { throw 'Application did not exit gracefully; fixture not safe to edit' }
+ Assert-ObservedExit $Island.Process 'WM_CLOSE'
 }
 function Assert-AutostartDisabled {
  if (Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name Ostrovok -ErrorAction SilentlyContinue) { throw 'Unexpected autostart registration' }
@@ -210,10 +228,10 @@ if ($ExerciseAutomatic) {
   Start-Sleep -Milliseconds 500
  } while ([DateTime]::UtcNow -lt $deadline)
  if (!$before.Process.HasExited -or $installed -ne $Version) { throw 'BLOCKER: autonomous update did not reach 2.19.4 within 300s; no command fallback' }
- if ($before.Process.ExitCode -ne 0) { throw 'Automatic old process exit failed' }
+ Assert-ObservedExit $before.Process 'automatic-update'
 } else {
  Invoke-Installer $Setup $true
- if (!$before.Process.WaitForExit(30000) -or $before.Process.ExitCode -ne 0) { throw 'Installer did not stop old process cleanly' }
+ Assert-ObservedExit $before.Process 'installer-update'
 }
 if ((Get-Item $exe).VersionInfo.ProductVersion -ne $Version -or (Get-FileHash $exe).Hash -ne $exeHash) { throw 'Updated version or trusted binary hash mismatch' }
 $after=Wait-Island
