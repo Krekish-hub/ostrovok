@@ -6,15 +6,15 @@ Ostrovok (Russian “Островок”, “little island”) is a free, open s
 
 ## See Ostrovok in action
 
-![Ostrovok overview: compact capsule, system stats, timer and shelf](docs/ostrovok-overview.gif)
+![Ostrovok overview: compact capsule, system stats, timer and shelf](docs/ostrovok-overview.webp)
 
-*An animated montage of real test screenshots with sample data. [Still preview](docs/ostrovok-overview.png).*
+*Real frames of the Ostrovok window against the built-in City wallpaper, with sample data. [Still preview](docs/ostrovok-overview.png).*
 
 ## Dock: a desktop in motion
 
-![Ostrovok dock: reveal, hover magnification, active app indicator and quick settings](docs/ostrovok-dock.gif)
+![Ostrovok dock: reveal, hover magnification, active app indicator and auto-hide](docs/ostrovok-dock.webp)
 
-*Sequential frames from the real dock's offscreen test renderer, with sample apps and winter decorations. [Still preview](docs/ostrovok-dock.png).*
+*Real frames of the dock window with native icons for ten apps against the built-in Aurora wallpaper, with sample data. [Still preview](docs/ostrovok-dock.png).*
 
 - An optional replacement for the Windows taskbar, switchable in Settings.
 - Pinned and running apps together, with window-state and active-app indicators.
