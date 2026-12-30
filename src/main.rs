@@ -327,6 +327,10 @@ fn main() {
         start::draw::serve();
         return;
     }
+    if std::env::args().nth(1).is_some_and(|a| a == "--apps") {
+        start::catalog::serve();
+        return;
+    }
     if let Some(code) = startup::job() {
         std::process::exit(code);
     }

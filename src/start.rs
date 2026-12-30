@@ -26,6 +26,11 @@ use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 pub mod draw;
+pub mod catalog;
+
+#[cfg(test)]
+#[path = "start/catalog_probe.rs"]
+mod catalog_probe;
 
 pub enum Cmd {
     /// Открыли «Пуск»: нужны окна и свежий список программ.
@@ -408,9 +413,33 @@ fn power(what: &str) {
 }
 
 /// Чьи значки готовить раньше: закреплённых по порядку, потом тех, кого чаще запускают. Остальные как были.
-fn sooner(all: &mut [&App], pins: &Value, used: &Value) {
-    let place = |a: &App| pins.as_array().and_then(|l| l.iter().position(|p| *p == a.id)).unwrap_or(usize::MAX);
+fn sooner(all: &mut [&catalog::Entry], pins: &Value, used: &Value) {
+    let place = |a: &catalog::Entry| pins.as_array().and_then(|l| l.iter().position(|p| *p == a.id)).unwrap_or(usize::MAX);
     all.sort_by_cached_key(|a| (place(a), std::cmp::Reverse(used[&a.id].as_u64().unwrap_or(0))));
+}
+
+fn listed(calm: bool, pulse: impl FnMut() -> bool) -> std::io::Result<Vec<catalog::Entry>> {
+    match std::env::current_exe().and_then(|exe| catalog::load_with_wait(&exe, calm, pulse)) {
+        Ok(all) => Ok(all),
+        // Запуск запрещён окружением: прежний способ остаётся доступен.
+        Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied) => {
+            catalog::direct().map_err(|_| std::io::Error::other("catalog unavailable"))
+        }
+        // Упавшую или зависшую оболочку не вызываем второй раз в своём процессе.
+        Err(e) => Err(e),
+    }
+}
+
+fn during_catalog(commands: &Receiver<Cmd>, known: &[(String, String)], queue: &mut std::collections::VecDeque<Cmd>, mut launch: impl FnMut(&str)) -> bool {
+    loop {
+        match commands.try_recv() {
+            Ok(Cmd::Launch(id)) if known.iter().any(|(key, _)| *key == id) => launch(&id),
+            Ok(Cmd::Open) if queue.iter().any(|c| matches!(c, Cmd::Open)) => {}
+            Ok(c) => queue.push_back(c),
+            Err(std::sync::mpsc::TryRecvError::Empty) => return true,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => return false,
+        }
+    }
 }
 
 pub fn watch(p: EventLoopProxy<Msg>, commands: Receiver<Cmd>) {
@@ -423,6 +452,7 @@ pub fn watch(p: EventLoopProxy<Msg>, commands: Receiver<Cmd>) {
     let mut sent: HashMap<String, bool> = HashMap::new();
     // первый список готовим заранее, но не мешаем запуску: позже и в последнюю очередь
     let mut wait = Duration::from_secs(12);
+    let mut retry = None::<Instant>;
     let speed = |p| unsafe {
         let _ = SetThreadPriority(GetCurrentThread(), p);
     };
@@ -432,6 +462,13 @@ pub fn watch(p: EventLoopProxy<Msg>, commands: Receiver<Cmd>) {
             let _ = AllowSetForegroundWindow(ASFW_ANY);
         }
         sys::open(&address(id));
+    };
+    let lookup = |calm, known: &[(String, String)], queue: &mut std::collections::VecDeque<Cmd>| {
+        listed(calm, || during_catalog(&commands, known, queue, |id| {
+            speed(THREAD_PRIORITY_NORMAL);
+            launch(id);
+            if calm { speed(THREAD_PRIORITY_LOWEST); }
+        }))
     };
     loop {
         speed(THREAD_PRIORITY_NORMAL);
@@ -446,11 +483,21 @@ pub fn watch(p: EventLoopProxy<Msg>, commands: Receiver<Cmd>) {
             Err(RecvTimeoutError::Timeout) => continue,
             Err(RecvTimeoutError::Disconnected) => return,
         };
-        wait = Duration::from_secs(3600);
+        wait = if known.is_empty() {
+            retry.map_or(Duration::from_secs(3600), |at| at.saturating_duration_since(Instant::now()).max(Duration::from_millis(1)))
+        } else { Duration::from_secs(3600) };
         match cmd {
             Cmd::Launch(id) => {
                 // сразу после запуска список ещё не собран, а программу могли закрепить только что
-                if known.iter().any(|(k, _)| *k == id) || apps().is_ok_and(|all| all.iter().any(|a| a.id == id)) {
+                let mut valid = known.iter().any(|(k, _)| *k == id);
+                if !valid && retry.is_none_or(|at| Instant::now() >= at) {
+                    match lookup(false, &known, &mut queue) {
+                        Ok(all) => valid = all.iter().any(|a| a.id == id),
+                        Err(e) if e.kind() == std::io::ErrorKind::Interrupted => return,
+                        Err(_) => retry = Some(Instant::now() + Duration::from_secs(30)),
+                    }
+                }
+                if valid {
                     launch(&id);
                 }
             }
@@ -478,7 +525,16 @@ pub fn watch(p: EventLoopProxy<Msg>, commands: Receiver<Cmd>) {
                 if !say(json!({"t": "wins", "list": list})) {
                     return;
                 }
-                let Ok(all) = apps() else { continue };
+                if retry.is_some_and(|at| Instant::now() < at) { continue; }
+                let all = match lookup(calm, &known, &mut queue) {
+                    Ok(all) => { retry = None; all }
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => return,
+                    Err(_) => {
+                        retry = Some(Instant::now() + Duration::from_secs(30));
+                        if known.is_empty() { wait = Duration::from_secs(30); }
+                        continue;
+                    }
+                };
                 let names: Vec<_> = all.iter().map(|a| (a.id.clone(), a.name.clone())).collect();
                 if names != known {
                     say(json!({"t": "apps", "list": names.iter().map(|(id, name)| json!({"id": id, "name": name})).collect::<Vec<_>>()}));
@@ -518,11 +574,14 @@ pub fn watch(p: EventLoopProxy<Msg>, commands: Receiver<Cmd>) {
                     let mut list = Vec::new();
                     for a in &fresh[from..at] {
                         // помощник не смог или пропал: рисуем сами
-                        let far = painter.as_mut().and_then(|p| p.draw(&a.way()).inspect_err(|_| lost = true).ok()?);
+                        let far = painter.as_mut().and_then(|p| p.draw(&a.way).inspect_err(|_| lost = true).ok()?);
                         if std::mem::take(&mut lost) {
                             painter = None;
                         }
-                        let pic = far.or_else(|| pixels(&a.item, &[SIDE]).pop());
+                        let pic = if far.is_some() { far } else {
+                            let Some(item) = by_path(&a.way) else { continue };
+                            pixels(&item, &[SIDE]).pop()
+                        };
                         sent.insert(a.id.clone(), pic.is_some());
                         list.extend(pic.map(|p| (format!("app:{}", a.id), p)));
                     }
@@ -809,9 +868,7 @@ mod tests {
 
     #[test]
     fn pinned_come_first() {
-        let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
-        let item = by_path(&std::env::var("SystemRoot").unwrap()).unwrap();
-        let all: Vec<_> = ["а", "б", "в", "г", "д"].map(|id| App { id: id.into(), name: id.into(), item: item.clone(), exe: None, found: false }).into();
+        let all: Vec<_> = ["а", "б", "в", "г", "д"].map(|id| catalog::Entry { id: id.into(), name: id.into(), way: id.into() }).into();
         let order = |pins: Value, used: Value| {
             let mut l: Vec<_> = all.iter().collect();
             sooner(&mut l, &pins, &used);
@@ -820,6 +877,24 @@ mod tests {
         assert_eq!(order(json!(["г", "нет такой", "б"]), json!({"д": 3, "в": 9, "б": 50})), "гбвда");
         assert_eq!(order(Value::Null, Value::Null), "абвгд");
         assert_eq!(order(json!(7), json!([1])), "абвгд");
+    }
+
+    #[test]
+    fn catalog_wait_keeps_known_launches_responsive_and_cancels_on_disconnect() {
+        let (send, receive) = std::sync::mpsc::channel();
+        let known = vec![("known".into(), "Synthetic".into())];
+        let mut queue = std::collections::VecDeque::new();
+        for c in [Cmd::Open, Cmd::Launch("known".into()), Cmd::Launch("new".into()), Cmd::Open] {
+            send.send(c).unwrap();
+        }
+        let mut launched = Vec::new();
+        assert!(during_catalog(&receive, &known, &mut queue, |id| launched.push(id.to_owned())));
+        assert_eq!(launched, ["known"]);
+        assert_eq!(queue.len(), 2);
+        assert!(matches!(queue.pop_front(), Some(Cmd::Open)));
+        assert!(matches!(queue.pop_front(), Some(Cmd::Launch(id)) if id == "new"));
+        drop(send);
+        assert!(!during_catalog(&receive, &known, &mut queue, |_| panic!("no launch after disconnect")));
     }
 
     #[test]
