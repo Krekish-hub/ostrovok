@@ -5,7 +5,11 @@ use super::deep::{beside, thread, Batch, Deep, Lights, Veil};
 use super::ear::{self, Song};
 use super::rain::Rain;
 use crate::paint::{color, ease, mix, r, Glide, Paint, BGRA, C};
-use windows::core::Result;
+use windows::core::{Interface, IUnknown, Result};
+use std::cell::RefCell;
+#[cfg(test)]
+use std::cell::Cell;
+use std::rc::{Rc, Weak};
 use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
 use windows_numerics::{Matrix3x2, Vector2};
@@ -151,7 +155,40 @@ pub(super) struct Layer {
 }
 
 /// Чем рисуем: холст, мягкое пятно и размеры экрана.
+/// Identity of the immutable rasterizer and its complete captured inputs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum SkyKind { Night, Stars, Waves, Lights, Deep, Rain }
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct SkyKey {
+    device: usize,
+    kind: SkyKind,
+    colors: [C; 5],
+    day: u32,
+    sun: Option<u32>,
+    wide: u32,
+    scale: u32,
+    detail: [u32; 4],
+}
+
+impl SkyKey {
+    fn new(p: &Paint, wide: f32, k: f32, kind: SkyKind, tone: Tone, detail: [u32; 4]) -> Result<Self> {
+        // Canonical COM identity, not context/factory identity. A live bitmap retains
+        // its device, so its address cannot be recycled while Weak::upgrade succeeds.
+        let device: IUnknown = unsafe { p.dc.GetDevice()? }.cast()?;
+        Ok(Self { device: device.as_raw() as usize, kind,
+            colors: [tone.top, tone.low, tone.haze, tone.ink, tone.light],
+            day: tone.day.to_bits(), sun: tone.sun.map(f32::to_bits),
+            wide: wide.to_bits(), scale: k.to_bits(), detail })
+    }
+}
 pub struct Kit {
+    // Weak entries never keep a GPU bitmap alive; only active scenes own it.
+    sky_cache: RefCell<Vec<(SkyKey, Weak<ID2D1Bitmap1>)>>,
+    #[cfg(test)]
+    sky_cache_enabled: Cell<bool>,
+    #[cfg(test)]
+    sky_builds: Cell<usize>,
     blob: ID2D1Bitmap1,
     round: ID2D1StrokeStyle1,
     d2: ID2D1Factory1,
@@ -175,7 +212,7 @@ impl Kit {
         unsafe {
             let d2: ID2D1Factory1 = windows::core::Interface::cast(&p.dc.GetFactory()?)?;
             let round = d2.CreateStrokeStyle(&D2D1_STROKE_STYLE_PROPERTIES1 { startCap: D2D1_CAP_STYLE_ROUND, endCap: D2D1_CAP_STYLE_ROUND, dashCap: D2D1_CAP_STYLE_ROUND, lineJoin: D2D1_LINE_JOIN_ROUND, miterLimit: 4.0, ..Default::default() }, None)?;
-            Ok(Kit { blob: p.bitmap(&px, N as u32, N as u32)?, round, d2 })
+            Ok(Kit { sky_cache: RefCell::new(Vec::new()), #[cfg(test)] sky_cache_enabled: Cell::new(true), #[cfg(test)] sky_builds: Cell::new(0), blob: p.bitmap(&px, N as u32, N as u32)?, round, d2 })
         }
     }
 
@@ -246,7 +283,19 @@ impl Kit {
     }
 
     /// Фон без полосок: переходы тёмных цветов считаем сами и чуть подмешиваем шум.
-    pub(super) fn sky(&self, p: &Paint, wide: f32, k: f32, paint: impl Fn(f32, f32) -> [f32; 3] + Sync) -> Result<ID2D1Bitmap1> {
+    pub(super) fn sky(&self, p: &Paint, wide: f32, k: f32, kind: SkyKind, tone: Tone, detail: [u32; 4], paint: impl Fn(f32, f32) -> [f32; 3] + Sync) -> Result<Rc<ID2D1Bitmap1>> {
+        let key = SkyKey::new(p, wide, k, kind, tone, detail)?;
+        #[cfg(test)]
+        let enabled = self.sky_cache_enabled.get();
+        #[cfg(not(test))]
+        let enabled = true;
+        if enabled {
+            let mut cache = self.sky_cache.borrow_mut();
+            if let Some(bitmap) = cache.iter().find_map(|(old, weak)| (old == &key).then(|| weak.upgrade()).flatten()) {
+                return Ok(bitmap);
+            }
+            cache.retain(|(_, weak)| weak.strong_count() > 0);
+        }
         let (w, h) = (((wide + EDGE * 2.0) * k).ceil() as usize, (TALL * k).ceil() as usize);
         let mut px = vec![255u8; w * h * 4];
         let rows = h.div_ceil(4);
@@ -265,7 +314,15 @@ impl Kit {
                 });
             }
         });
-        p.bitmap(&px, w as u32, h as u32)
+        let bitmap = Rc::new(p.bitmap(&px, w as u32, h as u32)?);
+        #[cfg(test)]
+        self.sky_builds.set(self.sky_builds.get() + 1);
+        if enabled {
+            let mut cache = self.sky_cache.borrow_mut();
+            if cache.len() >= 16 { cache.remove(0); }
+            cache.push((key, Rc::downgrade(&bitmap)));
+        }
+        Ok(bitmap)
     }
 }
 
@@ -291,9 +348,9 @@ pub(super) fn wave(seed: u32, x: f32) -> f32 {
 }
 
 /// Небо с луной: общее у гор, леса и города.
-fn night(kit: &Kit, p: &Paint, wide: f32, k: f32, t: Tone, moon: (f32, f32, f32), line: f32) -> Result<ID2D1Bitmap1> {
+fn night(kit: &Kit, p: &Paint, wide: f32, k: f32, t: Tone, moon: (f32, f32, f32), line: f32) -> Result<Rc<ID2D1Bitmap1>> {
     let (top, low, haze, light) = (rgb(t.top), rgb(t.low), rgb(t.haze), rgb(t.light));
-    kit.sky(p, wide, k, move |x, y| {
+    kit.sky(p, wide, k, SkyKind::Night, t, [moon.0.to_bits(), moon.1.to_bits(), moon.2.to_bits(), line.to_bits()], move |x, y| {
         let d = (y / line).min(1.0);
         let mut c = blend(top, low, d * d * 0.95);
         // дымка у горизонта и рыхлые полосы облаков
@@ -472,7 +529,7 @@ pub struct Peaks {
     wide: f32,
     k: f32,
     tone: Tone,
-    sky: ID2D1Bitmap1,
+    sky: Rc<ID2D1Bitmap1>,
     rows: Vec<Layer>,
     stars: Vec<Star>,
     /// Под музыку над горами загорается сияние.
@@ -558,7 +615,7 @@ pub struct Forest {
     wide: f32,
     k: f32,
     tone: Tone,
-    sky: ID2D1Bitmap1,
+    sky: Rc<ID2D1Bitmap1>,
     rows: Vec<Layer>,
     stars: Vec<Star>,
     flies: Vec<Fly>,
@@ -709,7 +766,7 @@ pub struct City {
     wide: f32,
     k: f32,
     tone: Tone,
-    sky: ID2D1Bitmap1,
+    sky: Rc<ID2D1Bitmap1>,
     rows: Vec<Layer>,
     stars: Vec<Star>,
     panes: Vec<Pane>,
@@ -881,7 +938,7 @@ pub struct Links {
     wide: f32,
     k: f32,
     tone: Tone,
-    sky: ID2D1Bitmap1,
+    sky: Rc<ID2D1Bitmap1>,
     stars: Vec<Star>,
     nodes: Vec<Node>,
     /// Где курсор был в прошлый раз и сколько секунд он там лежит.
@@ -907,7 +964,7 @@ fn charms() {
 impl Links {
     fn new(kit: &Kit, p: &Paint, tone: Tone, wide: f32, k: f32) -> Result<Links> {
         let (top, low, haze) = (rgb(tone.top), rgb(tone.low), rgb(tone.haze));
-        let sky = kit.sky(p, wide, k, move |x, y| {
+        let sky = kit.sky(p, wide, k, SkyKind::Stars, tone, [0; 4], move |x, y| {
             // туманность наискосок
             let u = (y - 250.0 - x * 0.32) / 330.0;
             let fog = wave(3, x / 310.0 + y / 700.0) * 0.5 + wave(9, x / 130.0 - y / 240.0) * 0.28 + wave(17, y / 95.0 + x / 400.0) * 0.2;
@@ -1012,7 +1069,7 @@ pub struct Waves {
     wide: f32,
     k: f32,
     tone: Tone,
-    sky: ID2D1Bitmap1,
+    sky: Rc<ID2D1Bitmap1>,
     /// Поперечник линии: из его кусочков видеокарта складывает все волны одним вызовом.
     thread: ID2D1Bitmap1,
     batch: Batch,
@@ -1070,7 +1127,7 @@ const STEP: f32 = 12.0;
 impl Waves {
     fn new(kit: &Kit, p: &Paint, tone: Tone, wide: f32, k: f32) -> Result<Waves> {
         let (top, low, haze) = (rgb(tone.top), rgb(tone.low), rgb(tone.haze));
-        let sky = kit.sky(p, wide, k, move |x, y| {
+        let sky = kit.sky(p, wide, k, SkyKind::Waves, tone, [0; 4], move |x, y| {
             let c = blend(top, low, soft(y / TALL) * 0.50);
             blend(c, haze, 0.20 * (1.0 - (x - wide * 0.68).hypot((y - 620.0) * 1.6) / 1050.0).clamp(0.0, 1.0).powi(2))
         })?;
@@ -1117,3 +1174,11 @@ impl Waves {
 }
 
 
+
+#[cfg(test)]
+#[path = "background_tests.rs"]
+mod background_tests;
+
+#[cfg(test)]
+#[path = "sky_creation_probe.rs"]
+mod sky_creation_probe;

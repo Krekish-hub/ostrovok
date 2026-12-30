@@ -1,5 +1,6 @@
 //! Две сцены, которым музыка к лицу: сияние над озером и медузы в глубине. И общая для сцен пачка кусочков:
 //! видеокарта рисует её одним вызовом, поэтому тысяча отрезков стоит как один.
+use std::rc::Rc;
 use super::ear::Song;
 use super::scenes::*;
 use crate::paint::{color, ease, mix, Paint, C};
@@ -176,7 +177,7 @@ pub struct Lights {
     wide: f32,
     k: f32,
     tone: Tone,
-    sky: ID2D1Bitmap1,
+    sky: Rc<ID2D1Bitmap1>,
     rows: Vec<Layer>,
     stars: Vec<Star>,
     veil: Veil,
@@ -187,7 +188,7 @@ pub struct Lights {
 impl Lights {
     pub fn new(kit: &Kit, p: &Paint, tone: Tone, wide: f32, k: f32) -> Result<Lights> {
         let (top, low, haze) = (rgb(tone.top), rgb(tone.low), rgb(tone.haze));
-        let sky = kit.sky(p, wide, k, move |x, y| {
+        let sky = kit.sky(p, wide, k, super::scenes::SkyKind::Lights, tone, [0; 4], move |x, y| {
             // вода повторяет небо, но темнее
             let v = if y < POOL { y / POOL } else { 1.0 - (y - POOL) / (TALL - POOL) * 0.8 };
             let c = blend(top, low, v.powi(2) * 0.8);
@@ -300,7 +301,7 @@ pub struct Deep {
     wide: f32,
     k: f32,
     tone: Tone,
-    sky: ID2D1Bitmap1,
+    sky: Rc<ID2D1Bitmap1>,
     thread: ID2D1Bitmap1,
     batch: Batch,
     veil: Veil,
@@ -314,7 +315,7 @@ impl Deep {
         // днём вода светлее, но медузам нужен тёмный фон
         let (top, low, haze) = (rgb(tone.top), rgb(mix(tone.low, tone.top, 0.35 * tone.day)), rgb(mix(tone.haze, tone.low, 0.45 * tone.day)));
         let dark = rgb(tone.ink);
-        let sky = kit.sky(p, wide, k, move |x, y| {
+        let sky = kit.sky(p, wide, k, super::scenes::SkyKind::Deep, tone, [0; 4], move |x, y| {
             let v = y / TALL;
             let c = blend(blend(haze, low, 0.35), low, soft(v / 0.46).powf(0.75));
             let c = blend(c, top, soft((v - 0.22) / 0.62) * 0.9);

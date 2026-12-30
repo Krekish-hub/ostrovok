@@ -1,5 +1,6 @@
 //! Дождь за окном: вечерняя улица уходит вдаль размытыми огнями, по стеклу бегут капли.
 //! Под музыку фонари дышат каждый своей нотой: ближние басом, дальние верхами.
+use std::rc::Rc;
 use super::deep::{pair, thread, Batch};
 use super::ear::Song;
 use super::scenes::*;
@@ -38,7 +39,7 @@ pub struct Rain {
     wide: f32,
     k: f32,
     tone: Tone,
-    sky: ID2D1Bitmap1,
+    sky: Rc<ID2D1Bitmap1>,
     disc: ID2D1Bitmap1,
     bead: ID2D1Bitmap1,
     thread: ID2D1Bitmap1,
@@ -81,7 +82,7 @@ fn bead(p: &Paint) -> Result<ID2D1Bitmap1> {
 impl Rain {
     pub fn new(kit: &Kit, p: &Paint, tone: Tone, wide: f32, k: f32) -> Result<Rain> {
         let (top, low, haze, ink) = (rgb(tone.top), rgb(tone.low), rgb(tone.haze), rgb(tone.ink));
-        let sky = kit.sky(p, wide, k, move |x, y| {
+        let sky = kit.sky(p, wide, k, super::scenes::SkyKind::Rain, tone, [0; 4], move |x, y| {
             let u = (x / wide - 0.5).abs() * 2.0;
             let c = blend(top, low, soft(y / 700.0) * 0.8);
             // в конце улицы стоит зарево

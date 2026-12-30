@@ -504,6 +504,11 @@ impl Show {
     /// Кадр. true: ещё есть чему двигаться, даже если само время сцены стоит.
     fn draw(&mut self, t: f32, dt: f32, fade: f32) -> Result<bool> {
         let turn = self.since.elapsed().as_secs_f32() / self.slow;
+        self.draw_frame(t, dt, fade, turn)
+    }
+
+    /// Explicit transition progress also permits deterministic bitmap comparisons.
+    fn draw_frame(&mut self, t: f32, dt: f32, fade: f32, turn: f32) -> Result<bool> {
         let mut busy = turn < 1.0;
         step(3);
         self.p.begin();
