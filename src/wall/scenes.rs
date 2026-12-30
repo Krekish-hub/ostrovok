@@ -956,6 +956,12 @@ fn charm(rest: f32) -> f32 {
     1.0 - soft((rest - 2.0) / 2.0)
 }
 
+// Scene coordinates are finite. Once the pointer has fully faded out, its
+// contribution is exactly zero; keep music rings and node motion independent.
+fn pointer_light(strength: f32, dx: f32, dy: f32) -> f32 {
+    if strength == 0.0 { strength } else { strength * (1.0 - dx.hypot(dy) / 340.0).max(0.0) }
+}
+
 #[test]
 fn charms() {
     assert_eq!([0.0, 2.0, 3.0, 4.0, 900.0].map(charm), [1.0, 1.0, 0.5, 0.0, 0.0]);
@@ -1025,7 +1031,7 @@ impl Links {
         }
         const FAR: f32 = 168.0;
         for (n, a) in self.nodes.iter().enumerate() {
-            let near = |x: f32, y: f32| (m.here.x * (1.0 - (x - m.sx.x).hypot(y - m.sy.x) / 340.0).max(0.0)).max(wash(x, y));
+            let near = |x: f32, y: f32| pointer_light(m.here.x, x - m.sx.x, y - m.sy.x).max(wash(x, y));
             for b in &self.nodes[n + 1..] {
                 let (dx, dy) = (a.x - b.x, a.y - b.y);
                 if dx.abs() < FAR && dy.abs() < FAR {
@@ -1036,16 +1042,18 @@ impl Links {
                     }
                 }
             }
-            let d = (a.x - m.sx.x).hypot(a.y - m.sy.x);
-            if d < 210.0 && m.here.x > 0.01 {
-                self.batch.line((a.x, a.y), (m.sx.x, m.sy.x), 1.1, see(self.tone.light, m.here.x * (1.0 - d / 210.0) * 0.6));
+            if m.here.x > 0.01 {
+                let d = (a.x - m.sx.x).hypot(a.y - m.sy.x);
+                if d < 210.0 {
+                    self.batch.line((a.x, a.y), (m.sx.x, m.sy.x), 1.1, see(self.tone.light, m.here.x * (1.0 - d / 210.0) * 0.6));
+                }
             }
         }
         self.batch.flush(&self.thread, false);
         for (n, a) in self.nodes.iter().enumerate() {
             // у каждой звезды своя высота звука
             let own = song.at((n * 11 % 32) as f32 / 32.0);
-            let lit = (m.here.x * (1.0 - (a.x - m.sx.x).hypot(a.y - m.sy.x) / 340.0).max(0.0)).max(wash(a.x, a.y)).max(own * 0.9);
+            let lit = pointer_light(m.here.x, a.x - m.sx.x, a.y - m.sy.x).max(wash(a.x, a.y)).max(own * 0.9);
             let big = 1.0 + 0.4 * lit + 1.1 * own;
             kit.glow(p, a.x, a.y, a.size * 7.0 * big, a.size * 7.0 * big, see(self.tone.light, 0.16 + 0.35 * lit));
             kit.dot(p, a.x, a.y, a.size * big, see(mix(self.tone.light, 0xffffffff, 0.4), 0.72 + 0.28 * lit));
@@ -1182,3 +1190,7 @@ mod background_tests;
 #[cfg(test)]
 #[path = "sky_creation_probe.rs"]
 mod sky_creation_probe;
+
+#[cfg(test)]
+#[path = "stars_pointer_tests.rs"]
+mod stars_pointer_tests;
