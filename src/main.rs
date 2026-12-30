@@ -778,7 +778,7 @@ fn main() {
                         "launch" => start::Cmd::Launch(id()),
                         "window" => start::Cmd::Window(v["h"].as_i64().unwrap_or(0) as isize),
                         "power" => start::Cmd::Power(id()),
-                        _ => start::Cmd::Open,
+                        _ => start::Cmd::Open(Instant::now()),
                     });
                 }
 

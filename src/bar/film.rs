@@ -158,6 +158,10 @@ fn dyes() {
 /// хватает своих шестидесяти и тридцати в секунду. Время тут своё, рисунок настоящий.
 #[test]
 fn rests() {
+    // Часы следуют тому же синтетическому времени, а не настоящей границе минуты.
+    // fixed не задаём: он отключил бы также мигание и медленные анимации.
+    let clock = Moment::of("2026-12-25T14:05:56").unwrap();
+    let _clock = when::test_clock(clock);
     let spot = Spot { x: 0, y: 0, w: 1920, h: 1080, scale: 0.5, covered: false };
     let load = crate::band::Sign { load: Some((crate::band::Phase::Busy, 0)), ..Default::default() };
     type Set<'a> = &'a dyn Fn(&mut View);
@@ -182,10 +186,12 @@ fn rests() {
         v.heard(json!({"t": "run", "list": [{"h": 1, "title": "Picture", "key": "a", "name": "Paint"}], "alive": ["a"], "tray": [], "front": 1, "lang": "EN"}));
         v.up = true;
         let mut now = Instant::now();
+        let origin = now;
         let mut turn = |v: &mut View, secs: f32| {
             let (from, mut frames, mut last) = (now, 0, now);
             v.live = true;
             while now < from + Duration::from_secs_f32(secs) {
+                let _clock = when::test_clock(clock.advance(now - origin));
                 // сама панель пусть не прячется
                 (v.later.down, v.up) = (None, true);
                 v.due(now);

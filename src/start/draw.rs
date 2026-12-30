@@ -67,6 +67,14 @@ impl Painter {
         Some(Painter { child, to, from })
     }
 
+    /// «Пуск» открыли во время фонового чтения. Продолжаем с тем же помощником.
+    pub fn hurry(&self) {
+        use std::os::windows::io::AsRawHandle;
+        use windows::Win32::Foundation::HANDLE;
+        use windows::Win32::System::Threading::{SetPriorityClass, NORMAL_PRIORITY_CLASS};
+        let _ = unsafe { SetPriorityClass(HANDLE(self.child.as_raw_handle()), NORMAL_PRIORITY_CLASS) };
+    }
+
     /// Ошибка: помощника больше нет.
     pub fn draw(&mut self, path: &str) -> Result<Option<Pic>> {
         if path.contains(['\n', '\r']) {

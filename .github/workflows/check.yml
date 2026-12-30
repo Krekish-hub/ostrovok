@@ -95,6 +95,9 @@ jobs:
         run: .github\shots.ps1 -Exe target\debug\ostrovok.exe -Out "$env:RUNNER_TEMP\windows"
       - name: Wallpaper worker entry point
         run: .github/wall-entry.ps1
+      - name: Start menu entry point
+        timeout-minutes: 3
+        run: .github/start-entry.ps1
       - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4
         if: always()
         with:
@@ -102,6 +105,15 @@ jobs:
           path: |
             ${{ runner.temp }}/wall-entry-*/*.png
             ${{ runner.temp }}/wall-entry-*/*.log
+          retention-days: 7
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5.0.0
+        if: always()
+        with:
+          name: start-entry
+          path: |
+            ${{ runner.temp }}/start-entry-*/*.png
+            ${{ runner.temp }}/start-entry-*/*.log
+            ${{ runner.temp }}/start-entry-*/*.json
           retention-days: 7
       - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5.0.0
         if: always()

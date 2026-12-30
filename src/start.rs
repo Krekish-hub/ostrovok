@@ -27,9 +27,13 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 pub mod draw;
 
+#[cfg(test)]
+#[path = "start/request_probe.rs"]
+mod request_probe;
+
 pub enum Cmd {
     /// Открыли «Пуск»: нужны окна и свежий список программ.
-    Open,
+    Open(Instant),
     Launch(String),
     Window(isize),
     Power(String),
@@ -413,11 +417,40 @@ fn sooner(all: &mut [&App], pins: &Value, used: &Value) {
     all.sort_by_cached_key(|a| (place(a), std::cmp::Reverse(used[&a.id].as_u64().unwrap_or(0))));
 }
 
+// Чтение покрывает только открытия, уже поступившие к его началу.
+fn needs_catalog(read_started: Option<Instant>, requested: Instant) -> bool {
+    read_started.is_none_or(|start| requested > start)
+}
+
+fn resume_after(queue: &mut std::collections::VecDeque<Cmd>, cmd: Cmd) {
+    let more = !matches!(cmd, Cmd::Open(_));
+    queue.push_back(cmd);
+    if more {
+        queue.push_back(Cmd::Open(Instant::now()));
+    }
+}
+
 pub fn watch(p: EventLoopProxy<Msg>, commands: Receiver<Cmd>) {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
     }
     let say = |v: Value| p.send_event(Msg::ToUi(v)).is_ok();
+    let feed_windows = |sent: &mut HashMap<String, bool>| {
+        let list: Vec<_> = windows().into_iter().take(10).map(|(h, title)| {
+            let app = window_app(h).map(|a| (format!("shell:AppsFolder\\{a}"), a));
+            let exe = window_exe(h).map(|e| (e.clone(), e));
+            let pic = [app, exe].into_iter().flatten().find_map(|(path, id)| {
+                let ok = *sent.entry(id.clone()).or_insert_with(|| {
+                    let pic = by_path(&path).and_then(|i| pixels(&i, &[SIDE]).pop());
+                    pic.map(|p| crate::isle::pics(vec![(format!("app:{id}"), p)])).is_some()
+                });
+                ok.then(|| format!("app:{id}"))
+            });
+            json!({"h": h.0 as i64, "title": title, "pic": pic})
+        }).collect();
+        say(json!({"t": "wins", "list": list}))
+    };
+    let mut last_catalog_started = None;
     let mut known: Vec<(String, String)> = Vec::new();
     // чьи значки островок уже получил; false: значка у программы нет
     let mut sent: HashMap<String, bool> = HashMap::new();
@@ -441,7 +474,7 @@ pub fn watch(p: EventLoopProxy<Msg>, commands: Receiver<Cmd>) {
             Err(RecvTimeoutError::Timeout) if known.is_empty() => {
                 speed(THREAD_PRIORITY_LOWEST);
                 calm = true;
-                Cmd::Open
+                Cmd::Open(Instant::now())
             }
             Err(RecvTimeoutError::Timeout) => continue,
             Err(RecvTimeoutError::Disconnected) => return,
@@ -462,23 +495,16 @@ pub fn watch(p: EventLoopProxy<Msg>, commands: Receiver<Cmd>) {
                 let _ = SetForegroundWindow(h);
             },
             Cmd::Power(what) => power(&what),
-            Cmd::Open => {
-                let list: Vec<_> = windows().into_iter().take(10).map(|(h, title)| {
-                    let app = window_app(h).map(|a| (format!("shell:AppsFolder\\{a}"), a));
-                    let exe = window_exe(h).map(|e| (e.clone(), e));
-                    let pic = [app, exe].into_iter().flatten().find_map(|(path, id)| {
-                        let ok = *sent.entry(id.clone()).or_insert_with(|| {
-                            let pic = by_path(&path).and_then(|i| pixels(&i, &[SIDE]).pop());
-                            pic.map(|p| crate::isle::pics(vec![(format!("app:{id}"), p)])).is_some()
-                        });
-                        ok.then(|| format!("app:{id}"))
-                    });
-                    json!({"h": h.0 as i64, "title": title, "pic": pic})
-                }).collect();
-                if !say(json!({"t": "wins", "list": list})) {
+            Cmd::Open(requested) => {
+                if !feed_windows(&mut sent) {
                     return;
                 }
+                if !needs_catalog(last_catalog_started, requested) {
+                    continue;
+                }
+                let started = Instant::now();
                 let Ok(all) = apps() else { continue };
+                last_catalog_started = Some(started);
                 let names: Vec<_> = all.iter().map(|a| (a.id.clone(), a.name.clone())).collect();
                 if names != known {
                     say(json!({"t": "apps", "list": names.iter().map(|(id, name)| json!({"id": id, "name": name})).collect::<Vec<_>>()}));
@@ -502,13 +528,22 @@ pub fn watch(p: EventLoopProxy<Msg>, commands: Receiver<Cmd>) {
                                     speed(THREAD_PRIORITY_LOWEST);
                                 }
                             }
+                            Cmd::Open(requested) if !needs_catalog(Some(started), requested) => {
+                                if calm {
+                                    calm = false;
+                                    speed(THREAD_PRIORITY_NORMAL);
+                                    if let Some(painter) = &painter {
+                                        painter.hurry();
+                                    }
+                                }
+                                if !feed_windows(&mut sent) {
+                                    return;
+                                }
+                                // Список уже готов, продолжаем с текущей порции значков.
+                            }
                             // остальные значки доделаем следом, уже не отдыхая
                             c => {
-                                let more = !matches!(c, Cmd::Open);
-                                queue.push_back(c);
-                                if more {
-                                    queue.push_back(Cmd::Open);
-                                }
+                                resume_after(&mut queue, c);
                                 break 'icons;
                             }
                         }
@@ -517,6 +552,7 @@ pub fn watch(p: EventLoopProxy<Msg>, commands: Receiver<Cmd>) {
                     at = fresh.len().min(at + if calm { 2 } else { 8 });
                     let mut list = Vec::new();
                     for a in &fresh[from..at] {
+                        if sent.get(&a.id) == Some(&true) { continue; }
                         // помощник не смог или пропал: рисуем сами
                         let far = painter.as_mut().and_then(|p| p.draw(&a.way()).inspect_err(|_| lost = true).ok()?);
                         if std::mem::take(&mut lost) {
@@ -670,6 +706,50 @@ pub fn probe() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn catalog_read_start_boundary() {
+        let started = Instant::now();
+        let during_read = started + Duration::from_nanos(1);
+        assert!(needs_catalog(None, started));
+        assert!(!needs_catalog(Some(during_read), started));
+        assert!(!needs_catalog(Some(started), started));
+        assert!(needs_catalog(Some(started), during_read), "opening during enumeration still needs fresh data");
+    }
+
+    #[test]
+    fn catalog_burst_then_failure_then_retry() {
+        let t = Instant::now();
+        let at = |ms| t + Duration::from_millis(ms);
+        let mut read_started = None;
+        let mut reads = Vec::new();
+        for (request, result) in [(0, Some(8)), (2, None), (8, None), (9, None), (10, Some(15)), (12, None)] {
+            if needs_catalog(read_started, at(request)) {
+                reads.push(request);
+                if let Some(start) = result {
+                    read_started = Some(at(start));
+                }
+            }
+        }
+        assert_eq!(reads, [0, 9, 10]);
+    }
+
+    #[test]
+    fn icon_interruption_keeps_command_before_refresh() {
+        let mut queue = std::collections::VecDeque::new();
+        let before = Instant::now();
+        for cmd in [Cmd::Launch("test".into()), Cmd::Window(7), Cmd::Power("test".into())] {
+            resume_after(&mut queue, cmd);
+        }
+        resume_after(&mut queue, Cmd::Open(before));
+        for i in 0..3 {
+            assert!(matches!((i, queue.pop_front()),
+                (0, Some(Cmd::Launch(_))) | (1, Some(Cmd::Window(7))) | (2, Some(Cmd::Power(_)))));
+            assert!(matches!(queue.pop_front(), Some(Cmd::Open(t)) if t >= before));
+        }
+        assert!(matches!(queue.pop_front(), Some(Cmd::Open(t)) if t == before));
+        assert!(queue.is_empty());
+    }
 
     /// Своя память, МБ, и какие библиотеки сейчас в процессе.
     fn weight() -> (f32, Vec<String>) {

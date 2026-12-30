@@ -14,6 +14,24 @@ pub struct Moment {
     pub ms: i32,
 }
 
+#[cfg(test)]
+thread_local! {
+    static TEST_TIME: std::cell::Cell<Option<Moment>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+pub(super) struct TestTime(Option<Moment>, std::marker::PhantomData<std::rc::Rc<()>>);
+
+#[cfg(test)]
+impl Drop for TestTime {
+    fn drop(&mut self) { TEST_TIME.with(|time| time.set(self.0)); }
+}
+
+#[cfg(test)]
+pub(super) fn test_clock(at: Moment) -> TestTime {
+    TestTime(TEST_TIME.with(|time| time.replace(Some(at))), std::marker::PhantomData)
+}
+
 const MONTHS: [L; 12] = [L("Январь", "January"), L("Февраль", "February"), L("Март", "March"), L("Апрель", "April"), L("Май", "May"), L("Июнь", "June"), L("Июль", "July"), L("Август", "August"), L("Сентябрь", "September"), L("Октябрь", "October"), L("Ноябрь", "November"), L("Декабрь", "December")];
 const OF: [L; 12] = [L("января", "January"), L("февраля", "February"), L("марта", "March"), L("апреля", "April"), L("мая", "May"), L("июня", "June"), L("июля", "July"), L("августа", "August"), L("сентября", "September"), L("октября", "October"), L("ноября", "November"), L("декабря", "December")];
 const SHORT: [L; 12] = [L("янв", "Jan"), L("февр", "Feb"), L("мар", "Mar"), L("апр", "Apr"), L("мая", "May"), L("июн", "Jun"), L("июл", "Jul"), L("авг", "Aug"), L("сент", "Sep"), L("окт", "Oct"), L("нояб", "Nov"), L("дек", "Dec")];
@@ -55,8 +73,22 @@ pub struct Cell {
 
 impl Moment {
     pub fn now() -> Moment {
+        #[cfg(test)]
+        if let Some(at) = TEST_TIME.with(|time| time.get()) { return at; }
         let t = unsafe { GetLocalTime() };
         Moment { year: t.wYear as i32, month: t.wMonth as i32, day: t.wDay as i32, hour: t.wHour as i32, min: t.wMinute as i32, sec: t.wSecond as i32, ms: t.wMilliseconds as i32 }
+    }
+    #[cfg(test)]
+    pub(super) fn advance(self, elapsed: std::time::Duration) -> Moment {
+        let ms = (self.hour * 3_600_000 + self.min * 60_000 + self.sec * 1000 + self.ms) as u128 + elapsed.as_millis();
+        let day = i32::try_from(ms / 86_400_000).expect("bounded test duration");
+        let mut at = Moment::from(self.number() + day);
+        let ms = (ms % 86_400_000) as i32;
+        at.hour = ms / 3_600_000;
+        at.min = ms / 60_000 % 60;
+        at.sec = ms / 1000 % 60;
+        at.ms = ms % 1000;
+        at
     }
     /// 2026-12-24T01:38:00
     #[cfg(any(debug_assertions, test))]
@@ -137,6 +169,31 @@ impl Moment {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_clock_advances_across_minute_and_year() {
+        let mut at = Moment::of("2026-12-31T23:59:59").unwrap();
+        at.ms = 750;
+        let next = at.advance(std::time::Duration::from_millis(500));
+        assert_eq!((next.year, next.month, next.day, next.hour, next.min, next.sec, next.ms), (2027, 1, 1, 0, 0, 0, 250));
+        let mut at = Moment::of("2026-12-25T14:05:59").unwrap();
+        at.ms = 900;
+        let next = at.advance(std::time::Duration::from_millis(200));
+        assert_eq!((next.hour, next.min, next.sec, next.ms), (14, 6, 0, 100));
+    }
+
+    #[test]
+    fn nested_test_clocks_restore_without_changing_other_tests() {
+        let first = Moment::of("2026-12-25T14:05:56").unwrap();
+        let second = first.advance(std::time::Duration::from_secs(5));
+        let _outer = test_clock(first);
+        assert_eq!(Moment::now(), first);
+        {
+            let _inner = test_clock(second);
+            assert_eq!(Moment::now(), second);
+        }
+        assert_eq!(Moment::now(), first);
+    }
 
     #[test]
     fn dates() {
