@@ -91,7 +91,20 @@ function Wait-Island([int]$ExpectedPid=0,[Diagnostics.Process]$StartedProcess=$n
  throw 'Expected isolated island window did not appear'
 }
 function Start-Island {
- $childEnv=@{ WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = if ($legacy) { "--remote-debugging-port=$port --remote-debugging-address=127.0.0.1" } else { "" } }; $started=Start-Process $exe -PassThru -WindowStyle Hidden -Environment $childEnv
+ # Explicit CreateProcess path: environment overrides must reach WebView2 children.
+ # Do not rely on Start-Process/ShellExecute environment semantics; no global env mutation.
+ $info=[Diagnostics.ProcessStartInfo]::new()
+ $info.FileName=$exe
+ $info.UseShellExecute=$false
+ $info.CreateNoWindow=$true
+ $info.WindowStyle=[Diagnostics.ProcessWindowStyle]::Hidden
+ $debug=if ($legacy) { "--remote-debugging-port=$port --remote-debugging-address=127.0.0.1" } else { '' }
+ $parentHasDebug=([string]$env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS -match '--remote-debugging-port(?:=|\s)')
+ if ($legacy) { $info.Environment['WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS']=$debug }
+ else { [void]$info.Environment.Remove('WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS') }
+ Write-Host "Start isolated app: parentHasRemoteDebugFlag=$parentHasDebug; UseShellExecute=false; childDebugFlags='$debug'; profile unchanged"
+ $started=[Diagnostics.Process]::Start($info)
+ if ($null -eq $started) { throw 'Process.Start did not return an app process' }
  $script:legacyOwnerPid=$started.Id
  $null=$started.Handle
  Wait-Island $started.Id $started
@@ -111,8 +124,33 @@ function Assert-ObservedExit([Diagnostics.Process]$Process,[string]$Phase) {
  if (!$completed -or $null -eq $code -or $code -ne 0) { throw "Non-graceful exit in $Phase; fixture not safe to edit (completed=$completed, code=$code, null=$($null -eq $code))" }
 }
 function Stop-Island($Island) {
+ # Browser shutdown may outlive the native owner. Retain actual handles BEFORE WM_CLOSE;
+ # never copy a still-mutating WebView profile or paper over disappearing temporary files.
+ $browserHandles=@()
+ if ($legacy) {
+  $beforeClose=Get-CompatBrowserSnapshot
+  foreach ($entry in $beforeClose.webviews) {
+   $browser=Get-Process -Id $entry.ProcessId -ErrorAction SilentlyContinue
+   if ($null -eq $browser) { continue } # Already naturally exited since the snapshot.
+   try { $null=$browser.Handle } catch { if ($browser.HasExited) { continue }; throw }
+   $browserHandles+=,$browser
+  }
+ }
  if (![CompatWindow]::PostMessageW($Island.Window,16,[IntPtr]::Zero,[IntPtr]::Zero)) { throw 'WM_CLOSE failed' }
  Assert-ObservedExit $Island.Process 'WM_CLOSE'
+ if ($legacy) {
+  $clock=[Diagnostics.Stopwatch]::StartNew()
+  $deadline=[DateTime]::UtcNow.AddSeconds(30)
+  foreach ($browser in $browserHandles) {
+   $remaining=[int][Math]::Max(0,($deadline-[DateTime]::UtcNow).TotalMilliseconds)
+   if (!$browser.WaitForExit($remaining)) {
+    Write-Host "WebView shutdown timeout: pid=$($browser.Id), retainedPids=$(@($browserHandles | ForEach-Object { $_.Id }) -join ','), elapsedMs=$($clock.ElapsedMilliseconds)"
+    Write-CompatBrowserDiagnostic (Get-CompatBrowserSnapshot) @() 'Owned WebView did not exit naturally within 30s after owner exit'
+    throw 'BLOCKER: WebView profile still live; no force termination, copy or fixture write allowed'
+   }
+  }
+  Write-Host "WebView shutdown complete: retainedPids=$(@($browserHandles | ForEach-Object { $_.Id }) -join ','), elapsedMs=$($clock.ElapsedMilliseconds); safe to copy profile"
+ }
 }
 function Assert-AutostartDisabled {
  if (Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name Ostrovok -ErrorAction SilentlyContinue) { throw 'Unexpected autostart registration' }
@@ -140,6 +178,12 @@ function Write-CompatBrowserDiagnostic($Snapshot,$Targets,[string]$HttpError) {
 }
 function Invoke-LegacyStorage($Expected,[switch]$ReadOnly,[ValidateSet('None','Check','Observe','Install')][string]$CommandPhase='None') {
  # Actual old WebView writes LevelDB. Never count a parser-only fixture as old-client PASS.
+ # Once per startup, expose actual descendant command lines before the HTTP probe.
+ # This distinguishes lost environment flags from HTTP/target selection failures.
+ if (!(Get-Variable -Name cdpLoggedPid -Scope Script -ErrorAction SilentlyContinue) -or $script:cdpLoggedPid -ne $script:legacyOwnerPid) {
+  Write-CompatBrowserDiagnostic (Get-CompatBrowserSnapshot) @() 'Before first CDP request for this startup'
+  $script:cdpLoggedPid=$script:legacyOwnerPid
+ }
  $deadline=[DateTime]::UtcNow.AddSeconds(30); $target=$null; $targets=@(); $lastHttpError=''
  do {
   try {
