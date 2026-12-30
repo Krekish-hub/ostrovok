@@ -3,7 +3,8 @@
 param(
  [Parameter(Mandatory)][ValidateSet('1.1.0','1.2.0','2.0.0','2.19.2')][string]$OldVersion,
  [string]$Setup,
- [switch]$ExerciseAutomatic
+ [switch]$ExerciseAutomatic,
+ [switch]$ExerciseCommand
 )
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
@@ -11,6 +12,8 @@ Set-StrictMode -Version Latest
 if ($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or ![OperatingSystem]::IsWindows()) {
  throw 'Compatibility upgrade requires an ephemeral GitHub-hosted Windows runner; no actions performed'
 }
+if ($ExerciseCommand -and $ExerciseAutomatic) { throw 'ExerciseCommand and ExerciseAutomatic are mutually exclusive' }
+if ($ExerciseCommand -and $OldVersion -ne '1.1.0') { throw 'ExerciseCommand is reviewed only for 1.1.0' }
 if ($ExerciseAutomatic -and $OldVersion -eq '1.1.0') { throw '1.1.0 is command-only; autonomous update is unsupported/untested' }
 if (Get-Process -Name ostrovok -ErrorAction SilentlyContinue) { throw 'Runner must not have another Ostrovok process' }
 $Version='2.19.4'
@@ -89,6 +92,7 @@ function Wait-Island([int]$ExpectedPid=0,[Diagnostics.Process]$StartedProcess=$n
 }
 function Start-Island {
  $childEnv=@{ WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = if ($legacy) { "--remote-debugging-port=$port --remote-debugging-address=127.0.0.1" } else { "" } }; $started=Start-Process $exe -PassThru -WindowStyle Hidden -Environment $childEnv
+ $script:legacyOwnerPid=$started.Id
  $null=$started.Handle
  Wait-Island $started.Id $started
 }
@@ -113,14 +117,45 @@ function Stop-Island($Island) {
 function Assert-AutostartDisabled {
  if (Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name Ostrovok -ErrorAction SilentlyContinue) { throw 'Unexpected autostart registration' }
 }
-function Invoke-LegacyStorage($Expected,[switch]$ReadOnly) {
- # Actual old WebView writes LevelDB. Never count a parser-only fixture as old-client PASS.
- $deadline=[DateTime]::UtcNow.AddSeconds(30); $target=$null
+function Get-CompatBrowserSnapshot {
+ # Ephemeral runner only: record test process descendants, never attach another browser.
+ $all=@(Get-CimInstance Win32_Process)
+ $owners=[Collections.Generic.HashSet[int]]::new()
+ [void]$owners.Add([int]$script:legacyOwnerPid)
  do {
-  try { $targets=Invoke-RestMethod "http://127.0.0.1:$port/json/list" -TimeoutSec 2; $target=@($targets | Where-Object { $_.url -match '^http://island\.localhost(?:/|$)' -and $_.webSocketDebuggerUrl }) | Select-Object -First 1 } catch { $target=$null }
+  $changed=$false
+  foreach ($process in $all) {
+   if ($owners.Contains([int]$process.ParentProcessId) -and $owners.Add([int]$process.ProcessId)) { $changed=$true }
+  }
+ } while ($changed)
+ $webviews=@($all | Where-Object { $_.Name -eq 'msedgewebview2.exe' -and ($owners.Contains([int]$_.ProcessId) -or $_.CommandLine -like "*$lab*") } | Select-Object ProcessId,ParentProcessId,CommandLine)
+ $connections=@(Get-NetTCPConnection -LocalPort $port -ErrorAction SilentlyContinue | Select-Object LocalAddress,LocalPort,RemoteAddress,RemotePort,State,OwningProcess)
+ @{rootPid=$script:legacyOwnerPid;expectedProfile=(Join-Path $data 'EBWebView');port=$port;descendants=@($owners);webviews=$webviews;connections=$connections}
+}
+function Write-CompatBrowserDiagnostic($Snapshot,$Targets,[string]$HttpError) {
+ $details=[ordered]@{lastHttpError=$HttpError;targets=@($Targets | Select-Object id,type,url,title);browser=$Snapshot}
+ $json=$details | ConvertTo-Json -Depth 8
+ Write-Host "CDP diagnostic: $json"
+ Set-Content -LiteralPath (Join-Path $lab 'cdp-diagnostic.json') -Value $json -Encoding utf8NoBOM
+}
+function Invoke-LegacyStorage($Expected,[switch]$ReadOnly,[ValidateSet('None','Check','Observe','Install')][string]$CommandPhase='None') {
+ # Actual old WebView writes LevelDB. Never count a parser-only fixture as old-client PASS.
+ $deadline=[DateTime]::UtcNow.AddSeconds(30); $target=$null; $targets=@(); $lastHttpError=''
+ do {
+  try {
+   $response=Invoke-RestMethod "http://127.0.0.1:$port/json/list" -TimeoutSec 2 -NoProxy
+   $targets=@(foreach ($entry in $response) { $entry })
+   $main=@($targets | Where-Object { $_.type -ceq 'page' -and $_.url -ceq 'http://island.localhost/' -and $_.webSocketDebuggerUrl })
+   if ($main.Count -gt 1) { throw 'Ambiguous exact main target' }
+   $target=if ($main.Count -eq 1) { $main[0] } else { $null }
+  } catch { $lastHttpError=$_.Exception.Message; $target=$null }
   if (!$target) { Start-Sleep -Milliseconds 250 }
  } while (!$target -and [DateTime]::UtcNow -lt $deadline)
- if (!$target) { throw 'BLOCKER: real old WebView localStorage target unavailable; no synthetic importer PASS' }
+ if (!$target) {
+  $snapshot=Get-CompatBrowserSnapshot
+  Write-CompatBrowserDiagnostic $snapshot $targets $lastHttpError
+  throw 'BLOCKER: exact main WebView target unavailable; see cdp-diagnostic.json; no dock/profile fallback'
+ }
  $json=$Expected | ConvertTo-Json -Compress -Depth 10
  # ui-1.1.0: store 391, picked 462/493, S 515, saveTimer/runTimer 680-692.
  # ui-1.2.0: store 432, picked 503/534, S 556, saveTimer/runTimer 858-870.
@@ -128,6 +163,16 @@ function Invoke-LegacyStorage($Expected,[switch]$ReadOnly) {
  # read-only verification after a NEW startup proves disk flush and old-UI consumption.
  $write=if ($ReadOnly) { '' } else { 'for(const [k,v] of Object.entries(m))store.set(k,v);picked=[...m.rings];S.mins=m.mins;S.timer={...m.timer};S.sound=m.sound;if("upd" in S)S.upd=m.upd;saveTimer();runTimer();' }
  $expression="(()=>{const m=$json;if(typeof store==='undefined'||typeof S==='undefined'||typeof picked==='undefined')throw Error('Legacy UI not initialized');$write if(JSON.stringify(picked)!==JSON.stringify(m.rings)||S.mins!==m.mins||JSON.stringify(S.timer)!==JSON.stringify(m.timer)||S.sound!==m.sound)throw Error('Legacy UI cache differs from fixture');return Object.fromEntries(Object.keys(m).map(k=>[k,JSON.parse(localStorage.getItem(k))]));})()"
+ if ($CommandPhase -ne 'None') {
+  # Actual 1.1 handler (ui lines 1117,1129); no dispatchEvent/fake pointer click,
+  # no writes to newer/onUpdate/native responses. Only native can supply newer.
+  $action=switch ($CommandPhase) {
+   'Check' { "if(newer==null)b.onclick();" }
+   'Observe' { '' }
+   'Install' { "if(newer==null||newer.v!=='2.19.4')throw Error('Expected real native 2.19.4 offer');b.onclick();" }
+  }
+  $expression="(()=>{if(typeof newer==='undefined')throw Error('Missing 1.1 update state');const b=document.querySelector('#s-update');if(!b||typeof b.onclick!=='function')throw Error('Missing real update handler');$action return {version:newer==null?null:newer.v};})()"
+ }
  $socket=[Net.WebSockets.ClientWebSocket]::new(); $cancel=[Threading.CancellationTokenSource]::new(10000)
  try {
   $endpoint=[uri]$target.webSocketDebuggerUrl
@@ -149,6 +194,7 @@ function Invoke-LegacyStorage($Expected,[switch]$ReadOnly) {
    } finally { $all.Dispose() }
   } while (!$reply.ContainsKey('id') -or $reply.id -ne 1)
   if ($reply.ContainsKey('error') -or $reply.result.ContainsKey('exceptionDetails') -or !$reply.result.result.ContainsKey('value')) { throw 'Real localStorage write/read failed' }
+  if ($CommandPhase -ne 'None') { return $reply.result.result.value }
   foreach ($key in $Expected.Keys) {
    if (($reply.result.result.value[$key] | ConvertTo-Json -Compress -Depth 10) -cne ($Expected[$key] | ConvertTo-Json -Compress -Depth 10)) { throw "Legacy readback mismatch: $key" }
   }
@@ -218,7 +264,27 @@ $fixtureHashes=@{}; foreach ($name in @('hours.json','clips.json')) { $fixtureHa
 Copy-Item -LiteralPath $data -Destination "$lab/fixtures" -Recurse
 $before=Start-Island
 if ($legacy) { Invoke-LegacyStorage $expected -ReadOnly }
-if ($ExerciseAutomatic) {
+if ($ExerciseCommand) {
+ Remove-NetFirewallRule -DisplayName $rule
+ $deadline=[DateTime]::UtcNow.AddSeconds(300)
+ Write-Host 'COMMAND-ASSISTED 1.1 update via real handler; not physical click or autonomous update'
+ $offer=Invoke-LegacyStorage $expected -CommandPhase Check
+ while ($offer.version -ne $Version -and [DateTime]::UtcNow -lt $deadline) {
+  if ($null -ne $offer.version) { throw "Unexpected native update offer: $($offer.version)" }
+  if ($before.Process.HasExited) { throw 'Old process exited before real native offer' }
+  Start-Sleep -Seconds 1
+  $offer=Invoke-LegacyStorage $expected -CommandPhase Observe
+ }
+ if ($offer.version -ne $Version) { throw 'BLOCKER: native 1.1 check did not offer 2.19.4; no synthetic offer/fallback' }
+ $null=Invoke-LegacyStorage $expected -CommandPhase Install
+ do {
+  try { $installed=(Get-Item $exe).VersionInfo.ProductVersion } catch { $installed=$null }
+  if ($before.Process.HasExited -and $installed -eq $Version) { break }
+  Start-Sleep -Milliseconds 500
+ } while ([DateTime]::UtcNow -lt $deadline)
+ if (!$before.Process.HasExited -or $installed -ne $Version) { throw 'BLOCKER: command-assisted update did not reach 2.19.4 within 300s; no installer fallback' }
+ Assert-ObservedExit $before.Process 'command-assisted-update'
+} elseif ($ExerciseAutomatic) {
  Remove-NetFirewallRule -DisplayName $rule
  # 1.2 requires 180s idle plus a 20s poll; leave bounded runner scheduling margin.
  $deadline=[DateTime]::UtcNow.AddSeconds(300)
@@ -247,4 +313,4 @@ do {
 if ($schema -ne 1) { throw 'Schema migration timeout' }
 Stop-Island $after; Assert-Profile; Assert-AutostartDisabled
 $restarted=Start-Island; Stop-Island $restarted; Assert-Profile; Assert-AutostartDisabled
-Write-Output "PASS installed $OldVersion -> $Version; automatic=$ExerciseAutomatic; real settings, fixtures, schema, autostart, restart. Evidence: $lab"
+Write-Output "PASS installed $OldVersion -> $Version; automatic=$ExerciseAutomatic; commandAssisted=$ExerciseCommand; real settings, fixtures, schema, autostart, restart. Evidence: $lab"

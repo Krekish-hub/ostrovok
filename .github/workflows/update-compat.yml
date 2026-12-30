@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
     inputs:
       automatic:
-        description: "Exercise existing clients' automatic update against the published compatibility feed"
+        description: "Use public feed: automatic for 1.2+, real in-app command for 1.1"
         type: boolean
         default: false
 permissions:
@@ -44,7 +44,8 @@ jobs:
           EXERCISE_AUTOMATIC: ${{ inputs.automatic }}
         run: |
           $automatic = $env:EXERCISE_AUTOMATIC -eq 'true' -and $env:OLD_VERSION -ne '1.1.0'
-          .github/compat-upgrade.ps1 -OldVersion $env:OLD_VERSION -ExerciseAutomatic:$automatic
+          $command = $env:EXERCISE_AUTOMATIC -eq 'true' -and $env:OLD_VERSION -eq '1.1.0'
+          .github/compat-upgrade.ps1 -OldVersion $env:OLD_VERSION -ExerciseAutomatic:$automatic -ExerciseCommand:$command
       - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4
         if: always()
         with:
@@ -52,4 +53,5 @@ jobs:
           path: |
             ${{ runner.temp }}/compat-*/*.log
             ${{ runner.temp }}/compat-*/process-exits.jsonl
+            ${{ runner.temp }}/compat-*/cdp-diagnostic.json
           retention-days: 7
