@@ -10,6 +10,18 @@ mod reel;
 mod scenes;
 pub mod sea;
 pub mod sun;
+mod window_kind;
+
+pub use window_kind::on_desk;
+use window_kind::is_desk;
+
+#[cfg(test)]
+mod window_class_probe;
+
+#[cfg(test)]
+unsafe fn widget_for_test(h: windows::Win32::Foundation::HWND) -> bool {
+    window_kind::is_widget(h)
+}
 
 use crate::log;
 use crate::paint::{ease, Card, Paint};
@@ -211,12 +223,6 @@ unsafe extern "system" fn heard(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESUL
     }
 }
 
-fn class_of(h: HWND) -> String {
-    let mut name = [0u16; 64];
-    let n = unsafe { GetClassNameW(h, &mut name) } as usize;
-    String::from_utf16_lossy(&name[..n])
-}
-
 /// Куда встать: родитель и окно, под которым наше место. Устройство рабочего стола зависит от версии Windows.
 unsafe fn place() -> Option<(HWND, Option<HWND>)> {
     let desk = FindWindowW(w!("Progman"), None).ok()?;
@@ -287,15 +293,6 @@ unsafe fn seen(all: &[RECT], desk: HWND) -> bool {
 thread_local! {
     static OPENED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static DISPLAY_CHANGED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-unsafe fn is_desk(h: HWND, desk: HWND) -> bool {
-    !h.is_invalid() && (GetAncestor(h, GA_ROOT) == desk || on_desk(h))
-}
-
-/// Окно рабочего стола. Питомец гуляет по нему и столом тоже считается: иначе обои под ним замирали бы.
-pub fn on_desk(h: HWND) -> bool {
-    !h.is_invalid() && matches!(class_of(unsafe { GetAncestor(h, GA_ROOT) }).as_str(), "Progman" | "WorkerW" | "OstrovokPal" | "OstrovokWid")
 }
 
 /// Один экран со своей сценой. Прежняя тает поверх новой.
@@ -823,7 +820,7 @@ unsafe fn run(h: HWND, desk: HWND, icons: Option<HWND>, whole: RECT, all: &[RECT
         let over = quiet() || is_desk(under, desk);
         let down = over && !quiet() && GetAsyncKeyState(VK_LBUTTON.0 as i32) as u16 & 0x8000 != 0;
         // нажали на карточку виджета: это ей, а не воде под ней
-        let tap = down && !held && class_of(GetAncestor(under, GA_ROOT)) != "OstrovokWid";
+        let tap = down && !held && !window_kind::is_widget(under);
         held = down || !over;
         for v in &mut show.views {
             let (mut x, mut y) = ((c.x - whole.left - v.at.left) as f32 / v.k, (c.y - whole.top - v.at.top) as f32 / v.k);
