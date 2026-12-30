@@ -106,6 +106,8 @@ function Start-Island {
  $started=[Diagnostics.Process]::Start($info)
  if ($null -eq $started) { throw 'Process.Start did not return an app process' }
  $script:legacyOwnerPid=$started.Id
+ $script:legacyLaunchTrace=[ordered]@{utc=[DateTime]::UtcNow.ToString('o');pid=$started.Id;parentPid=$PID;useShellExecute=$info.UseShellExecute;createNoWindow=$info.CreateNoWindow;parentRemoteFlagPresent=$parentHasDebug;configuredChildDebugArguments=$debug;configuredEnvironmentContainsKey=$info.Environment.ContainsKey('WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS');configuredEnvironmentValueMatches=($info.Environment['WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS'] -ceq $debug);actualNativeChildEnvironmentNotInspected=$true;profileOverride=$false}
+ Write-Host "Launch configuration: $($script:legacyLaunchTrace | ConvertTo-Json -Compress)"
  $null=$started.Handle
  Wait-Island $started.Id $started
 }
@@ -170,8 +172,46 @@ function Get-CompatBrowserSnapshot {
  $connections=@(Get-NetTCPConnection -LocalPort $port -ErrorAction SilentlyContinue | Select-Object LocalAddress,LocalPort,RemoteAddress,RemotePort,State,OwningProcess)
  @{rootPid=$script:legacyOwnerPid;expectedProfile=(Join-Path $data 'EBWebView');port=$port;descendants=@($owners);webviews=$webviews;connections=$connections}
 }
+function Get-CompatWebViewPolicies {
+ # Read only allowlisted policy names; never print arbitrary browser arguments/secrets.
+ $roots=@('Software\Policies\Microsoft\EdgeWebView2','Software\Policies\Microsoft\Edge\WebView2','Software\Policies\Microsoft\Edge')
+ $settings=@('AdditionalBrowserArguments','DeveloperToolsAvailability','RemoteDebuggingAllowed')
+ $records=@()
+ foreach ($hive in @([Microsoft.Win32.RegistryHive]::CurrentUser,[Microsoft.Win32.RegistryHive]::LocalMachine)) {
+  foreach ($view in @([Microsoft.Win32.RegistryView]::Registry64,[Microsoft.Win32.RegistryView]::Registry32)) {
+   $base=$null
+   try {
+    $base=[Microsoft.Win32.RegistryKey]::OpenBaseKey($hive,$view)
+    foreach ($root in $roots) {
+     foreach ($setting in $settings) {
+      foreach ($subkey in @($false,$true)) {
+       $path=if ($subkey) { "$root\$setting" } else { $root }
+       $key=$null
+       try {
+        $key=$base.OpenSubKey($path,$false)
+        if ($null -eq $key) { continue }
+        $names=if ($subkey) { @('*','ostrovok.exe',$exe) } else { @($setting) }
+        foreach ($name in $names) {
+         $value=$key.GetValue($name,$null,[Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+         if ($null -eq $value) { continue }
+         $safe=if ($setting -eq 'AdditionalBrowserArguments') {
+          @{present=$true;remoteDebugFlags=@([regex]::Matches([string]$value,'--remote-debugging-(?:port|address)(?:=|\s+)[A-Za-z0-9.:\[\]-]+') | ForEach-Object Value);otherArgumentsRedacted=$true}
+         } elseif ($value -is [int] -or $value -is [long] -or [string]$value -match '^\d+$') { [string]$value }
+         else { '<present; nonnumeric value redacted>' }
+         $records+=@{hive=[string]$hive;view=[string]$view;path=$path;name=$name;setting=$setting;value=$safe}
+        }
+       } finally { if ($null -ne $key) { $key.Dispose() } }
+      }
+     }
+    }
+   } catch { $records+=@{hive=[string]$hive;view=[string]$view;readError=$_.Exception.GetType().FullName} }
+   finally { if ($null -ne $base) { $base.Dispose() } }
+  }
+ }
+ @{allowlistedValues=$records;absenceDoesNotProveNoEffectivePolicy=$true;registryWrites=$false}
+}
 function Write-CompatBrowserDiagnostic($Snapshot,$Targets,[string]$HttpError) {
- $details=[ordered]@{lastHttpError=$HttpError;targets=@($Targets | Select-Object id,type,url,title);browser=$Snapshot}
+ $details=[ordered]@{lastHttpError=$HttpError;targets=@($Targets | Select-Object id,type,url,title);browser=$Snapshot;launch=$script:legacyLaunchTrace;policies=(Get-CompatWebViewPolicies)}
  $json=$details | ConvertTo-Json -Depth 8
  Write-Host "CDP diagnostic: $json"
  Set-Content -LiteralPath (Join-Path $lab 'cdp-diagnostic.json') -Value $json -Encoding utf8NoBOM

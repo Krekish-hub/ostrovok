@@ -41,7 +41,7 @@ jobs:
       - name: Installed legacy client to current signed release
         env:
           OLD_VERSION: ${{ matrix.old }}
-          EXERCISE_AUTOMATIC: ${{ inputs.automatic }}
+          EXERCISE_AUTOMATIC: ${{ inputs.automatic || github.event_name == 'push' }}
         run: |
           $automatic = $env:EXERCISE_AUTOMATIC -eq 'true' -and $env:OLD_VERSION -ne '1.1.0'
           $command = $env:EXERCISE_AUTOMATIC -eq 'true' -and $env:OLD_VERSION -eq '1.1.0'
