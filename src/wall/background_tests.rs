@@ -119,4 +119,3 @@ fn backgrounds_preserve_two_monitor_pixels_mouse_music_and_fades() {
         assert!(after.views.iter().all(|v| v.old.is_none()), "{id}: old scenes must expire");
     }
 }
-
