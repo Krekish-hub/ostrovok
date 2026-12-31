@@ -359,12 +359,29 @@ struct Sheet {
     put: Option<(Matrix3x2, f32)>,
 }
 
-/// Видеокарта: одна кисть на каждый масштаб экрана и листы.
+/// Общая кисть масштаба. Готовые листы карточек владеют отдельными копиями рисунка.
+struct Brush {
+    paint: Paint,
+    size: (u32, u32),
+    unused: Option<f64>,
+}
+
+/// Масштаб может понадобиться снова при переносе: не выбрасываем кисть сразу.
+fn keep_brush(unused: &mut Option<f64>, needed: bool, now: f64) -> bool {
+    if needed {
+        *unused = None;
+        return true;
+    }
+    now - *unused.get_or_insert(now) < 60.0
+}
+
+/// Видеокарта: одна кисть на каждый нужный масштаб экрана и листы.
 struct Gear {
     stage: IDCompositionDevice,
     screen: IDCompositionTarget,
     pile: Rc<Pile>,
-    paints: Vec<(Paint, (u32, u32))>,
+    paints: Vec<Brush>,
+    swept: f64,
     /// Последней: её отпускаем после всего остального.
     card: Card,
 }
@@ -381,7 +398,7 @@ impl Gear {
                 Ok((stage, screen, root))
             };
             let (stage, screen, root) = make().inspect_err(|_| card.spoil())?;
-            Ok(Gear { stage, screen, pile: Rc::new(Pile { root, stale: Cell::new(false), count: Cell::new(0) }), paints: Vec::new(), card })
+            Ok(Gear { stage, screen, pile: Rc::new(Pile { root, stale: Cell::new(false), count: Cell::new(0) }), paints: Vec::new(), swept: NEVER, card })
         }
     }
 
@@ -391,19 +408,29 @@ impl Gear {
         self.card.trim();
     }
 
+    /// Только при штатном пробуждении и после всех paint/lay: листы и общая видеокарта остаются.
+    fn retire(&mut self, now: f64, needed: impl Fn(f32) -> bool) {
+        if now - self.swept < PEEK {
+            return;
+        }
+        self.swept = now;
+        self.paints.retain_mut(|p| keep_brush(&mut p.unused, needed(p.paint.scale), now));
+    }
+
     /// Кисть под масштаб, на листе которой поместится `size`.
     fn paint(&mut self, scale: f32, size: (u32, u32)) -> Result<&mut Paint> {
-        let n = match self.paints.iter().position(|p| p.0.scale == scale) {
+        let n = match self.paints.iter().position(|p| p.paint.scale == scale) {
             Some(n) => n,
             None => {
                 let mut p = Paint::loose(size, scale, &self.card)?;
                 // кадры здесь редкие и разного размера: о рывках компьютера по ним не судят
                 p.hush = true;
-                self.paints.push((p, size));
+                self.paints.push(Brush { paint: p, size, unused: None });
                 self.paints.len() - 1
             }
         };
-        let (p, had) = &mut self.paints[n];
+        let Brush { paint: p, size: had, unused } = &mut self.paints[n];
+        *unused = None;
         let need = (had.0.max(size.0), had.1.max(size.1));
         if need != *had {
             p.resize(need, scale)?;
@@ -418,7 +445,8 @@ impl Gear {
 
     /// Нарисованное на листе `scale` кладёт на лист композитора.
     fn lay(&self, scale: f32, to: &IDCompositionSurface, size: (u32, u32)) -> Result<()> {
-        let Some((p, _)) = self.paints.iter().find(|p| p.0.scale == scale) else { return Ok(()) };
+        let Some(brush) = self.paints.iter().find(|p| p.paint.scale == scale) else { return Ok(()) };
+        let p = &brush.paint;
         // композитор на это время берёт видеокарту сам, мимо Direct2D
         let _hold = self.card.hold();
         unsafe {
@@ -700,6 +728,13 @@ impl Desk {
             Next::Sleep(2000)
         });
         self.moving = matches!(next, Next::Frames(_));
+        if let Some(g) = &mut self.gear {
+            let (tiles, carry) = (&self.tiles, &self.carry);
+            g.retire(self.now, |scale| {
+                tiles.iter().any(|t| (t.shown || t.gone) && t.screen.scale == scale)
+                    || carry.as_ref().and_then(|c| c.to.as_ref()).is_some_and(|(s, _)| s.scale == scale)
+            });
+        }
         self.tell();
         next
     }
@@ -1788,6 +1823,17 @@ impl Desk {
             "time" => {
                 self.feed.fixed = v["v"].as_str().and_then(crate::bar::when::Moment::of);
             }
+            // Проверкам жизненного цикла: стареет только неиспользуемый кеш, не часы и анимации.
+            "age-brushes" => {
+                if let Some(g) = &mut self.gear {
+                    for p in &mut g.paints {
+                        if let Some(since) = &mut p.unused {
+                            *since -= f64::from(n("v").clamp(0.0, 120.0));
+                        }
+                    }
+                    g.swept = NEVER;
+                }
+            }
             "lvl" => crate::sys::LEVEL.store(n("v") as i32, Ordering::Relaxed),
             "screens" => {
                 let all = v["all"].as_array().map(|l| l.as_slice()).unwrap_or_default();
@@ -1958,8 +2004,77 @@ fn aside() -> Vec<Screen> {
 }
 
 #[cfg(test)]
+mod cache_probe;
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unused_scale_has_a_grace_period() {
+        let mut unused = None;
+        assert!(keep_brush(&mut unused, true, 0.0));
+        assert!(keep_brush(&mut unused, false, 1000.0), "срок начинается с исчезновения спроса, не с прошлого рисунка");
+        assert!(keep_brush(&mut unused, false, 1059.999));
+        assert!(!keep_brush(&mut unused, false, 1060.0));
+    }
+
+    #[test]
+    fn returning_scale_cancels_retirement() {
+        let mut unused = None;
+        assert!(keep_brush(&mut unused, false, 10.0));
+        assert!(keep_brush(&mut unused, true, 70.0), "видимая карточка или место переноса важнее истечения срока");
+        assert_eq!(unused, None);
+        assert!(keep_brush(&mut unused, true, 1000.0), "неподвижная карточка сохраняет кисть");
+        assert!(keep_brush(&mut unused, false, 2000.0));
+        assert!(!keep_brush(&mut unused, false, 2060.0));
+    }
+
+    /// Настоящие кисти и листы DirectComposition, но окно никогда не показываем.
+    #[test]
+    fn retired_scale_rebuilds_without_dropping_sheets() {
+        struct Hidden(HWND);
+        impl std::ops::Drop for Hidden {
+            fn drop(&mut self) { let _ = unsafe { DestroyWindow(self.0) }; }
+        }
+        let hidden = Hidden(unsafe {
+            CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                w!("STATIC"), w!("widget cache test"), WS_POPUP, -32000, -32000, 64, 64,
+                None, None, Some(GetModuleHandleW(None).unwrap().into()), None).unwrap()
+        });
+        assert!(!unsafe { IsWindowVisible(hidden.0) }.as_bool());
+        let mut g = Gear::new(hidden.0).unwrap();
+        let sheets = [g.sheet((96, 96), 1.5, true).unwrap(), g.sheet((64, 64), 1.0, true).unwrap()];
+        let draw = |g: &mut Gear, scale: f32, size| {
+            let p = g.paint(scale, size).unwrap();
+            p.begin();
+            p.fill(r(0.0, 0.0, 64.0, 64.0), 0.0, 0x182838FF);
+            p.fill(r(8.0, 8.0, 40.0, 40.0), 4.0, 0xE0B060FF);
+            p.end().unwrap();
+            p.dots()
+        };
+        let before = draw(&mut g, 1.5, (96, 96));
+        assert!(before.iter().any(|p| *p != before[0]), "проверяем рисунок, а не два пустых кадра");
+        g.lay(1.5, &sheets[0].face, sheets[0].size).unwrap();
+        draw(&mut g, 1.0, (64, 64));
+        g.lay(1.0, &sheets[1].face, sheets[1].size).unwrap();
+        unsafe { g.stage.Commit().unwrap() };
+        let bytes = |g: &Gear| g.paints.iter().map(|p| u64::from(p.size.0) * u64::from(p.size.1) * 4).sum::<u64>();
+        assert_eq!((g.paints.len(), bytes(&g)), (2, 53248));
+        g.retire(10.0, |k| k == 1.0);
+        g.retire(69.0, |k| k == 1.0);
+        assert_eq!(g.paints.len(), 2, "перенос обратно ещё не требует новой кисти");
+        g.retire(71.0, |k| k == 1.0);
+        assert_eq!((g.paints.len(), bytes(&g), g.pile.count.get()), (1, 16384, 2));
+        assert!(!g.pile.stale.get(), "готовые листы не удалялись");
+        let after = draw(&mut g, 1.5, (96, 96));
+        assert_eq!(after, before, "кисть заново рисует те же пиксели");
+        g.lay(1.5, &sheets[0].face, sheets[0].size).unwrap();
+        unsafe { g.stage.Commit().unwrap() };
+        g.retire(1000.0, |_| true);
+        assert_eq!((g.paints.len(), g.pile.count.get()), (2, 2));
+        println!("widget_scale_cache target bytes: 53248 -> 16384; brushes 2 -> 1 -> 2; sheets 2 -> 2; rebuilt pixels identical; not resident VRAM/FPS");
+    }
 
     /// Модуль включили позже, чем пришёл прогноз: карточка обязана его знать.
     #[test]

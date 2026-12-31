@@ -98,6 +98,15 @@ jobs:
       - name: Start menu entry point
         timeout-minutes: 3
         run: .github/start-entry.ps1
+      - name: Widget scale cache entry point
+        timeout-minutes: 3
+        run: .github/widget-entry.ps1
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4
+        if: always()
+        with:
+          name: widget-entry
+          path: ${{ runner.temp }}/widget-entry-*/*.json
+          retention-days: 7
       - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4
         if: always()
         with:
