@@ -265,3 +265,132 @@ fn hidden_cover_memory() {
     println!("{}", json!({"probe":"hidden_cover_memory", "mode":mode, "software":software,
         "before":before, "after":after, "reopen":reopen, "sleep":sleep}));
 }
+
+#[test]
+#[ignore = "early fullscreen sleep; run baseline and fixed in fresh processes"]
+fn early_sleep_memory() {
+    use windows::core::Interface;
+    use windows::Win32::Graphics::Dxgi::*;
+    use windows::Win32::System::ProcessStatus::*;
+    use windows::Win32::System::Threading::GetCurrentProcess;
+
+    let mode = std::env::var("OSTROVOK_COVER_MODE").expect("baseline or fixed");
+    assert!(matches!(mode.as_str(), "baseline" | "fixed"));
+    struct Hidden(HWND);
+    impl std::ops::Drop for Hidden {
+        fn drop(&mut self) { let _ = unsafe { DestroyWindow(self.0) }; }
+    }
+    let hidden = Hidden(unsafe {
+        CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            w!("STATIC"), w!("synthetic cover probe"), WS_POPUP, -32000, -32000, 64, 64,
+            None, None, Some(GetModuleHandleW(None).unwrap().into()), None).unwrap()
+    });
+    assert!(!unsafe { IsWindowVisible(hidden.0) }.as_bool());
+    let mut d = fixture(4);
+    d.gear = Some(Gear::new(hidden.0).unwrap());
+    // Keep only the adapter for sampling after drop_gear, not a device or canvas.
+    let adapter = unsafe {
+        d.gear.as_ref().unwrap().card.bare().0.cast::<IDXGIDevice>().unwrap().GetAdapter().unwrap()
+    };
+    let software = unsafe {
+        adapter.cast::<IDXGIAdapter1>().unwrap().GetDesc1().unwrap().Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 != 0
+    };
+    let usage = |segment| -> Option<u64> {
+        let mut info = DXGI_QUERY_VIDEO_MEMORY_INFO::default();
+        unsafe { adapter.cast::<IDXGIAdapter3>().ok()?.QueryVideoMemoryInfo(0, segment, &mut info).ok()?; }
+        Some(info.CurrentUsage)
+    };
+    let old = d.feed.cover.as_ref().unwrap().weak();
+    let sample = |desk: &Desk| {
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        let mut m = PROCESS_MEMORY_COUNTERS_EX { cb: std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32, ..Default::default() };
+        unsafe { GetProcessMemoryInfo(GetCurrentProcess(), &mut m as *mut _ as *mut PROCESS_MEMORY_COUNTERS, m.cb).unwrap(); }
+        let retained = desk.tiles.iter().filter(|t| t.face.old.is_some()).count();
+        assert_eq!(old.strong_count(), retained);
+        (m.PrivateUsage, m.WorkingSetSize, usage(DXGI_MEMORY_SEGMENT_GROUP_LOCAL),
+            usage(DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL), retained, old.upgrade().map_or(0, |pic| pic.0.len()))
+    };
+
+    // One 256 px cover per tile on the same Direct2D device. No flush or trim.
+    let (w, h) = Size::S.wh();
+    let scale = 256.0 / w;
+    let side = ((w + AIR * 2.0) * scale).ceil() as u32;
+    let draw = |desk: &mut Desk, fading: bool| {
+        let p = desk.gear.as_mut().unwrap().paint(scale, (side, side)).unwrap();
+        let a = r(AIR, AIR, w, h);
+        for tile in &mut desk.tiles {
+            assert!(tile.shown);
+            if fading {
+                let bitmap = tile.face.old.as_mut().unwrap().at(p, w).unwrap();
+                let size = unsafe { bitmap.GetPixelSize() };
+                assert_eq!((size.width, size.height), (256, 256));
+            }
+            p.begin();
+            tile.face.draw(&mut Pen {
+                p, f: &mut desk.feed, t: tile.tone.1, now: desk.now, still: false, size: Size::S, face: 0, a, shell: a,
+            }, Kind::Tune);
+            p.end().unwrap();
+        }
+        let frame = p.dots();
+        frame[((side / 2) * side + side / 2) as usize]
+    };
+
+    let red = draw(&mut d, false);
+    assert!(red[2] > red[0]);
+    d.dressed(Some(cover(BLUE)));
+    d.now = 0.1;
+    let mid = draw(&mut d, true);
+    let blue = d.feed.cover.as_ref().unwrap().weak();
+    let baseline = mode == "baseline";
+    // Stack slots are reserved in both runs. Moving a Cover preserves its COM references.
+    let mut held: [Option<Cover>; 4] = std::array::from_fn(|_| None);
+    assert_eq!(d.tiles.len(), held.len());
+    // Warm both DXGI queries before sampling. Serialize only after the measured interval.
+    let _ = usage(DXGI_MEMORY_SEGMENT_GROUP_LOCAL);
+    let _ = usage(DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL);
+    let before = sample(&d);
+    assert_eq!((before.4, before.5), (4, 256 * 256 * 4));
+
+    d.covered = true;
+    d.asleep = true;
+    if baseline {
+        for (slot, tile) in held.iter_mut().zip(&mut d.tiles) {
+            *slot = tile.face.old.take();
+        }
+    }
+    d.drop_gear();
+    for (slot, tile) in held.iter_mut().zip(&mut d.tiles) {
+        if baseline { tile.face.old = slot.take(); }
+        tile.shown = false;
+    }
+    let after = sample(&d);
+    assert_eq!(d.now, 0.1);
+    assert!(d.gear.is_none());
+    assert_eq!((after.4, after.5), if baseline { (4, 256 * 256 * 4) } else { (0, 0) });
+    assert_eq!(old.upgrade().is_some(), baseline);
+    assert!(blue.ptr_eq(&d.feed.cover.as_ref().unwrap().weak()));
+
+    d.now = 1.0;
+    d.covered = false;
+    d.asleep = false;
+    for tile in &mut d.tiles { tile.shown = true; }
+    d.clock();
+    assert!(old.upgrade().is_none());
+    d.gear = Some(Gear::new(hidden.0).unwrap());
+    let current = draw(&mut d, false);
+    assert!(current[0] > current[2] && current != mid, "blue cover must be repainted after wake");
+    assert!(blue.ptr_eq(&d.feed.cover.as_ref().unwrap().weak()));
+    let reopen = sample(&d);
+    assert!(!unsafe { IsWindowVisible(hidden.0) }.as_bool());
+
+    let report = |(private, working, local, nonlocal, retained, raw): (usize, usize, Option<u64>, Option<u64>, usize, usize)| {
+        json!({
+            "private_bytes": private, "working_set": working,
+            "dxgi_local_bytes": local, "dxgi_nonlocal_bytes": nonlocal,
+            "old_covers": retained, "shared_raw_bytes": raw,
+            "logical_old_bitmap_bytes": retained * 256 * 256 * 4
+        })
+    };
+    println!("{}", json!({"probe":"early_sleep_memory", "mode":mode, "software":software,
+        "before":report(before), "after":report(after), "reopen":report(reopen)}));
+}
