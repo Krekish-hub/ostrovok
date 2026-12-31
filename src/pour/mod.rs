@@ -9,6 +9,8 @@
 mod lens;
 mod mesh;
 mod veil;
+#[cfg(test)]
+mod ready_smoke;
 
 use crate::{bar, dock, log};
 use lens::Lens;
@@ -931,7 +933,7 @@ mod tests {
 
     static DOCK: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
 
-    fn away(_: isize) -> Option<Mark> {
+    pub(super) fn away(_: isize) -> Option<Mark> {
         Some(Mark { icon: rc(-5300, 984, -5256, 996), over: DOCK.load(Ordering::Relaxed), screen: rc(-6200, 0, -4280, 1080) })
     }
 
@@ -947,12 +949,12 @@ mod tests {
         std::env::var_os("OSTROVOK_DOCK").map(|_| crate::paint::Card::wake().unwrap())
     }
 
-    fn quietly(h: HWND) {
+    pub(super) fn quietly(h: HWND) {
         let _ = unsafe { ShowWindowAsync(h, SW_SHOWNOACTIVATE) };
     }
 
     /// Чужое окно в своём потоке: сворачивается и возвращается, никого не трогая.
-    fn other(kind: WINDOW_EX_STYLE) -> (HWND, u32) {
+    pub(super) fn other(kind: WINDOW_EX_STYLE) -> (HWND, u32) {
         let (tell, told) = std::sync::mpsc::channel();
         std::thread::spawn(move || unsafe {
             SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);

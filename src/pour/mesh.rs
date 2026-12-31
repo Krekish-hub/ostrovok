@@ -22,6 +22,7 @@ pub struct Spot {
 
 /// Строк в сетке. Края между строками прямые, при таком шаге изгиб уже не отличить от плавного.
 const ROWS: usize = 72;
+const VERTICES: usize = ROWS * 2 + 6;
 /// Запас вокруг картинки под тень.
 const PAD: f32 = 56.0;
 
@@ -69,7 +70,7 @@ fn points(win: Spot, to: Spot, t: f32) -> Vec<Point> {
         let e = [l, r, top, low];
         [Point { p: [l - PAD, y], e, v }, Point { p: [r + PAD, y], e, v }]
     };
-    let mut all = Vec::with_capacity(ROWS * 2 + 6);
+    let mut all = Vec::with_capacity(VERTICES);
     all.extend(row(top - PAD, 0.0));
     for i in 0..=ROWS {
         let v = i as f32 / ROWS as f32;
@@ -229,6 +230,11 @@ pub struct Mesh {
     form: ID3D11InputLayout,
     list: ID3D11Buffer,
     look: ID3D11Buffer,
+    // Содержимое собственных буферов сохраняется и после снятия привязок ClearState.
+    geometry: Cell<Option<(Spot, Spot, f32)>>,
+    uploaded_look: Cell<Option<[f32; 8]>>,
+    #[cfg(test)]
+    uploads: Cell<[u64; 2]>,
     soft: ID3D11SamplerState,
     mix: ID3D11BlendState,
     flat: ID3D11RasterizerState,
@@ -254,7 +260,7 @@ impl Mesh {
             let parts = [part(s!("POSITION"), 0, DXGI_FORMAT_R32G32_FLOAT, 0), part(s!("TEXCOORD"), 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 8), part(s!("TEXCOORD"), 1, DXGI_FORMAT_R32_FLOAT, 24)];
             d.CreateInputLayout(&parts, code_v, Some(&mut form))?;
             let room = |bytes: usize, kind: D3D11_BIND_FLAG| D3D11_BUFFER_DESC { ByteWidth: bytes as u32, Usage: D3D11_USAGE_DYNAMIC, BindFlags: kind.0 as u32, CPUAccessFlags: D3D11_CPU_ACCESS_WRITE.0 as u32, ..Default::default() };
-            d.CreateBuffer(&room((ROWS * 2 + 6) * size_of::<Point>(), D3D11_BIND_VERTEX_BUFFER), None, Some(&mut list))?;
+            d.CreateBuffer(&room(VERTICES * size_of::<Point>(), D3D11_BIND_VERTEX_BUFFER), None, Some(&mut list))?;
             d.CreateBuffer(&room(size_of::<Look>(), D3D11_BIND_CONSTANT_BUFFER), None, Some(&mut look))?;
             let clamp = D3D11_TEXTURE_ADDRESS_CLAMP;
             d.CreateSamplerState(&D3D11_SAMPLER_DESC { Filter: D3D11_FILTER_ANISOTROPIC, AddressU: clamp, AddressV: clamp, AddressW: clamp, MaxAnisotropy: 8, MaxLOD: f32::MAX, ..Default::default() }, Some(&mut soft))?;
@@ -283,6 +289,10 @@ impl Mesh {
                 form: form.ok_or_else(e)?,
                 list: list.ok_or_else(e)?,
                 look: look.ok_or_else(e)?,
+                geometry: Cell::new(None),
+                uploaded_look: Cell::new(None),
+                #[cfg(test)]
+                uploads: Cell::new([0; 2]),
                 soft: soft.ok_or_else(e)?,
                 mix: mix.ok_or_else(e)?,
                 flat: flat.ok_or_else(e)?,
@@ -392,13 +402,28 @@ impl Mesh {
     /// Кадр: `t` от 0 (окно на месте) до 1 (всё в значке). `k`: масштаб экрана. `shade`: с тенью; пока картинка лежит под самим окном, тень у него своя.
     pub fn draw(&self, win: Spot, to: Spot, t: f32, fade: f32, k: f32, shade: bool) -> Result<()> {
         let Some((_, pic, _)) = &self.pic else { return Err(E_FAIL.into()) };
-        let all = points(win, to, t);
+        let key = (win, to, t);
+        let changed = (self.geometry.get() != Some(key)).then(|| points(win, to, t));
         self.wait();
         let _turn = self.gpu.turn();
-        self.fill(&self.list, &all)?;
+        if let Some(all) = changed {
+            debug_assert_eq!(all.len(), VERTICES);
+            self.geometry.set(None);
+            self.fill(&self.list, &all)?;
+            self.geometry.set(Some(key));
+            #[cfg(test)]
+            { let mut n = self.uploads.get(); n[0] += 1; self.uploads.set(n); }
+        }
         let calm = 1.0 - ease(t / 0.35);
         let look = Look { size: [self.size.0 as f32, self.size.1 as f32], shade: if shade { 0.26 } else { 0.0 }, fade, round: 0.0, blur: (5.0 + 11.0 * calm) * k, none: [0.0; 2] };
-        self.fill(&self.look, &[look.size[0], look.size[1], look.shade, look.fade, look.round, look.blur, look.none[0], look.none[1]])?;
+        let values = [look.size[0], look.size[1], look.shade, look.fade, look.round, look.blur, look.none[0], look.none[1]];
+        if self.uploaded_look.get() != Some(values) {
+            self.uploaded_look.set(None);
+            self.fill(&self.look, &values)?;
+            self.uploaded_look.set(Some(values));
+            #[cfg(test)]
+            { let mut n = self.uploads.get(); n[1] += 1; self.uploads.set(n); }
+        }
         unsafe {
             let c = &self.gpu.c;
             let view = self.view.as_ref().ok_or(E_FAIL)?;
@@ -416,7 +441,7 @@ impl Mesh {
             c.PSSetConstantBuffers(0, Some(&[Some(self.look.clone())]));
             c.PSSetSamplers(0, Some(&[Some(self.soft.clone())]));
             c.PSSetShaderResources(0, Some(&[Some(pic.clone())]));
-            c.Draw(all.len() as u32, 0);
+            c.Draw(VERTICES as u32, 0);
             // экрана уже дождались, поэтому показ не ждёт ничего
             let done = self.show.as_ref().map_or(Ok(()), Show::present);
             c.ClearState(); // иначе картинка окна и лист остались бы за нами
@@ -424,6 +449,9 @@ impl Mesh {
         }
     }
 }
+
+#[cfg(test)]
+mod ready_probe;
 
 #[cfg(test)]
 mod tests {
@@ -442,6 +470,66 @@ mod tests {
         let (top, low, a, b) = ends(1.0);
         assert!((top - 1000.0).abs() < 0.01 && (low - 1010.0).abs() < 0.01);
         assert!((a.0 - 900.0).abs() < 0.01 && (a.1 - 944.0).abs() < 0.01 && a == b);
+    }
+
+    #[test]
+    fn vertex_count_matches_buffer() {
+        for t in [0.0, 0.15, 0.5, 0.98, 1.0] {
+            assert_eq!(points(WIN, TO, t).len(), VERTICES);
+        }
+    }
+
+    #[test]
+    fn cached_buffers_match_full_uploads() {
+        let _card = Card::wake().unwrap();
+        let mut m = Mesh::ready(None, (320, 240), Gpu::wake().unwrap()).unwrap();
+        let texture = |color: [u8; 4]| {
+            let dots = [color; 100 * 80];
+            let desc = D3D11_TEXTURE2D_DESC {
+                Width: 100, Height: 80, MipLevels: 1, ArraySize: 1,
+                Format: DXGI_FORMAT_B8G8R8A8_UNORM, SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32, ..Default::default()
+            };
+            let data = D3D11_SUBRESOURCE_DATA { pSysMem: dots.as_ptr() as _, SysMemPitch: 400, SysMemSlicePitch: 0 };
+            let mut pic = None;
+            unsafe { m.gpu.d.CreateTexture2D(&desc, Some(&data), Some(&mut pic)).unwrap() };
+            pic.unwrap()
+        };
+        let pics = [texture([40, 90, 200, 255]), texture([220, 200, 30, 255])];
+        let win = Spot { l: 110.0, t: 20.0, r: 210.0, b: 100.0 };
+        let to = Spot { l: 60.0, t: 220.0, r: 90.0, b: 228.0 };
+        let mut check = |size, src: usize, w, dst, t, fade, k, shade| {
+            m.resize(size).unwrap();
+            m.take(&pics[src], (100, 80)).unwrap();
+            let render = || {
+                m.draw(w, dst, t, fade, k, shade).unwrap();
+                let _hold = m.gpu.hold();
+                super::super::lens::read(&m.gpu.d, m.leaf.as_ref().unwrap()).unwrap().0
+            };
+            let cached = render();
+            assert_eq!(m.geometry.get(), Some((w, dst, t)));
+            assert!(m.uploaded_look.get().is_some());
+            m.geometry.set(None);
+            m.uploaded_look.set(None);
+            assert!(cached == render(), "кадр отличается при повторной загрузке буферов");
+            cached
+        };
+        let size = (320, 240);
+        let first = check(size, 0, win, to, 0.0, 1.0, 1.0, false);
+        assert!(first.iter().any(|&c| c != 0));
+        assert!(first == check(size, 0, win, to, 0.0, 1.0, 1.0, false));
+        assert!(first != check(size, 1, win, to, 0.0, 1.0, 1.0, false));
+        for t in [0.15, 0.4, 0.75, 1.0, 0.5] {
+            check(size, 1, win, to, t, 1.0, 1.0, false);
+        }
+        let moved = Spot { l: 90.0, ..win };
+        let dest = Spot { r: 120.0, ..to };
+        check(size, 1, moved, to, 0.5, 1.0, 1.0, false);
+        check(size, 1, moved, dest, 0.5, 1.0, 1.0, false);
+        check(size, 1, moved, dest, 0.5, 0.6, 1.0, false);
+        check(size, 1, moved, dest, 0.5, 0.6, 1.5, false);
+        check(size, 1, moved, dest, 0.5, 0.6, 1.5, true);
+        check((384, 256), 1, moved, dest, 0.5, 0.6, 1.5, true);
     }
 
     /// Течёт на общей видеокарте, а рядом рисуют остальные окна: ни у кого картинка от этого не меняется.

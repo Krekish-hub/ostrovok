@@ -26,6 +26,15 @@ jobs:
           mkdir $env:OSTROVOK_FILM | Out-Null
           cargo test --release --locked
           if ($LASTEXITCODE) { exit 1 }
+      - name: Dock preparation lifecycle
+        timeout-minutes: 5
+        run: |
+          $env:OSTROVOK_PLAIN = 1
+          cargo test --release --locked -- --ignored --exact pour::ready_smoke::dock_preparation_lifecycle --nocapture --test-threads=1 2>&1 | Tee-Object -Variable own
+          if ($LASTEXITCODE -or ($own -join "`n") -notmatch 'test result: ok\. 1 passed; 0 failed') { exit 1 }
+          $env:OSTROVOK_DOCK = 1
+          cargo test --release --locked -- --ignored --exact pour::ready_smoke::dock_preparation_lifecycle --nocapture --test-threads=1 2>&1 | Tee-Object -Variable shared
+          if ($LASTEXITCODE -or ($shared -join "`n") -notmatch 'test result: ok\. 1 passed; 0 failed') { exit 1 }
       # «[службы]» в сообщении коммита: спросить настоящие cbr.ru и Open-Meteo, не сменился ли у них ответ.
       # Уходят только общий адрес списка курсов и центр Москвы
       - name: Живые ответы
