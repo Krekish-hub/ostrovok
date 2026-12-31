@@ -42,6 +42,11 @@ impl Cover {
         Cover { pic: self.pic.clone(), tone: self.tone, bmp: HashMap::new() }
     }
 
+    #[cfg(test)]
+    pub fn weak(&self) -> std::sync::Weak<(Vec<u8>, u32, u32)> {
+        std::sync::Arc::downgrade(&self.pic)
+    }
+
     pub fn fresh(&mut self) {
         self.bmp.clear();
     }

@@ -1047,6 +1047,7 @@ impl Desk {
     fn drop_gear(&mut self) {
         for t in &mut self.tiles {
             (t.sheet, t.dirty) = (None, true);
+            t.face.old = None;
         }
         if let Some(c) = &mut self.carry {
             c.nest = None;
@@ -1187,7 +1188,14 @@ impl Desk {
         let now = self.feed.time();
         let unix = unix();
         let secs = |ms: f64| (ms / 1000.0).ceil() as i64;
-        for t in self.tiles.iter_mut().filter(|t| t.shown && !t.gone) {
+        for t in &mut self.tiles {
+            // Hidden tiles do not draw, but their completed cover transition still expires.
+            if t.face.old.is_some() && self.now > t.face.turn + 0.7 {
+                t.face.old = None;
+            }
+            if !t.shown || t.gone {
+                continue;
+            }
             let stamp = match t.slot.kind {
                 Kind::Clock => Stamp(now.number() as i64, (now.hour * 60 + now.min) as i64),
                 Kind::Month => Stamp(now.number() as i64, 0),
@@ -1203,9 +1211,6 @@ impl Desk {
                 t.back = None;
                 (t.face.by, t.face.day, t.face.app) = (0, None, None);
                 (t.face.turn, t.dirty) = (self.now, true);
-            }
-            if t.face.old.is_some() && self.now > t.face.turn + 0.7 {
-                t.face.old = None;
             }
         }
     }
@@ -1870,6 +1875,7 @@ impl Desk {
             one["pick"] = json!([t.face.day, t.face.app]);
             one["icons"] = json!(spent::place(t.slot.kind).map(|n| spent::bare(&self.feed, n).len()));
             one["bars"] = json!(t.face.bars);
+            one["cover_old"] = json!(t.face.old.is_some());
             // обои и питомец должны принимать карточку за рабочий стол
             one["desk"] = json!(on_desk(under((a.left + a.right) / 2, (a.top + a.bottom) / 2)));
             one["hits"] = t.face.ui.hits.iter().map(|h| json!([h.1 .1, h.1 .2])).collect();
@@ -1979,3 +1985,7 @@ mod tests {
         assert_eq!(after(&[say("net"), ok]), Some(5));
     }
 }
+
+#[cfg(test)]
+#[path = "hidden_cover_tests.rs"]
+mod hidden_cover_tests;
