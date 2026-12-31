@@ -12,6 +12,7 @@ $baseline = switch ($Version) {
     '2.19.6' { @{ Version='2.19.5'; Sha='C9393F69D65DD676CD3B9A6BB3ECB52261BD4F27617B54BFAB50D7561D3AD0D2' } }
     '2.19.7' { @{ Version='2.19.6'; Sha='BEEF6DB8A958CFBF758CBCA56932B2184B1DD6907EFF613A6A083B44D990CE6E' } }
     '2.19.8' { @{ Version='2.19.7'; Sha='E3340000A9589E9E3EBDD87988C74E54325FB25CB8C8920722815579CA610890' } }
+    '2.19.9' { @{ Version='2.19.8'; Sha='C6B9F73E5344516A81BCC3DD340954B4C26D149C288A7FA7E110E4E817FBDF19' } }
     default { throw 'Review this migration scenario before using another version' }
 }
 $previous = $baseline.Version

@@ -351,14 +351,7 @@ impl View {
                 }
                 In::Say(v) if v["t"] == "mood" => self.mood(v["busy"] == true, v["music"] == true),
                 In::Say(v) => self.heard(v),
-                In::Pics(list) => {
-                    let fresh = !self.calm && self.recast.elapsed() < super::PROOF;
-                    for (key, pics) in list.into_iter().filter(|l| !l.1.is_empty()) {
-                        let was = self.icons.get(&key).filter(|_| fresh).and_then(|i| i.bmp.last().cloned());
-                        self.icons.insert(key, super::Icon { pics, bmp: Vec::new(), was, seen: 0.0 });
-                    }
-                    self.live = true;
-                }
+                In::Pics(list) => self.receive_icons(list),
                 In::Tray(list) => self.marks(list),
                 In::Sign(h, s) => self.sign(h, s),
                 In::Files(key, list, total, fresh) => self.filed(key, list, total, fresh),

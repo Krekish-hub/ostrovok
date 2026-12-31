@@ -17,6 +17,11 @@ mod draw;
 #[cfg(test)]
 mod film;
 mod folder;
+mod icon_cache;
+#[cfg(test)]
+mod icon_cache_probe;
+#[cfg(test)]
+mod icon_cache_film;
 mod pic;
 mod tile;
 mod signs;
@@ -493,6 +498,7 @@ struct View {
     /// Переезжаем на другой экран.
     gone: bool,
     icons: HashMap<String, Icon>,
+    icon_cold: std::collections::VecDeque<String>,
     /// Каким программам значок уже просили: две стороны и форма.
     asked: HashMap<String, [u32; 3]>,
 
@@ -597,7 +603,7 @@ impl View {
         let mut v = View {
             h, shown: false, solid: false, room: None, panes: Vec::new(), pane_k: 1.0, rear: HWND::default(), stale: Vec::new(),
             act, p: None, w: 1500.0, tall: 520.0, z: 0.8, spot, calm, hide: true, grow: GROWS[2], tint: [0x17171bf2, 0x060608f2], blue: 0x6ea8ffff, fill: 0x3b82f6ff, card: 0x0f0f12fa, dye: (1.0, [0; 5], [0; 5]), keep: Value::Null,
-            names: HashMap::new(), pins: Vec::new(), run: Vec::new(), alive: HashSet::new(), ours: HashSet::new(), scent: (0, false), aside: Vec::new(), strip: false, bare: false, off: Vec::new(), tile: None, recast: now - PROOF, night: night(), front: 0, signs: HashMap::new(), lively: true, stacks: Vec::new(), files: HashMap::new(), fan: Default::default(), groups: HashMap::new(), group: String::new(), into: None, near: None, snow: Default::default(), walk: Default::default(), line: Default::default(), slow: false, zero: now, lang: String::new(), ready: false, gone: false, icons: HashMap::new(), asked: HashMap::new(),
+            names: HashMap::new(), pins: Vec::new(), run: Vec::new(), alive: HashSet::new(), ours: HashSet::new(), scent: (0, false), aside: Vec::new(), strip: false, bare: false, off: Vec::new(), tile: None, recast: now - PROOF, night: night(), front: 0, signs: HashMap::new(), lively: true, stacks: Vec::new(), files: HashMap::new(), fan: Default::default(), groups: HashMap::new(), group: String::new(), into: None, near: None, snow: Default::default(), walk: Default::default(), line: Default::default(), slow: false, zero: now, lang: String::new(), ready: false, gone: false, icons: HashMap::new(), icon_cold: Default::default(), asked: HashMap::new(),
             items: Vec::new(), order: Vec::new(), born: 0, left: 0.0, width: 0.0, left0: 0.0, width0: 0.0, tight: 1.0,
             over: false, mouse: None, at: (-1.0, -1.0), eye: None, wake: 0.0, drag: None, press: None, hot: None, warm: HashMap::new(), firm: HashMap::new(), hits: Vec::new(),
             up: false, slide: Glide::at(0.0), probe: None, held: None, area: [0; 4],
@@ -877,6 +883,7 @@ impl View {
                 self.asked.insert(k, sides);
             }
         }
+        self.trim_icons();
         self.piles();
         self.mark();
         if swapped {
@@ -970,10 +977,7 @@ impl View {
         let many = self.items.len();
         self.items.retain(|i| !i.gone || i.a >= 0.01);
         if self.items.len() < many {
-            // программу закрыли: точки её значка ещё пригодятся, а место на видеокарте нет
-            let View { items, groups, icons, .. } = self;
-            let here = |k: &String| items.iter().any(|i| i.key == *k) || groups.values().any(|g| g.contains(k));
-            icons.iter_mut().filter(|(k, _)| !here(k)).for_each(|(_, i)| i.bmp.clear());
+            self.trim_icons();
         }
         self.layout();
         // без увеличения значок под курсором просто приподнимается
@@ -1034,12 +1038,18 @@ impl View {
         } else {
             moving |= self.slide.go(up, dt, if self.up { 14.0 } else { 17.0 });
         }
+        let mut closed = false;
         for (l, to) in self.leaf.iter_mut().zip(self.at_x) {
+            let fading = !l.on && l.k.x > 0.0;
             if calm {
                 (l.k, l.x) = (Glide::at(l.on as u8 as f32), Glide::at(to));
             } else {
                 moving |= l.k.go(l.on as u8 as f32, dt, if l.on { 24.0 } else { 30.0 }) | l.x.go(to, dt, 22.0);
             }
+            closed |= fading && l.k.x <= 0.0;
+        }
+        if closed {
+            self.trim_icons();
         }
         for (n, on) in [self.q.radio[0], self.q.radio[1], self.q.wire].into_iter().enumerate() {
             let to = (on == Some(true)) as u8 as f32;
