@@ -209,8 +209,8 @@ mod world_tests {
         cache.days[0] = None;
         assert_eq!(cache.offset(0), None);
         assert!(day_marker(0).is_none());
-        assert_eq!(day_marker(1).as_deref(), Some("+1 д"));
-        assert_eq!(day_marker(-1).as_deref(), Some("−1 д"));
+        assert_eq!(day_marker(1).as_deref(), Some(t!("+1 д", "+1 d")));
+        assert_eq!(day_marker(-1).as_deref(), Some(t!("−1 д", "−1 d")));
         crate::lang::english(|| {
             assert_eq!(day_marker(1).as_deref(), Some("+1 d"));
             assert_eq!(day_marker(-1).as_deref(), Some("−1 d"));
