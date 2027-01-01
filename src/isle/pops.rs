@@ -605,8 +605,9 @@ impl Isle {
             if need > 104.0 { font.size = (font.size as f32 * 102.0 / need) as u16; }
             ui::say(p, &span, font, r(a.right() - 124.0, y - 18.0, 108.0, 36.0), DIM);
             let w = (a.w - 48.0) / 3.0;
+            let completion = self.timer_done_key();
             for (n, (key, text, how)) in [("repeat", t!("Повтор", "Repeat"), PLAIN), ("more", t!("+1 мин", "+1 min"), PLAIN), ("ok", t!("Готово", "Done"), MAIN)].into_iter().enumerate() {
-                self.pill(p, Key(Part::Home, key, 0), r(a.x + 16.0 + n as f32 * (w + 8.0), a.y + 52.0, w, 32.0), text, how);
+                self.pill(p, Key(Part::Home, key, completion), r(a.x + 16.0 + n as f32 * (w + 8.0), a.y + 52.0, w, 32.0), text, how);
             }
             return;
         }

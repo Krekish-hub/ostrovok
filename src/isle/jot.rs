@@ -1611,7 +1611,7 @@ mod tests {
     fn order() {
         let (mut i, _) = isle();
         // «Время вышло» уже висит: напоминание дождётся
-        i.rang();
+        i.rang(None);
         due(&mut i, "чай", 0);
         wait(&mut i, 5.0);
         assert!(i.pop == Some(Done) && card(&i).is_none() && i.jot_size().is_none());
@@ -1619,7 +1619,7 @@ mod tests {
         wait(&mut i, 2.0);
         assert_eq!(card(&i), Some("чай"));
         // и наоборот: таймер займёт место, а напоминание вернётся после него
-        i.rang();
+        i.rang(None);
         assert!(card(&i).is_none() && i.jot_size().is_none() && i.pop == Some(Done) && !i.jot.list[0].note.told);
         wait(&mut i, 3.0);
         i.unpop();

@@ -847,12 +847,14 @@ fn timer_repeat_fits() {
         f.i.set_timer(Some(Timer { end: unix() - 1.0, ..f.i.timer.unwrap() }));
         assert_eq!((f.i.w.to, f.i.tall.to), (350.0, 96.0));
         f.shot("timer-repeat-completed");
-        f.i.clicked(Key(Part::Home, "repeat", 0));
+        let completed = f.i.timer_done_key();
+        f.i.clicked(Key(Part::Home, "repeat", completed));
         f.shot("timer-repeat-running");
         f.i.start(36_000, "");
         f.i.set_timer(Some(Timer { end: unix() - 1.0, ..f.i.timer.unwrap() }));
         f.shot("timer-repeat-long");
-        f.i.clicked(Key(Part::Home, "ok", 0));
+        let completed = f.i.timer_done_key();
+        f.i.clicked(Key(Part::Home, "ok", completed));
         f.i.rang(None);
         assert_eq!((f.i.w.to, f.i.tall.to), (350.0, 72.0));
         f.shot("timer-repeat-fallback");
