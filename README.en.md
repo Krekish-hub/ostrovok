@@ -27,6 +27,7 @@ Ostrovok (Russian “Островок”, “little island”) is a free, open s
 
 ## What it does
 - Capsule: clock, music controls, volume and brightness, timer, notifications, download progress, a microphone switch during calls, weather with a card half an hour before rain
+- Settings → Look → Idle width: Auto keeps the familiar adaptive capsule; Wide and Wider set a larger minimum width without changing the scale. Applies to Clock at rest (including music and timer), not the drop, pet-only or hidden modes.
 - Rings on the Overview page: CPU, memory, GPU, fan, disk, device batteries and network speed (download and upload)
 - A volume slider for every app that plays sound: turn a game down and a call up. The page opens from the three-slider button next to the volume
 - Desktop widgets, off until you add them: clock, calendar with holidays, weather, music, computer load, notes, focus timer, device batteries, game history and screen time (click a day or an app to see just that one). Drag them around, change their size and look; they snap to a grid and remember their place. When windows cover the desktop or a game is running, they draw nothing. The Computer widget also has a Network face for download and upload in MiB/s from the same Windows counters as the network ring. It requests existing sensor samples only while visible; no addresses, websites or traffic contents are read

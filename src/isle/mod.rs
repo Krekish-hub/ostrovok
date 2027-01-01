@@ -797,6 +797,7 @@ impl Isle {
             Shot => self.shot_size(),
             Soon => (self.rain_wide(), 68.0, 30.0),
         };
+        let w = self.rest_wide(w);
         for (n, v) in self.views.iter_mut().enumerate() {
             v.show(now, n == self.scene as usize, still);
         }

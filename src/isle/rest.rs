@@ -24,7 +24,30 @@ const ALL: [(Rest, &str, L, L); 4] = [
 /// Спрятанный островок ловит курсор полоской в две точки у самого края экрана: заголовкам окон она не мешает.
 const EDGE: (f32, f32) = (150.0, 2.0);
 
+// Both wider modes fit inside the existing hover capsule, including the side badge.
+const WIDTHS: [f32; 3] = [0.0, 220.0, 260.0];
+
 impl Isle {
+    pub(super) fn rest_width_at(&self) -> usize {
+        self.pref("rest.width").as_u64().filter(|n| *n < WIDTHS.len() as u64).unwrap_or(0) as usize
+    }
+
+    /// A width floor for the visible clock capsule; dynamic content may need more room.
+    pub(super) fn rest_wide(&self, natural: f32) -> f32 {
+        if self.scene == Idle && self.resting() == Rest::Full {
+            natural.max(WIDTHS[self.rest_width_at()])
+        } else {
+            natural
+        }
+    }
+
+    pub(super) fn rest_width_pick(&mut self, n: usize) {
+        if n < WIDTHS.len() && n != self.rest_width_at() {
+            self.store("rest.width", json!(n));
+            self.go();
+        }
+    }
+
     pub(super) fn resting(&self) -> Rest {
         let own = ALL.iter().find(|a| self.pref("rest") == a.1).map_or(Rest::Full, |a| a.0);
         // питомца спрятали или он ушёл гулять по столу: пустого места вместо него не оставляем
@@ -199,6 +222,64 @@ mod tests {
             i.unpop();
             assert_eq!((i.w.to, i.tall.to), (w, h), "{rest}");
         }
+    }
+
+    #[test]
+    fn idle_width_modes() {
+        for (setting, floor) in [(Value::Null, 0.0), (json!(0), 0.0), (json!(1), 220.0), (json!(2), 260.0), (json!(3), 0.0), (json!(-1), 0.0), (json!("wide"), 0.0)] {
+            let (mut i, rect) = isle(json!({"rest.width": setting}));
+            i.tell_size();
+            assert_eq!((i.w.x, i.tall.x, i.round.x), (140.0f32.max(floor), 34.0, 17.0));
+            assert_eq!(rect.lock().unwrap()["w"].as_f64(), Some(140.0f32.max(floor) as f64));
+            assert_eq!(i.rest_wide(366.0), 366.0, "wide content is never squeezed");
+            i.heard(&json!({"t":"media", "title":"Test","playing":true}));
+            assert_eq!(i.w.to, 170.0f32.max(floor));
+            i.heard(&json!({"t":"keeps","k":"timer","v":{"total": 60000.0,"end": unix()+60000.0}}));
+            assert_eq!(i.w.to, 194.0f32.max(floor));
+            assert_eq!(i.events_side(), 42);
+            i.heard(&json!({"t":"keeps","k":"pet","v":false}));
+            assert_eq!(i.w.to, 176.0f32.max(floor));
+            i.heard(&json!({"t":"keeps","k":"timer","v":null}));
+            i.heard(&json!({"t":"media","title":null}));
+            assert_eq!(i.w.to, 124.0f32.max(floor));
+            i.hover(true);
+            assert_eq!((i.w.to, i.tall.to), (268.0, 40.0));
+            i.hover(false);
+            i.popup(Vol, 1.0);
+            assert_eq!((i.w.to, i.tall.to), (260.0, 40.0));
+            i.unpop();
+            assert_eq!(i.w.to, 124.0f32.max(floor));
+        }
+    }
+
+    #[test]
+    fn width_choice_and_hit_area() {
+        let (mut i, rect) = isle(json!({}));
+        // Missing preference is Auto, and invalid input cannot persist a width.
+        i.rest_width_pick(0);
+        i.rest_width_pick(99);
+        assert!(i.pref("rest.width").is_null());
+        for (choice, w) in [(1, 220.0), (2, 260.0), (0, 140.0)] {
+            i.rest_width_pick(choice);
+            assert_eq!(i.pref("rest.width"), &json!(choice));
+            assert_eq!(i.w.to, w);
+            for _ in 0..240 {
+                i.now += 1.0 / 60.0;
+                i.step(1.0 / 60.0);
+            }
+            assert!((i.w.x-w).abs()<0.1);
+            let at = rect.lock().unwrap();
+            assert_eq!((at["w"].as_f64(),at["h"].as_f64()), (Some(w as f64),Some(34.0)));
+        }
+        i.rest_width_pick(2);
+        // Selecting another rest mode leaves the width preference available for Clock.
+        for (mode, w, hit) in [(1,40.0,40.0),(2,36.0,36.0),(3,64.0,150.0),(0,260.0,260.0)] {
+            i.rest_pick(mode);
+            assert_eq!((i.w.to,i.pref("rest.width")), (w,&json!(2)));
+            assert_eq!(rect.lock().unwrap()["w"].as_f64(), Some(hit));
+        }
+        let (reopened, _) = isle(Value::Object(i.keep.clone()));
+        assert_eq!((reopened.rest_width_at(),reopened.w.x), (2,260.0));
     }
 
     #[test]
