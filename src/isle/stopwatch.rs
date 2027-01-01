@@ -1,17 +1,25 @@
 //! Локальный секундомер. Время берётся из монотонных часов бодрствования Windows,
 //! а не из часов, таймера обратного отсчёта или числа нарисованных кадров.
-use super::ui::{Key, Part, MAIN, PLAIN};
+use super::ui::{Key, Part, Skin, MAIN, PLAIN};
 use super::*;
 use crate::paint::{r, R, TEXT};
 
 const LAP_LIMIT: usize = 10;
 const TENTH: u64 = 100;
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum SplitView {
+    #[default]
+    Total,
+    Lap,
+}
+
 #[derive(Default)]
 pub(super) struct Stopwatch {
     saved: u64,
     since: Option<u64>,
     laps: Vec<u64>,
+    view: SplitView,
 }
 
 impl Stopwatch {
@@ -39,7 +47,16 @@ impl Stopwatch {
     }
 
     fn reset(&mut self) {
-        *self = Self::default();
+        // Reset the measurement, not the way the user chose to view it.
+        *self = Self { view: self.view, ..Self::default() };
+    }
+
+    fn mark(&self, n: usize) -> u64 {
+        let total = self.laps[n];
+        match self.view {
+            SplitView::Total => total,
+            SplitView::Lap => total.saturating_sub(n.checked_sub(1).map_or(0, |prev| self.laps[prev])),
+        }
     }
 
     #[cfg(test)]
@@ -81,6 +98,13 @@ impl Isle {
     pub(super) fn stopwatch_click(&mut self, key: &str) {
         if !self.stopwatch_visible() {
             return;
+        }
+        if matches!(key, "watch-view-total" | "watch-view-lap") {
+            if !self.stopwatch.laps.is_empty() {
+                self.stopwatch.view = if key == "watch-view-total" { SplitView::Total } else { SplitView::Lap };
+                self.live = true;
+            }
+            return; // A display-only change must not wake or reset the stopwatch clock.
         }
         let now = crate::log::awake();
         match key {
@@ -124,16 +148,20 @@ impl Isle {
         if count == 0 {
             ui::say(p, t!("Отметки появятся здесь", "Splits will appear here"), TEXT.mid(), r(a.x, a.y + 148.0, a.w, 30.0), DIM);
         } else {
-            ui::say(p, t!("Отметки от старта", "Splits from start"), TEXT.bold(), r(a.x, a.y + 121.0, 245.0, 24.0), INK);
+            for (n, (mode, id, label)) in [(SplitView::Total, "watch-view-total", t!("От старта", "From start")), (SplitView::Lap, "watch-view-lap", t!("За круг", "Lap time"))].into_iter().enumerate() {
+                let active = self.stopwatch.view == mode;
+                let how = if active { Skin { s: TEXT.size(115).bold(), ..MAIN } } else { Skin { s: TEXT.size(115), ..PLAIN } };
+                self.pill(p, key(id), r(a.x + n as f32 * 119.0, a.y + 121.0, 112.0, 23.0), label, how);
+            }
             ui::say(p, &format!("{count}/{LAP_LIMIT}"), TEXT.num().right(), r(a.x + 253.0, a.y + 121.0, a.w - 253.0, 24.0), DIM);
             let half = (a.w - 8.0) / 2.0;
-            for (n, &elapsed) in self.stopwatch.laps.iter().enumerate() {
+            for n in 0..count {
                 let x = a.x + (half + 8.0) * (n / 5) as f32;
                 let y = a.y + 145.0 + (n % 5) as f32 * 20.0;
                 let row = r(x, y, half, 18.0);
                 if n % 2 == 0 { p.fill(row, 7.0, FILL); }
                 ui::say(p, &format!("{:02}", n + 1), TEXT.size(110).num().mid(), r(x + 2.0, y, 26.0, 18.0), DIM);
-                let text = display(elapsed);
+                let text = display(self.stopwatch.mark(n));
                 let mut font = TEXT.size(125).num().right();
                 let width = p.exact(&text, font);
                 if width > half - 38.0 { font.size = (font.size as f32 * (half - 41.0) / width) as u16; }
@@ -177,8 +205,64 @@ mod tests {
         assert_eq!(display(0), "00:00:00.0");
         assert_eq!(display(3_661_999), "01:01:01.9");
         assert_eq!(display(360_000_100), "100:00:00.1");
-        let s = Stopwatch { saved: u64::MAX - 1, since: Some(0), laps: Vec::new() };
+        let s = Stopwatch { saved: u64::MAX - 1, since: Some(0), ..Stopwatch::default() };
         assert_eq!(s.elapsed(42), u64::MAX);
+    }
+
+    #[test]
+    fn lap_view_uses_raw_splits_and_preserves_measurement() {
+        let mut s = Stopwatch::default();
+        s.toggle(1_000);
+        s.lap(1_155);
+        s.lap(1_280);
+        s.lap(1_280);
+        s.toggle(1_400);
+        s.toggle(80_000);
+        s.lap(80_350);
+        let marks = s.laps.clone();
+        assert_eq!(marks, [155, 280, 280, 750]);
+        assert_eq!((0..4).map(|n| s.mark(n)).collect::<Vec<_>>(), marks);
+        s.view = SplitView::Lap;
+        assert_eq!((0..4).map(|n| s.mark(n)).collect::<Vec<_>>(), [155, 125, 0, 470]);
+        assert_eq!(s.elapsed(80_800), 1_200);
+        assert_eq!(s.laps, marks);
+        s.view = SplitView::Total;
+        assert_eq!(s.mark(3), 750);
+        s.view = SplitView::Lap;
+        s.reset();
+        assert!(s.view == SplitView::Lap && s.laps.is_empty() && !s.running());
+        s.toggle(0);
+        s.lap(u64::MAX);
+        s.lap(u64::MAX);
+        assert_eq!((s.mark(0), s.mark(1)), (u64::MAX, 0));
+    }
+
+    #[test]
+    fn lap_view_click_keeps_timer_and_wake_schedule() {
+        let mut i = isle(json!({}));
+        i.start(2_000, "");
+        let timer = i.pref("timer").clone();
+        i.show(Tab::Timer);
+        i.clicked(Key(Part::Home, "watch-open", 0));
+        i.stopwatch.fixture(83_400, true, &[12_300, 62_800]);
+        i.stopwatch_scene();
+        let due = |i: &Isle| i.due.iter().find(|d| d.0 == Due::Stopwatch).map(|d| d.1);
+        let before = due(&i);
+        assert!(before.is_some());
+        i.clicked(Key(Part::Home, "watch-view-lap", 0));
+        assert_eq!(i.stopwatch.mark(1), 50_500);
+        assert_eq!(due(&i), before);
+        assert!(i.stopwatch.running());
+        i.shut();
+        assert!(due(&i).is_none());
+        i.show(Tab::Stopwatch);
+        assert_eq!(i.stopwatch.mark(1), 50_500);
+        i.clicked(Key(Part::Home, "watch-toggle", 0));
+        assert!(due(&i).is_none());
+        i.clicked(Key(Part::Home, "watch-view-total", 0));
+        assert_eq!(i.stopwatch.mark(1), 62_800);
+        assert!(due(&i).is_none());
+        assert_eq!(i.pref("timer"), &timer);
     }
 
     #[test]
