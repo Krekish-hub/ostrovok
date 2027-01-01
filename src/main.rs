@@ -713,6 +713,11 @@ fn main() {
                         }
                         "show" => dock::Cmd::Show(h()),
                         "min" => dock::Cmd::Min(h()),
+                        "min-app" => dock::Cmd::MinApp(
+                            v["id"].as_str().unwrap_or("").into(),
+                            v["list"].as_array().into_iter().flatten().filter_map(|h| h.as_i64())
+                                .filter_map(|h| isize::try_from(h).ok()).collect(),
+                        ),
                         "close" => dock::Cmd::Close(h()),
                         "quit" => dock::Cmd::Quit(v["id"].as_str().unwrap_or("").into()),
                         "lang" => dock::Cmd::Lang,
