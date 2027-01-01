@@ -546,6 +546,9 @@ fn widgets(name: &'static str) -> Option<Vec<String>> {
     f.i.keep.insert("wid.skin".into(), json!(1));
     f.i.ui.over = None;
     f.shot("wid-light");
+    f.tell(json!({"t": "cards", "edit": false, "list": [slot(1, "clock"), slot(2, "month"), slot(3, "focus"), slot(4, "cells"), slot(5, "pc")]}));
+    f.i.now += 4.0;
+    f.shot("wid-presets-complete");
     Some(f.cut)
 }
 

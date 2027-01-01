@@ -846,6 +846,15 @@ impl Desk {
                 self.add(kind);
             }
         }
+        // A preset is deliberately idempotent on the live host, even if several
+        // requests got here before the island received the updated slot list.
+        if self.on {
+            for k in v["add-missing"].as_array().map(|l| l.as_slice()).unwrap_or_default() {
+                if let Some(kind) = KINDS.into_iter().find(|n| *k == n.id()) {
+                    if !self.has_kind(kind) { self.add(kind); }
+                }
+            }
+        }
         if let Some(on) = v["edit"].as_bool() {
             self.edit(on);
         }
@@ -909,6 +918,11 @@ impl Desk {
         if new {
             self.save();
         }
+    }
+
+    /// Also respect slots waiting for the monitor list; a removed card isn't live.
+    fn has_kind(&self, kind: Kind) -> bool {
+        self.tiles.iter().any(|t| !t.gone && t.slot.kind == kind) || self.queue.iter().any(|s| s.kind == kind)
     }
 
     /// Новая карточка со страницы настроек: сама находит свободное место и ложится сверху.

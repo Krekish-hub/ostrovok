@@ -48,6 +48,25 @@ fn fixture(count: usize) -> Desk {
     d
 }
 
+/// Use the same windowless host fixture: requests for present cards must not even visit screens().
+#[test]
+fn quick_set_host_deduplicates_live_and_queued_cards() {
+    let mut d = fixture(2);
+    d.queue.push(Slot { id: 7, kind: Kind::Clock, size: Size::S, face: 0, at: Place::read(&Value::Null) });
+    let before = d.tiles.iter().map(|t| t.slot.clone()).collect::<Vec<_>>();
+    for _ in 0..3 {
+        d.said(&json!({"t":"wid", "add-missing":["tune", "clock", "tune", "clock", "invalid"]}));
+    }
+    assert_eq!(d.tiles.iter().map(|t| t.slot.clone()).collect::<Vec<_>>(), before);
+    assert_eq!(d.queue.len(), 1);
+    assert!(d.screens.is_empty(), "no desktop placement was needed");
+    d.tiles[0].gone = true;
+    assert!(d.has_kind(Kind::Tune));
+    d.tiles[1].gone = true;
+    assert!(!d.has_kind(Kind::Tune), "a removed card can be added again");
+    assert!(d.has_kind(Kind::Clock));
+}
+
 #[test]
 fn hidden_and_visible_covers_expire_after_transition() {
     let mut d = fixture(3);
