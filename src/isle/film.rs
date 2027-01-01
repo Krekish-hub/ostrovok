@@ -744,3 +744,26 @@ fn folds() {
     f.run();
     assert_eq!(shot(&mut f.i).len(), was.len());
 }
+
+/// История выпусков: вход, свежая версия, список и прокрутка самой длинной записи.
+#[test]
+fn history_pages() {
+    fn history(name: &'static str) -> Option<Vec<String>> {
+        let mut f = rich(name)?;
+        f.i.jot_away();
+        f.i.show(Tab::Report);
+        f.shot("history-entry");
+        f.i.clicked(Key(Part::Options, "to", Tab::History as usize));
+        f.shot("history-current");
+        f.i.clicked(Key(Part::History, "all", 0));
+        f.shot("history-all");
+        f.i.scrolled(Key(Part::History, "list", 0), -9000.0);
+        f.shot("history-list-end");
+        f.i.clicked(Key(Part::History, "row", super::history::longest_release()));
+        f.shot("history-older");
+        f.i.scrolled(Key(Part::History, "body", 0), -9000.0);
+        f.shot("history-older-end");
+        Some(f.cut)
+    }
+    fits(history);
+}

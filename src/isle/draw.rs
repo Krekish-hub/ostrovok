@@ -387,6 +387,7 @@ impl Isle {
                 Tab::Code => self.code_page(p, a),
                 Tab::Words => self.words_page(p, a),
                 Tab::Wid => self.wid_page(p, a),
+                Tab::History => self.history_page(p, a),
                 Tab::Meet => self.meet_page(p, a),
             });
             p.pop();
@@ -400,7 +401,7 @@ impl Isle {
 
     /// «‹ Настройки  Вид островка»: кнопка назад и название страницы. `a`: левый край и высота строки.
     fn path(&mut self, p: &mut Paint, a: R) {
-        let (key, name) = (Key(Part::Nav, "back", 0), self.from.name());
+        let (key, name) = (Key(Part::Nav, "back", 0), if self.tab == Tab::History { super::options::UPDATES.t() } else { self.from.name() });
         let b = r(a.x, a.y, p.exact(name, TEXT) + 34.0, a.h);
         if self.tab.inner() {
             self.ui.hit(b, key, Kind::Push);
