@@ -823,6 +823,8 @@ fn stopwatch_fits() {
         f.i.stopwatch.fixture(3_661_900, false, &[10_000, 61_200, 80_300, 101_400, 150_000, 180_000, 600_000, 900_000, 3_600_000, 3_661_900]);
         f.i.stopwatch_scene();
         f.shot("full");
+        f.i.clicked(Key(Part::Home, "watch-view-lap", 0));
+        f.shot("lap-times");
         f.i.stopwatch.fixture(u64::MAX, false, &[u64::MAX]);
         f.shot("long");
         Some(f.cut)

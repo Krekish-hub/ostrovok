@@ -171,7 +171,7 @@ impl Isle {
             }
             "pause" => self.pause(),
             "watch-open" => self.show(Tab::Stopwatch),
-            "watch-toggle" | "watch-reset" | "watch-lap" => self.stopwatch_click(k.1),
+            "watch-toggle" | "watch-reset" | "watch-lap" | "watch-view-total" | "watch-view-lap" => self.stopwatch_click(k.1),
             "focus" => self.show(Tab::Focus),
             "jot" => self.show(Tab::Jot),
             "sound" => self.store("sound", json!(!self.flag("sound", true))),

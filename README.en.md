@@ -27,7 +27,7 @@ Ostrovok (Russian “Островок”, “little island”) is a free, open s
 
 ## What it does
 - Capsule: clock, music controls, volume and brightness, timer, notifications, download progress, a microphone switch during calls, weather with a card half an hour before rain
-- Stopwatch: on the Timer page, start, pause, resume, reset, and log up to ten cumulative splits. Independent of countdown and Focus, keeps running when the island is collapsed, excludes PC sleep, and is session-only. The display refreshes only on its visible page.
+- Stopwatch: on the Timer page, start, pause, resume, reset, and log up to ten splits. Switch between cumulative time (From start) and individual lap times without altering the recorded splits. Independent of countdown and Focus, keeps running when the island is collapsed, excludes PC sleep, and is session-only. The display refreshes only on its visible page.
 - Settings → Look → Idle width: Auto keeps the familiar adaptive capsule; Wide and Wider set a larger minimum width without changing the scale. Applies to Clock at rest (including music and timer), not the drop, pet-only or hidden modes.
 - Rings on the Overview page: CPU, memory, GPU, fan, disk, device batteries and network speed (download and upload)
 - A volume slider for every app that plays sound: turn a game down and a call up. The page opens from the three-slider button next to the volume
