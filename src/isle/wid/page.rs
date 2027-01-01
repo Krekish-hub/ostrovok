@@ -89,6 +89,10 @@ impl Isle {
         if self.wids.list.iter().any(|s| s.kind == Kind::Note) {
             all.insert("notes".into(), self.jot_brief(NOTES));
         }
+        let reminder = self.wids.list.iter().any(|s| s.kind == Kind::Note && s.face == 1);
+        if reminder || self.wids.told.contains_key("reminder") {
+            all.insert("reminder".into(), if reminder { self.jot_next_reminder() } else { Value::Null });
+        }
         all.retain(|k, v| self.wids.told.get(k) != Some(v));
         self.wids.told.extend(all.clone());
         (!all.is_empty()).then_some(all)
@@ -381,6 +385,25 @@ mod tests {
     }
 
     /// Дела уходят к карточкам, только пока там есть карточка с делами, и только когда сменились.
+    #[test]
+    fn reminder_face_only_sends_nearest_pending() {
+        let (mut i, log) = isle(json!({"wid":true,"jot":true,"wid.list":[slot(1,"note")]}));
+        i.wid_hello();
+        assert_eq!(asked(&log)[0]["reminder"], Value::Null);
+        let now = super::super::super::launch::when::secs(&i.time());
+        for (text, at, done, told) in [("later", now + 900, false, false), ("done", now + 20, true, false), ("told", now + 30, false, true), ("soon", now + 300, false, false)] {
+            i.jot_put(crate::jot::Note { text:text.into(), at:Some(at), done, told, ..Default::default() }, 0.0);
+        }
+        let mut face = slot(1,"note");
+        face["face"] = json!(1);
+        i.heard(&json!({"t":"cards","list":[face]}));
+        assert_eq!(i.jot_next_reminder()["text"], "soon");
+        let all = asked(&log);
+        assert!(all.iter().any(|v| v["reminder"]["text"] == "soon"));
+        i.heard(&json!({"t":"cards","list":[slot(1,"note")]}));
+        assert!(asked(&log).iter().any(|v| v.get("reminder") == Some(&Value::Null)));
+    }
+
     #[test]
     fn telling() {
         let (mut i, log) = isle(json!({"wid": true, "jot": true, "wid.list": [slot(1, "clock")]}));

@@ -66,7 +66,7 @@ impl Kind {
         match self {
             Kind::Clock => 6,
             // неделя и месяц
-            Kind::Pc | Kind::Games | Kind::Hours => 2,
+            Kind::Pc | Kind::Games | Kind::Hours | Kind::Note => 2,
             _ => 1,
         }
     }

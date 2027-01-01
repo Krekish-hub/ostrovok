@@ -1197,6 +1197,7 @@ impl Desk {
                 continue;
             }
             let stamp = match t.slot.kind {
+                Kind::Note if t.slot.face == 1 && self.feed.reminder.is_some() && self.feed.has("jot") => Stamp(now.number() as i64, (now.hour * 60 + now.min) as i64),
                 Kind::Clock => Stamp(now.number() as i64, (now.hour * 60 + now.min) as i64),
                 Kind::Month => Stamp(now.number() as i64, 0),
                 Kind::Sky => Stamp(self.feed.sky().is_some() as i64, now.hour as i64),
@@ -1360,6 +1361,7 @@ impl Desk {
         for t in self.tiles.iter().filter(|t| t.shown && !t.gone) {
             t.back.iter().for_each(|b| by(b - now));
             match t.slot.kind {
+                Kind::Note if t.slot.face == 1 && self.feed.reminder.is_some() && self.feed.has("jot") => by((60_000.0 - unix.rem_euclid(60_000.0)) / 1000.0 + 0.01),
                 Kind::Clock | Kind::Month | Kind::Sky => by((60_000.0 - unix.rem_euclid(60_000.0)) / 1000.0 + 0.01),
                 Kind::Tune if t.slot.size != Size::S => self.feed.song.iter().filter(|s| s.playing && s.place(unix) < s.dur).for_each(|s| by(1.005 - s.place(unix).fract())),
                 Kind::Focus => self.feed.timer.iter().filter(|t| t.paused.is_none() && t.left(unix) > 0.0).for_each(|t| by((t.left(unix) / 1000.0).fract() + 0.005)),
