@@ -64,7 +64,7 @@ impl Kind {
     /// Сколько у карточки лиц.
     fn faces(self) -> u8 {
         match self {
-            Kind::Clock => 3,
+            Kind::Clock => 6,
             // неделя и месяц
             Kind::Pc | Kind::Games | Kind::Hours => 2,
             _ => 1,
@@ -201,7 +201,7 @@ mod tests {
         // чужое, повторы и мусор
         let v = json!([s.json(), s.json(), {"id": 1, "kind": "bank"}, {"kind": "clock"}, 5, {"id": 2, "kind": "clock", "size": 99, "face": 99, "x": "?"}]);
         let all = Slot::list(&v);
-        assert_eq!((all.len(), all[1].size, all[1].face), (2, Size::L, 2));
+        assert_eq!((all.len(), all[1].size, all[1].face), (2, Size::L, 5));
         assert!(Slot::list(&json!("x")).is_empty() && Slot::list(&Value::Null).is_empty());
         let many: Vec<Value> = (0..40).map(|n| json!({"id": n, "kind": "clock"})).collect();
         assert_eq!(Slot::list(&json!(many)).len(), MANY);

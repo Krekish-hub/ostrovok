@@ -41,6 +41,84 @@ fn feast(t: &Moment) -> Option<(&'static str, String)> {
     }))
 }
 
+
+/// Three selectable groups in the clock widget. The Windows zone database
+/// applies seasonal clock changes; fixed UTC is used only for preview/tests.
+const WORLD: [[(L, &str); 3]; 3] = [
+    [(L("Лондон", "London"), "GMT"), (L("Москва", "Moscow"), "Russian"), (L("Токио", "Tokyo"), "Tokyo")],
+    [(L("Москва", "Moscow"), "Russian"), (L("Екатеринбург", "Yekaterinburg"), "Ekaterinburg"), (L("Чита", "Chita"), "Transbaikal")],
+    [(L("Нью-Йорк", "New York"), "Eastern"), (L("Дубай", "Dubai"), "Arabian"), (L("Сингапур", "Singapore"), "Singapore")],
+];
+
+#[derive(Default)]
+pub(super) struct WorldCache {
+    key: Option<([u16; 5], usize)>,
+    times: [Option<(u16, u16)>; 3],
+}
+
+impl WorldCache {
+    fn get(&mut self, utc: windows::Win32::Foundation::SYSTEMTIME, group: usize) -> [Option<(u16, u16)>; 3] {
+        let key = ([utc.wYear, utc.wMonth, utc.wDay, utc.wHour, utc.wMinute], group);
+        if self.key != Some(key) {
+            self.times = WORLD[group].map(|(_, zone)| super::super::launch::towns::there(zone, &utc).map(|t| (t.wHour, t.wMinute)));
+            self.key = Some(key);
+        }
+        self.times
+    }
+}
+
+impl Face {
+    fn world_clock(&mut self, c: &mut Pen) {
+        use windows::Win32::Foundation::SYSTEMTIME;
+        let utc = if let Some(t) = c.f.fixed {
+            SYSTEMTIME { wYear: t.year as u16, wMonth: t.month as u16, wDay: t.day as u16, wHour: t.hour as u16, wMinute: t.min as u16, ..Default::default() }
+        } else {
+            unsafe { windows::Win32::System::SystemInformation::GetSystemTime() }
+        };
+        let group = (c.face.saturating_sub(3) as usize).min(WORLD.len() - 1);
+        let times = self.world.get(utc, group);
+        let (a, t, went) = (c.a, c.t, self.went(c.now));
+        let small = c.size == Size::S;
+        let big = c.size == Size::L;
+        let title = t!("Мировое время", "World time");
+        c.after(went, 0.02, |c| c.say(title, SMALL.bold().mid(), r(a.x + 10.0, a.y + 10.0, a.w - 20.0, 20.0), t.dim));
+        let top = if big { 53.0 } else { 36.0 };
+        let step = if big { 78.0 } else { 33.0 };
+        for (i, ((name, _), time)) in WORLD[group].into_iter().zip(times).enumerate() {
+            let y = a.y + top + step * i as f32;
+            let name = if small && group == 1 && i == 1 { t!("Екатеринб.", "Yekaterinb.") } else { name.t() };
+            let time = time.map_or_else(|| "--:--".into(), |(h, m)| format!("{h:02}:{m:02}"));
+            c.after(went, 0.08 + i as f32 * 0.06, |c| {
+                let b = r(a.x + 12.0, y, a.w - 24.0, step - 3.0);
+                c.p.fill(b, if big { 14.0 } else { 8.0 }, t.fill);
+                let label = if big { TEXT.size(170).bold() } else { SMALL };
+                let digits = if big { BIG.size(290).right() } else { BIG.size(144).right() };
+                let width = if big { 110.0 } else { 49.0 };
+                c.say(name, label, r(b.x + 7.0, b.y, b.w - width - 18.0, b.h), t.ink);
+                c.num(&time, digits, r(b.right() - width - 6.0, b.y, width, b.h), t.main);
+            });
+        }
+    }
+}
+
+#[cfg(test)]
+mod world_tests {
+    use super::*;
+    use windows::Win32::Foundation::SYSTEMTIME;
+
+    #[test]
+    fn world_cache_seasons_and_selection() {
+        let mut cache = WorldCache::default();
+        let mut utc = SYSTEMTIME { wYear: 2026, wMonth: 1, wDay: 15, wHour: 12, wMinute: 0, ..Default::default() };
+        assert_eq!(cache.get(utc, 0), [Some((12, 0)), Some((15, 0)), Some((21, 0))]);
+        utc.wMonth = 7;
+        assert_eq!(cache.get(utc, 0), [Some((13, 0)), Some((15, 0)), Some((21, 0))]);
+        assert_eq!(cache.get(utc, 1), [Some((15, 0)), Some((17, 0)), Some((21, 0))]);
+        assert_eq!(cache.get(utc, 2), [Some((8, 0)), Some((16, 0)), Some((20, 0))]);
+        utc.wMinute = 1;
+        assert_eq!(cache.get(utc, 2)[0], Some((8, 1)));
+    }
+}
 impl Face {
     // ---------- часы ----------
 
@@ -48,7 +126,8 @@ impl Face {
         match c.face {
             0 => self.numbers(c),
             1 => self.hands(c),
-            _ => self.date(c),
+            2 => self.date(c),
+            _ => self.world_clock(c),
         }
     }
 

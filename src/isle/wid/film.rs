@@ -103,6 +103,7 @@ fn same(_: &mut Feed) {}
 fn time_fits() {
     sets(&[
         ("clock0", Kind::Clock, 0, false, same), ("clock1", Kind::Clock, 1, false, same), ("clock2", Kind::Clock, 2, false, same),
+        ("clock-world", Kind::Clock, 3, false, same), ("clock-world-ru", Kind::Clock, 4, false, same), ("clock-world-more", Kind::Clock, 5, false, same),
         ("clock-feast", Kind::Clock, 2, false, |f| f.fixed = Moment::of("2027-02-23T09:41:00")),
         ("month", Kind::Month, 0, false, same), ("month-feast", Kind::Month, 0, false, |f| f.fixed = Moment::of("2027-05-09T23:59:00")),
         ("focus", Kind::Focus, 0, false, same),

@@ -16,7 +16,7 @@ mod money;
 mod pages;
 mod seek;
 mod slip;
-mod towns;
+pub(super) mod towns;
 pub(super) mod units;
 mod wait;
 pub(super) mod again;
