@@ -270,3 +270,68 @@ fn folds() {
     shot(&mut v);
     assert!(loaded(&v, "a") && !loaded(&v, "b") && !v.icons["b"].pics.is_empty());
 }
+
+// Regression: the title of a live window can change without changing its HWND.
+// Render only against synthetic window messages. No actual DWM thumbnails or windows.
+#[test]
+fn peek_titles_follow_live_windows_without_rebuilding_thumbnails() {
+    let spot = Spot { x: 0, y: 0, w: 1280, h: 800, scale: 1.0, covered: false };
+    let mut v = View::new(HWND::default(), spot, json!({"t":"keep", "pins":["a"], "look":{}, "dock":{"snow":false,"stacks":[],"grow":0}, "tint":null}), Box::new(|_| {}), true);
+    let (k, px) = (v.unit(), v.size());
+    (v.w, v.tall) = (px.0 as f32 / k, px.1 as f32 / k);
+    v.p = Some(Paint::off((v.w, v.tall), k).expect("native Dock renderer"));
+    v.fixed = Moment::of("2026-12-25T14:05:00");
+    v.heard(json!({"t":"names", "map":{"a":"Browser"}}));
+    let tell = |v: &mut View, wins: &[(i64, &str)]| {
+        let list: Vec<_> = wins.iter().map(|(h,title)| json!({"h":h, "title":title, "key":"a", "name":"Browser", "min":false})).collect();
+        v.heard(json!({"t":"run", "list":list, "alive":["a"], "ours":["a"], "tray":[], "front":11, "lang":"EN"}));
+    };
+    tell(&mut v, &[(11,"Old tab"),(22,"Second window")]);
+    (v.up, v.slide) = (true, Glide::at(1.0));
+    let now = Instant::now();
+    for _ in 0..40 { v.step(now, 0.05); }
+    v.pop(Pop::Peek, Some("a"));
+    for _ in 0..40 { v.step(now, 0.05); }
+    assert_eq!(v.peek.as_deref(), Some("a"));
+    assert_eq!(v.shots, [(11,"Old tab".into()),(22,"Second window".into())]);
+    // Represent the stage after thumbnail registration, without creating real DWM resources.
+    v.thumbs = None;
+    v.later.shots = None;
+    v.pane_k = 1.0;
+    let panes = v.panes();
+    let leaf = v.leaf(Pop::Peek);
+    let geometry = (leaf.x.x, leaf.w, leaf.h, leaf.k.x);
+    assert_eq!(geometry.3, 1.0, "settled preview");
+    v.draw(now).expect("old title frame");
+    let before = v.p.as_ref().unwrap().dots();
+    v.p.as_ref().unwrap().dump("dock-peek-title-before");
+
+    tell(&mut v, &[(11,"New tab"),(22,"Second window")]);
+    v.draw(now).expect("new title frame");
+    let after = v.p.as_ref().unwrap().dots();
+    v.p.as_ref().unwrap().dump("dock-peek-title-after");
+    assert_eq!(v.shots, [(11,"New tab".into()),(22,"Second window".into())], "stale caption after existing window changes title");
+    assert_eq!(v.peek.as_deref(), Some("a"));
+    assert_eq!(v.panes(), panes, "same HWNDs and thumbnail placement");
+    assert_eq!(v.pane_k, 1.0, "thumbnail opacity stays settled");
+    assert!(v.thumbs.is_none() && v.later.shots.is_none(), "no thumbnail rebuild");
+    let leaf = v.leaf(Pop::Peek);
+    assert_eq!((leaf.x.x, leaf.w, leaf.h, leaf.k.x), geometry, "no re-open animation");
+    assert_ne!(before, after, "native title pixels changed");
+    let width = (v.w * k) as usize;
+    let y = v.tall - ABOVE - geometry.2;
+    let top = (y * k).floor() as usize * width;
+    let bottom = ((y + 3.4 * v.em(1.0)) * k).ceil() as usize * width;
+    assert_eq!(before[..top], after[..top], "pixels above title unchanged");
+    assert_eq!(before[bottom..], after[bottom..], "thumbnail and Dock pixels unchanged");
+
+    // Identical updates do not schedule DWM work either.
+    tell(&mut v, &[(11,"New tab"),(22,"Second window")]);
+    assert!(v.thumbs.is_none() && v.later.shots.is_none());
+    // Changes to the actual ordered HWND list preserve the existing rebuild/close rules.
+    tell(&mut v, &[(22,"Second window"),(11,"New tab")]);
+    assert_eq!(v.shots.iter().map(|s| s.0).collect::<Vec<_>>(), [22,11]);
+    assert!(v.thumbs.is_some() && v.later.shots.is_some());
+    tell(&mut v, &[]);
+    assert!(v.peek.is_none() && !v.leaf(Pop::Peek).on && v.later.shots.is_none());
+}
