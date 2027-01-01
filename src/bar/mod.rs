@@ -296,6 +296,7 @@ enum Deed {
     Show(i64),
     Launch,
     Pin,
+    Minimize,
     Close,
     /// Закрыть программу целиком, даже если она работает без окон.
     Quit,
@@ -1314,6 +1315,7 @@ impl View {
         }
         let mut all: Vec<Row> = self.wins(key).take(5).map(|w| Row { text: w.title.clone(), deed: Deed::Show(w.h) }).collect();
         let n = self.wins(key).count();
+        let visible = self.wins(key).any(|w| !w.small && w.h != 0);
         let mut put = |t: &str, deed| all.push(Row { text: t.into(), deed });
         match key.as_bytes().first() {
             Some(b'|') => put(t!("Убрать черту", "Remove the divider"), Deed::Rule),
@@ -1338,6 +1340,9 @@ impl View {
         let grouped = self.near.is_some() && self.groups.values().flatten().any(|k| k == key);
         if !grouped && (listed || is_exe(key)) {
             put(if self.pins.iter().any(|p| p == key) { t!("Открепить", "Unpin") } else { t!("Закрепить", "Pin") }, Deed::Pin);
+        }
+        if visible {
+            put(if n > 1 { t!("Свернуть окна", "Minimize windows") } else { t!("Свернуть", "Minimize") }, Deed::Minimize);
         }
         if n > 0 {
             put(if n > 1 { t!("Закрыть все окна", "Close all windows") } else { t!("Закрыть", "Close") }, Deed::Close);
@@ -1370,6 +1375,12 @@ impl View {
             Some(Deed::Ask(what)) => self.dock(what),
             Some(Deed::Show(h)) => self.act(json!({"t": "dock", "do": "show", "h": h})),
             Some(Deed::Launch) => self.act(json!({"t": "dock", "do": "launch", "id": key})),
+            Some(Deed::Minimize) => {
+                let windows: Vec<i64> = self.wins(&key).filter(|w| !w.small && w.h != 0).map(|w| w.h).collect();
+                if !windows.is_empty() {
+                    self.act(json!({"t": "dock", "do": "min-app", "id": key, "list": windows}));
+                }
+            }
             Some(Deed::Close) => self.wins(&key).for_each(|w| self.act(json!({"t": "dock", "do": "close", "h": w.h}))),
             Some(Deed::Quit) => self.act(json!({"t": "dock", "do": "quit", "id": key})),
             Some(Deed::Pin) => {

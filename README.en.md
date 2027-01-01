@@ -21,7 +21,7 @@ Ostrovok (Russian “Островок”, “little island”) is a free, open s
 - An optional replacement for the Windows taskbar, switchable in Settings.
 - Pinned and running apps together, with window-state and active-app indicators.
 - Hover magnifies the icons smoothly, with app names and previews of open windows.
-- The dock can auto-hide and reveal itself at the bottom edge. A minimized window flows into its icon and returns when clicked.
+- The dock can auto-hide and reveal itself at the bottom edge. A minimized window flows into its icon and returns when clicked. Right-click an app and choose Minimize windows to put away only that app’s visible windows without closing them or touching other apps.
 - Quick settings for network, Bluetooth, volume and brightness; a clock and calendar with Russian public holidays.
 - Customize icon appearance with matching tiles, the apps' own colors, a shared color or clear glass.
 
