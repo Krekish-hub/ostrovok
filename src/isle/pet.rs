@@ -60,6 +60,9 @@ pub struct Pet {
     pub sway: (f32, f32),
     puffs: Vec<Puff>,
     trick: &'static str,
+    /// The owl alternates rope jumping with its original turn. The active rope belongs to the current Act.
+    rope: bool,
+    rope_next: bool,
     /// Его держат мышью: висит и качается, глаза шире.
     held: bool,
     tilt: Tw,
@@ -204,7 +207,7 @@ impl Pet {
         let still = Tw::at(0.0);
         let mut p = Pet {
             id: String::new(), wear: String::new(), parts: Vec::new(), tint: (0, 0), x: still, y: Tw::at(20.0), s: Tw::at(0.375), seen: still, on: false,
-            jump: None, blink: None, fidget: None, look: (still, still), joy: 0.0, nap: false, flat: (Tw::at(1.0), Tw::at(1.0)), sway: (0.0, 0.0), puffs: Vec::new(), trick: "", held: false, tilt: still, bite: -9.0, worn: -9.0, study: Default::default(),
+            jump: None, blink: None, fidget: None, look: (still, still), joy: 0.0, nap: false, flat: (Tw::at(1.0), Tw::at(1.0)), sway: (0.0, 0.0), puffs: Vec::new(), trick: "", rope: false, rope_next: true, held: false, tilt: still, bite: -9.0, worn: -9.0, study: Default::default(),
         };
         p.dress(id, wear);
         p
@@ -217,6 +220,13 @@ impl Pet {
         }
         let pet = &all()["pets"][id];
         self.trick = pet["trick"].as_str().unwrap_or("");
+        if self.id != id {
+            if self.rope {
+                self.jump = None;
+                self.rope = false;
+            }
+            self.rope_next = true;
+        }
         self.tint = tints(pet);
         let on = &all()["wear"][wear]["on"][id];
         self.parts = [&pet["parts"], on].into_iter().filter_map(|l| l.as_array()).flatten().map(part).collect();
@@ -232,6 +242,10 @@ impl Pet {
     pub fn sit(&mut self, now: f64, at: Option<(f32, f32, f32)>, calm: bool) {
         let was = self.on;
         (self.on, self.held) = (at.is_some(), false);
+        if !self.on && self.rope {
+            self.jump = None;
+            self.rope = false;
+        }
         let (x, y, s) = at.map_or((self.x.b, if was { self.y.b + 16.0 } else { self.y.b }, if was { self.s.b * 0.5 } else { self.s.b }), |(x, y, side)| (x, y, side / 32.0));
         let (long, how) = if calm { (0.01, LINE) } else if self.on { (0.6, SEAT) } else { (0.3, EASE_IN) };
         for (t, v) in [(&mut self.x, x), (&mut self.y, y), (&mut self.s, s)] {
@@ -253,6 +267,7 @@ impl Pet {
     /// Взяли в руки: замирает там, где был. Возвращает это место.
     pub fn lift(&mut self, now: f64) -> (f32, f32) {
         (self.held, self.jump) = (true, None);
+        self.rope = false;
         let at = (self.x.x(now), self.y.x(now));
         self.carry(at, 0.0, self.s.b);
         at
@@ -306,6 +321,7 @@ impl Pet {
     }
 
     fn act(&mut self, now: f64, long: f32, how: Bez, keys: Vec<(f32, Pose, Bez)>) {
+        self.rope = false;
         self.jump = self.on.then_some(Act { keys, at: now, long, how });
     }
 
@@ -329,6 +345,10 @@ impl Pet {
 
     pub fn sleep(&mut self, now: f64, on: bool) {
         self.nap = on;
+        if on && self.rope {
+            self.jump = None;
+            self.rope = false;
+        }
         self.flat.0.go(now, if on { 1.05 } else { 1.0 }, 0.8, 0.0, OUT);
         self.flat.1.go(now, if on { 0.9 } else { 1.0 }, 0.8, 0.0, OUT);
     }
@@ -358,8 +378,74 @@ impl Pet {
         }
     }
 
+    /// Three short skips. Rope and jump use the same normalized clock; no extra worker or timer.
+    fn skip_rope(&mut self, now: f64) {
+        const SKIPS: usize = 3;
+        let mut keys = Vec::with_capacity(SKIPS * 4 + 1);
+        for n in 0..SKIPS {
+            let at = |t: f32| (n as f32 + t) / SKIPS as f32;
+            keys.extend([
+                (at(0.0), REST, LINE),
+                (at(0.22), pose(0.0, 0.0, 1.10, 0.83), EASE_OUT),
+                (at(0.50), pose(-7.0, 0.0, 0.96, 1.04), EASE_IN),
+                (at(0.80), pose(0.0, 0.0, 1.12, 0.86), EASE_OUT),
+            ]);
+        }
+        keys.push((1.0, REST, LINE));
+        self.act(now, 1.56, LINE, keys);
+        self.rope = self.jump.is_some();
+        // Keep the wings still so the rope stays attached to their tips.
+        self.fidget = None;
+    }
+
+    /// The same Act drives a three-turn rope. Negative swing passes behind/over the head.
+    fn rope_frame(&self, now: f64) -> Option<(f32, f32)> {
+        let act = self.jump.as_ref().filter(|_| self.rope && self.id == "owl")?;
+        let t = ((now - act.at) / act.long as f64) as f32;
+        if !(0.0..1.0).contains(&t) { return None }
+        let swing = -(t * 3.0 * std::f32::consts::TAU).cos();
+        Some((swing, (t * 12.0).min((1.0 - t) * 12.0).min(1.0)))
+    }
+
+    /// A cached native path rotates around the two wing tips; its thin outline reads on both themes.
+    fn draw_rope(p: &mut Paint, swing: f32, visibility: f32) {
+        use crate::paint::r;
+        const CORD: &str = "M7 22C3.6 27.1 8.5 34 16 34C23.5 34 28.4 27.1 25 22";
+        let was = p.alpha;
+        p.alpha *= visibility;
+        if swing.abs() < 0.06 {
+            p.line((7.0, 22.0), (25.0, 22.0), 0x29495dff, 2.4);
+            p.line((7.0, 22.0), (25.0, 22.0), 0x69e1caff, 1.45);
+        } else {
+            // The high half reaches just above the owl's ears; the low half passes beneath its feet.
+            p.push((16.0, 22.0), (1.0, if swing < 0.0 { swing * 1.5 } else { swing }), (0.0, 0.0));
+            p.icon(CORD, r(0.0, 0.0, 24.0, 24.0), 0x29495dff, 2.4);
+            p.icon(CORD, r(0.0, 0.0, 24.0, 24.0), 0x69e1caff, 1.45);
+            p.pop();
+        }
+        p.alpha = was;
+    }
+
+    fn draw_rope_handles(p: &mut Paint, visibility: f32) {
+        let was = p.alpha;
+        p.alpha *= visibility;
+        for (x, dx) in [(7.0, 0.6), (25.0, -0.6)] {
+            p.line((x - dx, 20.6), (x + dx, 23.2), 0x29495dff, 2.5);
+            p.line((x - dx, 20.8), (x + dx, 22.9), 0xffc972ff, 1.5);
+        }
+        p.alpha = was;
+    }
+
     /// Коронный номер, у каждого свой.
     pub fn show(&mut self, now: f64, luck: &mut dyn FnMut() -> f32) {
+        if self.id == "owl" && self.on && !self.held && !self.nap {
+            let rope = self.rope_next;
+            self.rope_next = !rope;
+            if rope {
+                self.skip_rope(now);
+                return;
+            }
+        }
         const HOW: Bez = [0.3, 0.9, 0.4, 1.0];
         let (p, trick) = (pose, self.trick);
         let mut go = |long: f32, how: Bez, keys: &[(f32, Pose)]| self.act(now, long, how, keys.iter().map(|k| (k.0, k.1, LINE)).collect());
@@ -429,6 +515,7 @@ impl Pet {
     pub fn busy(&mut self, now: f64) -> bool {
         let over = |a: &Option<Act>| a.as_ref().is_some_and(|a| now >= a.at + a.long as f64);
         if over(&self.jump) {
+            self.rope = false;
             self.jump = None;
         }
         self.blink = self.blink.filter(|b| now < b.0 + 0.19 * b.1 as f64);
@@ -483,6 +570,10 @@ impl Pet {
         // наряд падает на место сверху
         let worn = bend([0.3, 1.5, 0.4, 1.0], ((now - self.worn) / 0.42) as f32);
         let all = p.alpha;
+        let rope = self.rope_frame(now);
+        if let Some((swing, fade)) = rope.filter(|(swing, _)| *swing < 0.0) {
+            Self::draw_rope(p, swing, fade);
+        }
         for part in &mut self.parts {
             let shown = match part.kind {
                 Kind::Open => !joy && !self.nap,
@@ -534,6 +625,12 @@ impl Pet {
             }
         }
         p.alpha = all;
+        if let Some((swing, fade)) = rope {
+            if swing >= 0.0 {
+                Self::draw_rope(p, swing, fade);
+            }
+            Self::draw_rope_handles(p, fade);
+        }
         self.draw_study(p, now, look);
         (0..8).for_each(|_| p.pop());
         p.alpha = was;
@@ -649,6 +746,79 @@ mod tests {
         assert_eq!([0, 11, 12, 99, 100, 999].map(level), [1, 1, 2, 3, 4, 5]);
     }
 
+    #[test]
+    fn owl_rope_lifecycle() {
+        let mut owl = Pet::new("owl", "none");
+        owl.sit(0.0, Some((16.0, 20.0, 32.0)), true);
+        owl.show(1.0, &mut || 0.4);
+        assert!(owl.rope && !owl.rope_next && owl.busy(1.1) && !owl.slight(1.1));
+        for n in 0..3 {
+            let at = 1.0 + n as f64 * 0.52;
+            let (front, fade) = owl.rope_frame(at + 0.26).unwrap();
+            assert!(front > 0.99 && (0.0..=1.0).contains(&fade));
+            assert!(owl.jump.as_ref().unwrap().now(at + 0.26).unwrap().y < -6.9);
+            if n > 0 {
+                assert!(owl.rope_frame(at).unwrap().0 < -0.99);
+            }
+        }
+        assert!(owl.rope_frame(0.99).is_none());
+        assert!(owl.rope_frame(2.57).is_none());
+        assert!(!owl.busy(2.57) && !owl.rope);
+        owl.show(3.0, &mut || 0.4);
+        assert!(owl.rope_next && !owl.rope && owl.rope_frame(3.5).is_none());
+        assert_eq!(owl.jump.as_ref().unwrap().long, 1.0); // original owl turn
+        assert!(owl.jump.as_ref().unwrap().now(3.2).unwrap().sx < 0.0);
+        owl.show(5.0, &mut || 0.4);
+        assert!(owl.rope_frame(5.3).is_some());
+        owl.lift(5.3);
+        assert!(!owl.rope && owl.rope_frame(5.4).is_none());
+        for interruption in 0..4 {
+            let mut other = Pet::new("owl", "hat");
+            other.sit(0.0, Some((16.0, 20.0, 32.0)), true);
+            other.show(1.0, &mut || 0.4);
+            match interruption {
+                0 => other.sit(1.2, None, true),
+                1 => other.sleep(1.2, true),
+                2 => other.dress("cat", "hat"),
+                _ => other.hop(1.2, 6.0),
+            }
+            assert!(!other.rope && other.rope_frame(1.3).is_none(), "{interruption}");
+        }
+        for id in super::super::yard::KINDS.into_iter().filter(|id| *id != "owl") {
+            let mut pet = Pet::new(id, "none");
+            pet.sit(0.0, Some((16.0, 20.0, 32.0)), true);
+            pet.show(1.0, &mut || 0.4);
+            assert!(!pet.rope && pet.rope_frame(1.2).is_none(), "{id}");
+        }
+    }
+
+    /// The real Direct2D compositor captures successive rope positions, both sizes and themes.
+    #[test]
+    fn owl_rope_native_frames() {
+        use crate::paint::{r, TEXT};
+        let Some(mut p) = Paint::off((720.0, 326.0), 2.0) else { return };
+        p.begin();
+        for dark in [false, true] {
+            let y = if dark { 163.0 } else { 0.0 };
+            p.fill(r(0.0, y, 720.0, 163.0), 0.0, if dark { 0x202534ff } else { 0xf3e9dbff });
+            let tint = if dark { 0xfff0dbff } else { 0x493120ff };
+            for (n, time) in [0.07, 0.13, 0.26, 0.39, 0.52, 0.78].into_iter().enumerate() {
+                let x = 56.0 + n as f32 * 120.0;
+                for (cy, size) in [(y + 61.0, 78.0), (y + 133.0, 32.0)] {
+                    let mut pet = Pet::new("owl", "none");
+                    pet.sit(0.0, Some((x, cy, size)), true);
+                    pet.show(1.0, &mut || 0.4);
+                    assert!(pet.rope_frame(1.0 + time).is_some());
+                    pet.draw(&mut p, 1.0 + time, 0.0, 0.0);
+                }
+                p.text(&format!("{time:.2}s"), TEXT, r(x - 24.0, y + 97.0, 64.0, 18.0), tint);
+            }
+        }
+        p.end().expect("native owl rope frames");
+        let pixels = p.dots();
+        assert!(pixels.iter().any(|q| q[0] == 0xca && q[1] == 0xe1 && q[2] == 0x69 && q[3] == 255), "actual rope pixels missing");
+        p.dump("owl-rope-native-frames");
+    }
     #[test]
     fn carrying() {
         let mut p = Pet::new("cat", "hat");
