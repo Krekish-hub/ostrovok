@@ -364,16 +364,16 @@ fn lyrics(name: &'static str) -> Option<Vec<String>> {
     Some(f.cut)
 }
 
-/// Знакомство: четыре шага, и как второй отвечает на курсор.
+/// Знакомство: все шаги, и как выбор модулей отвечает на курсор.
 fn meets(name: &'static str) -> Option<Vec<String>> {
     let mut f = rich(name)?;
     f.i.jot_away();
     f.i.show(Tab::Meet);
-    for n in 0..4 {
+    for n in 0..super::meet::STEPS {
         f.shot(&format!("meet-{n}"));
-        if n == 1 {
+        if n == 2 {
             f.i.meet_click(Key(Part::Meet, "part", 5));
-            f.shot("meet-1-on");
+            f.shot("meet-2-on");
         }
         f.i.meet_click(Key(Part::Meet, "next", 0));
     }
