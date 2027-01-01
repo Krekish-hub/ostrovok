@@ -56,6 +56,7 @@ const DONE: u8 = 7;
 /// Сколько секунд можно передумать.
 const BACK: f64 = 6.0;
 const LATER: i64 = 600;
+const LONGER: i64 = 3600;
 /// Сколько качается колокольчик после каждого зова.
 const SWING: f64 = 2.2;
 /// Опоздали меньше чем на столько секунд: ещё не «было».
@@ -131,6 +132,8 @@ impl Row {
 /// Карточка напоминания: о чём она, слова и сколько в них строк.
 struct Card {
     ids: Vec<usize>,
+    serial: usize,
+    single: Option<(i64, Option<Again>)>,
     name: String,
     sub: String,
     lines: f32,
@@ -162,6 +165,8 @@ pub struct Jot {
     lit: (Vec<usize>, f64),
     /// Остаётся после ухода карточки, пока та гаснет.
     card: Option<Card>,
+    /// The session-only identity survives module reset so held buttons cannot target a new card.
+    card_serial: usize,
     /// Карточка на островке.
     up: bool,
     since: f64,
@@ -176,7 +181,7 @@ impl Default for Jot {
     fn default() -> Jot {
         Jot {
             list: Vec::new(), next: 1, ready: false, new: Field::default(), edit: Field::default(), on: (0, false), was: String::new(), held: false, chip: String::new(), loops: false, roll: Roller::default(), view: Spring::at(0.0),
-            full: -9.0, lit: (Vec::new(), -9.0), card: None, up: false, since: -9.0, called: -9.0, calls: 0, away: false, polite: None,
+            full: -9.0, lit: (Vec::new(), -9.0), card: None, card_serial: 0, up: false, since: -9.0, called: -9.0, calls: 0, away: false, polite: None,
         }
     }
 }
@@ -280,7 +285,8 @@ impl Isle {
             self.unpop();
         }
         [WHEN, BLINK, SINK, GONE, CALL, READ, FULL, DONE].into_iter().for_each(|n| self.never(Due::Own(Part::Jot, n)));
-        self.jot = Jot::default();
+        let card_serial = self.jot.card_serial;
+        self.jot = Jot { card_serial, ..Default::default() };
     }
 
     fn jot_save(&self) {
@@ -626,7 +632,25 @@ impl Isle {
 
     // ---------- нажатия ----------
 
+    fn jot_card_accepts(&self, k: Key) -> bool {
+        let Some(c) = self.jot.card.as_ref().filter(|c| self.jot.up && self.pop == Some(Done) && c.serial == k.2 && c.won.is_none()) else { return false };
+        if let [id] = &c.ids[..] {
+            let Some((at, again)) = c.single else { return false };
+            let now = secs(&self.time());
+            let valid = self.jot.list.iter().any(|r| r.id == *id && r.due(now) && r.note.at == Some(at) && r.note.again == again && r.note.text == c.name);
+            return valid && match k.1 {
+                "yes" | "later" => true,
+                "later-hour" => again.is_none(),
+                _ => false,
+            };
+        }
+        c.ids.len() > 1 && matches!(k.1, "fine" | "see")
+    }
+
     pub(super) fn jot_click(&mut self, k: Key) {
+        if matches!(k.1, "yes" | "later" | "later-hour" | "fine" | "see") && !self.jot_card_accepts(k) {
+            return;
+        }
         match k.1 {
             "tick" => self.jot_tick(k.2),
             "text" => self.jot_edit(k.2),
@@ -642,7 +666,6 @@ impl Isle {
                 self.jot.new.set(&TRY[k.2.min(TRY.len() - 1)]);
                 self.jot_take();
             }
-            "yes" | "later" if self.jot.card.as_ref().is_some_and(|c| c.won.is_some()) => {}
             "yes" if self.jot_won() => self.hop(9.0, 1.4),
             "yes" => {
                 let ids = self.jot_close();
@@ -651,8 +674,8 @@ impl Isle {
                     self.jot_tick(id);
                 }
             }
-            "later" => {
-                let at = secs(&self.time()) + LATER;
+            "later" | "later-hour" => {
+                let at = secs(&self.time()) + if k.1 == "later-hour" { LONGER } else { LATER };
                 let ids = self.jot_close();
                 self.jot.list.iter_mut().filter(|r| ids.contains(&r.id)).for_each(|r| r.note.at = Some(at));
                 self.jot_changed();
@@ -790,7 +813,12 @@ impl Isle {
             }
         };
         let lines = self.p.as_mut().map_or(1.0, |p| (p.measure(&name, CARD, ROOM).1 / 20.0).round().clamp(1.0, 3.0));
-        Card { ids, name, sub, lines, won: None }
+        let single = match mine[..] {
+            [n] => n.at.map(|at| (at, n.again)),
+            _ => None,
+        };
+        self.jot.card_serial = self.jot.card_serial.wrapping_add(1).max(1);
+        Card { ids, serial: self.jot.card_serial, single, name, sub, lines, won: None }
     }
 
     /// Место заняла карточка таймера или «Фокуса»: напоминание вернётся после неё.
@@ -1199,6 +1227,20 @@ impl Isle {
         (p.alpha, self.ui.deaf) = (was, deaf);
     }
 
+    /// Only a single nonrecurring reminder offers the longer snooze. Existing recurrence and
+    /// multi-reminder actions retain their two-button layout and scheduling semantics.
+    fn jot_actions(card: &Card, wide: f32) -> [Option<(&'static str, &'static str, Skin, f32)>; 3] {
+        if card.ids.len() == 1 && card.single.is_some_and(|(_, again)| again.is_none()) {
+            let first = 72.0;
+            let rest = (wide - first - 16.0) / 2.0;
+            [Some(("yes", t!("Готово", "Done"), MAIN, first)), Some(("later", t!("10 мин", "10 min"), PLAIN, rest)), Some(("later-hour", t!("1 час", "1 hour"), PLAIN, rest))]
+        } else if card.ids.len() == 1 {
+            [Some(("yes", t!("Готово", "Done"), MAIN, 92.0)), Some(("later", t!("Через 10 минут", "In 10 min"), PLAIN, wide - 100.0)), None]
+        } else {
+            [Some(("see", t!("Посмотреть", "Look"), MAIN, 116.0)), Some(("fine", t!("Понятно", "Got it"), PLAIN, wide - 124.0)), None]
+        }
+    }
+
     /// Карточка напоминания.
     pub(super) fn jot_view(&mut self, p: &mut Paint, a: R) {
         let Some(card) = self.jot.card.take() else { return };
@@ -1278,10 +1320,10 @@ impl Isle {
         self.ui.deaf |= won.is_some();
         line(self, p, 0.18);
         p.alpha *= won.map_or(1.0, |t| 1.0 - t / 0.2);
-        let all = if card.ids.len() == 1 { [("yes", t!("Готово", "Done"), MAIN), ("later", t!("Через 10 минут", "In 10 min"), PLAIN)] } else { [("see", t!("Посмотреть", "Look"), MAIN), ("fine", t!("Понятно", "Got it"), PLAIN)] };
-        let first = if card.ids.len() == 1 { 92.0 } else { 116.0 };
-        for (name, text, how, x, w) in [(all[0].0, all[0].1, all[0].2, b.x, first), (all[1].0, all[1].1, all[1].2, b.x + first + 8.0, b.w - first - 8.0)] {
-            self.pill(p, Isle::jot_key(name, 0), r(x, b.y + 40.0 + tall, w, 30.0), text, how);
+        let mut x = b.x;
+        for (name, text, how, w) in Self::jot_actions(&card, b.w).into_iter().flatten() {
+            self.pill(p, Isle::jot_key(name, card.serial), r(x, b.y + 40.0 + tall, w, 30.0), text, how);
+            x += w + 8.0;
         }
         p.pop();
         (p.alpha, self.ui.deaf) = (was, deaf);
@@ -1396,6 +1438,7 @@ mod tests {
     }
 
     fn click(i: &mut Isle, name: &'static str, n: usize) {
+        let n = if matches!(name, "yes" | "later" | "later-hour" | "fine" | "see") { i.jot.card.as_ref().map_or(n, |c| c.serial) } else { n };
         i.clicked(Key(Part::Jot, name, n));
     }
 
@@ -1581,6 +1624,116 @@ mod tests {
         assert_eq!(card(&i), None);
     }
 
+    #[test]
+    fn snooze_hour_identity_and_legacy_actions() {
+        let (mut i, _) = isle();
+        at(&mut i, "2026-12-24T09:00:00");
+        due(&mut i, "Call", 0);
+        wait(&mut i, 0.3);
+        let serial = i.jot.card.as_ref().unwrap().serial;
+        assert!(serial != 0 && i.jot.up);
+        assert!(i.jot_card_accepts(Key(Part::Jot, "later-hour", serial)));
+        let old = Key(Part::Jot, "later-hour", serial);
+        let now = secs(&i.time());
+        i.clicked(old);
+        assert_eq!(i.jot.list[0].note.at, Some(now + LONGER));
+        assert!(!i.jot.list[0].note.told && !i.jot.list[0].note.done && i.jot.list[0].note.again.is_none());
+        i.clicked(old);
+        assert_eq!(i.jot.list[0].note.at, Some(now + LONGER));
+        // Recreate a reminder card, including a new occurrence of the very same note.
+        at(&mut i, "2026-12-24T10:00:00");
+        wait(&mut i, 2.0);
+        let current = i.jot.card.as_ref().unwrap().serial;
+        assert_ne!(serial, current);
+        let before = i.jot.list[0].note.clone();
+        i.clicked(old);
+        i.clicked(Key(Part::Jot, "later", serial));
+        i.clicked(Key(Part::Jot, "yes", serial));
+        assert_eq!(i.jot.list[0].note, before);
+        click(&mut i, "later", 0);
+        assert_eq!(i.jot.list[0].note.at, Some(secs(&i.time()) + LATER));
+        // A removed reminder cannot be snoozed even if its card is fading/current.
+        let (mut i, _) = isle();
+        at(&mut i, "2026-12-24T09:00:00");
+        due(&mut i, "Call", 0);
+        wait(&mut i, 0.3);
+        let k = Key(Part::Jot, "later-hour", i.jot.card.as_ref().unwrap().serial);
+        i.jot.list[0].gone = true;
+        let before = i.jot.list[0].note.clone();
+        i.clicked(k);
+        assert_eq!(i.jot.list[0].note, before);
+        i.jot.list[0].gone = false;
+        i.jot.list[0].note.text = "Replacement".into();
+        assert!(!i.jot_card_accepts(k));
+        i.jot.list[0].note.text = "Call".into();
+        i.jot.list[0].note.at = Some(secs(&i.time()) + 600);
+        assert!(!i.jot_card_accepts(k));
+        i.jot_away();
+        i.jot_open();
+        due(&mut i, "Call", 0);
+        wait(&mut i, 2.0);
+        assert_ne!(i.jot.card.as_ref().unwrap().serial, k.2);
+        assert!(!i.jot_card_accepts(k));
+    }
+
+    #[test]
+    fn snooze_hour_not_offered_for_recurrence_or_groups() {
+        let (mut i, _) = isle();
+        at(&mut i, "2026-12-24T09:00:00");
+        let now = secs(&i.time());
+        i.jot_put(Note { text: "Repeat".into(), at: Some(now), again: Some(Again::Week(127, 540)), ..Default::default() }, 0.0);
+        wait(&mut i, 0.3);
+        let c = i.jot.card.as_ref().unwrap();
+        assert_eq!(Isle::jot_actions(c, 228.0).into_iter().flatten().count(), 2);
+        let key = Key(Part::Jot, "later-hour", c.serial);
+        let before = i.jot.list[0].note.clone();
+        i.clicked(key);
+        assert_eq!(i.jot.list[0].note, before);
+        click(&mut i, "later", 0);
+        assert_eq!(i.jot.list[0].note.again, before.again);
+        assert_eq!(i.jot.list[0].note.at, Some(secs(&i.time()) + LATER));
+        let (mut i, _) = isle();
+        due(&mut i, "First", 0);
+        due(&mut i, "Second", 0);
+        wait(&mut i, 0.3);
+        let c = i.jot.card.as_ref().unwrap();
+        assert_eq!(c.ids.len(), 2);
+        assert_eq!(Isle::jot_actions(c, 228.0).into_iter().flatten().map(|a| a.0).collect::<Vec<_>>(), ["see", "fine"]);
+        let key = Key(Part::Jot, "later-hour", c.serial);
+        assert!(!i.jot_card_accepts(key));
+    }
+
+    #[test]
+    fn snooze_buttons_native_fits() {
+        let check = |name| {
+            let Some(mut p) = Paint::off((348.0, 104.0), 2.0) else { return };
+            let (mut i, _) = isle();
+            i.still = true;
+            due(&mut i, "Call", 0);
+            wait(&mut i, 2.0);
+            let card = i.jot.card.as_ref().unwrap();
+            let serial = card.serial;
+            let all = Isle::jot_actions(card, 228.0);
+            let mut x = 104.0;
+            for (_, label, skin, w) in all.into_iter().flatten() {
+                assert!(p.exact(label, skin.s) + 10.0 <= w, "{label}: {w}");
+                x += w + 8.0;
+            }
+            assert!((x - 8.0 - 332.0).abs() < 0.001);
+            p.begin();
+            p.fill(r(0.0, 0.0, 348.0, 104.0), 24.0, i.look.bg);
+            i.ui.deaf = false;
+            i.jot_view(&mut p, r(0.0, 0.0, 348.0, 104.0));
+            p.end().expect("native snooze card");
+            for (name, point) in [("yes", (140.0, 75.0)), ("later", (219.0, 75.0)), ("later-hour", (297.0, 75.0))] {
+                assert_eq!(i.ui.at(point, false).unwrap().1, Key(Part::Jot, name, serial));
+            }
+            p.dump(name);
+        };
+        check("jot-snooze-ru");
+        crate::lang::english(|| check("jot-snooze-en"));
+    }
+
     /// Компьютер спал: одна карточка обо всём, и щелчок ведёт на страницу.
     #[test]
     fn slept() {
@@ -1671,7 +1824,6 @@ mod tests {
     }
 
     /// Часы островка в проверке стоят, где поставили: 2026-12-24, четверг.
-    #[cfg(debug_assertions)]
     fn at(i: &mut Isle, t: &str) {
         i.fixed = Moment::of(t);
         i.tick();

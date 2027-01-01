@@ -52,6 +52,42 @@ pub fn number(c: &[char], i: &mut usize) -> Option<f64> {
     text.parse().ok().filter(|v: &f64| v.is_finite())
 }
 
+/// Numeric token used only by the calculator, not by units, currency or time parsing.
+/// Accept the E notation produced by plain(show(...)); the exponent is an adjacent signed
+/// integer of at most three digits. A nonzero value that underflows is not a usable answer.
+fn scientific(c: &[char], i: &mut usize) -> Option<f64> {
+    let from = *i;
+    let mantissa = number(c, i)?;
+    if !matches!(c.get(*i), Some('e' | 'E')) {
+        return Some(mantissa);
+    }
+    let head = *i;
+    *i += 1;
+    let sign = match c.get(*i) {
+        Some('+' | '-' | '−') => {
+            let sign = if c[*i] == '+' { '+' } else { '-' };
+            *i += 1;
+            Some(sign)
+        }
+        _ => None,
+    };
+    let tail = *i;
+    *i += c[*i..].iter().take_while(|c| c.is_ascii_digit()).count();
+    // Reject malformed exponents and suffixes that look like product/file identifiers.
+    // The usual separated math words (e.g. "1e3 times 2") remain available.
+    if !(1..=3).contains(&(*i - tail)) || c.get(*i).is_some_and(|c| c.is_alphabetic() || *c == '_' || matches!(*c, '.' | ',')) {
+        return None;
+    }
+    // Parse the combined token once: multiplying by a separate power of ten would round
+    // twice and can overflow/underflow even when the final value is representable.
+    let mut text: String = c[from..head].iter().copied().filter(|c| !c.is_whitespace()).map(|c| if c == ',' { '.' } else { c }).collect();
+    text.push('e');
+    if let Some(sign) = sign { text.push(sign); }
+    text.extend(&c[tail..*i]);
+    let v: f64 = text.parse().ok()?;
+    (v.is_finite() && (v != 0.0 || mantissa == 0.0)).then_some(v)
+}
+
 /// Двоеточие перед местом `i` стоит в часах: слева до 23, справа ровно две цифры.
 fn time(c: &[char], i: usize) -> bool {
     let left: String = c[..i - 1].iter().skip(c[..i - 1].iter().rposition(|c| !c.is_ascii_digit()).map_or(0, |n| n + 1)).collect();
@@ -80,7 +116,7 @@ fn tokens(q: &str) -> Option<Vec<T>> {
             if one == '0' && c.get(i + 1).is_some_and(char::is_ascii_digit) {
                 return None;
             }
-            out.push(T::Num(number(&c, &mut i)?));
+            out.push(T::Num(scientific(&c, &mut i)?));
             continue;
         }
         if one.is_alphabetic() {
@@ -287,7 +323,12 @@ pub fn neat(v: f64, signs: i32) -> String {
     let sign = if v < 0.0 { "−" } else { "" };
     let trim = |t: &str| if t.contains('.') { t.trim_end_matches('0').trim_end_matches('.').to_string() } else { t.to_string() };
     if !(1e-9..1e15).contains(&size) {
-        let t = format!("{size:.9e}");
+        let mut t = format!("{size:.9e}");
+        // At the finite boundary a ten-digit rounded value can exceed f64::MAX.
+        // Leave the usual display alone unless that rounded token cannot be reused.
+        if !t.parse::<f64>().is_ok_and(|v| v.is_finite() && v != 0.0) {
+            t = format!("{size:e}");
+        }
         let (head, tail) = t.split_once('e').unwrap_or((&t, "0"));
         return format!("{sign}{}·10^{}", point(trim(head)), tail.replace('-', "−"));
     }
@@ -367,7 +408,7 @@ mod tests {
         assert_eq!(count(&("1+".repeat(90) + "1")), Some(91.0));
         assert_eq!(count(&("(".repeat(30) + "5+5")), Some(10.0));
         // случайный набор знаков
-        let signs: Vec<char> = "0123456789.,+-*/^%()х√ от=²".chars().collect();
+        let signs: Vec<char> = "0123456789.,+-*/^%()х√ от=²Ee−".chars().collect();
         let mut n = 7u32;
         for _ in 0..20_000 {
             let q: String = (0..12).map(|_| { n = n.wrapping_mul(1664525).wrapping_add(1013904223); signs[(n >> 16) as usize % signs.len()] }).collect();
@@ -375,6 +416,58 @@ mod tests {
                 assert!(v.is_finite() && !show(v).is_empty(), "{q}");
             }
         }
+    }
+
+    #[test]
+    fn scientific_expressions() {
+        for (q, want) in [
+            ("1e3+2", 1002.0), ("1E+3/2", 500.0), ("1,5e2-50", 100.0), ("1.5E2 - 50", 100.0),
+            (".5e-2*2", 0.01), ("1E−3*1000", 1.0), ("-2E4/2", -10000.0), ("1e3 times 2", 2000.0),
+            ("1 234E2+1", 123401.0), ("1e2(3+4)", 700.0), ("1E308*1", 1e308), ("1e-308*1", 1e-308),
+        ] {
+            assert_eq!(count(q), Some(want), "{q}");
+        }
+        for q in [
+            "1e5", "1E-3", "(1e5)", "1e+*2", "1e*2", "1e--2+1", "1e +3", "1 e3+1",
+            "1e2.5+1", "1e2,5+1", "1e2e3+1", "1e2kg+1", "1e2x4", "1e2_foo+1", "1e2 3+1",
+            "1e309+1", "1e308*10", "1e-999+1", "1e1234+1", "1e+0000+1", "12:30", "2024-05",
+        ] {
+            assert_eq!(count(q), None, "{q}");
+        }
+    }
+
+    #[test]
+    fn copied_scientific_results_continue() {
+        let check = || {
+            for original in [2f64.powi(64), 2f64.powi(-64), -2f64.powi(64), -2f64.powi(-64)] {
+                let copied = plain(&show(original));
+                assert!(copied.contains('E') && count(&copied).is_none());
+                let continued = count(&format!("{copied} / 2")).unwrap();
+                // Existing formatting rounds scientific display to ten significant digits.
+                assert!(((continued - original / 2.0) / original).abs() < 1e-9, "{copied}: {continued}");
+            }
+        };
+        check();
+        crate::lang::english(check);
+    }
+
+    #[test]
+    fn scientific_display_finite_boundaries() {
+        let check = || {
+            for original in [f64::MAX, -f64::MAX, f64::MIN_POSITIVE, f64::from_bits(1), -f64::from_bits(1)] {
+                let copied = plain(&show(original));
+                let v = count(&format!("{copied}*1")).unwrap();
+                assert!(v.is_finite() && v != 0.0, "{copied}");
+                if original.abs() == f64::MAX || original.abs() == f64::from_bits(1) {
+                    assert_eq!(v, original, "{copied}");
+                }
+            }
+            let copied = plain(&show(f64::MAX));
+            assert_eq!(count(&format!("{copied}/2")), Some(f64::MAX / 2.0));
+            assert_eq!(count("1.797693135e308/2"), None); // rounded token itself is nonfinite
+        };
+        check();
+        crate::lang::english(check);
     }
 
     #[test]
