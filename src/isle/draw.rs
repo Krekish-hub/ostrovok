@@ -235,7 +235,10 @@ impl Isle {
                 Power => self.power_view(p, own(270.0, 40.0)),
                 Device => self.device_view(p, own(320.0, 64.0)),
                 Update => self.update_view(p, own(392.0, 72.0)),
-                Done => self.done_view(p, own(350.0, 72.0)),
+                Done => {
+                    let (w, h, _) = self.timer_done_size();
+                    self.done_view(p, own(w, h))
+                },
                 Live => self.live_view(p),
                 Game => self.after_view(p, own(self.after_wide(), 82.0)),
                 Shot => {
