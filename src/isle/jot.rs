@@ -1624,7 +1624,6 @@ mod tests {
         assert_eq!(card(&i), None);
     }
 
-    #[cfg(debug_assertions)]
     #[test]
     fn snooze_hour_identity_and_legacy_actions() {
         let (mut i, _) = isle();
@@ -1677,7 +1676,6 @@ mod tests {
         assert!(!i.jot_card_accepts(k));
     }
 
-    #[cfg(debug_assertions)]
     #[test]
     fn snooze_hour_not_offered_for_recurrence_or_groups() {
         let (mut i, _) = isle();
@@ -1826,7 +1824,6 @@ mod tests {
     }
 
     /// Часы островка в проверке стоят, где поставили: 2026-12-24, четверг.
-    #[cfg(debug_assertions)]
     fn at(i: &mut Isle, t: &str) {
         i.fixed = Moment::of(t);
         i.tick();
