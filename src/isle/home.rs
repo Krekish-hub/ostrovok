@@ -170,6 +170,8 @@ impl Isle {
                 self.go();
             }
             "pause" => self.pause(),
+            "watch-open" => self.show(Tab::Stopwatch),
+            "watch-toggle" | "watch-reset" | "watch-lap" => self.stopwatch_click(k.1),
             "focus" => self.show(Tab::Focus),
             "jot" => self.show(Tab::Jot),
             "sound" => self.store("sound", json!(!self.flag("sound", true))),
@@ -414,6 +416,10 @@ impl Isle {
                 y += 38.0;
             }
         }
+        self.label(p, r(a.x, y + 1.0, 238.0, 26.0), t!("Измерить время", "Measure elapsed time"));
+        let name = t!("Секундомер", "Stopwatch");
+        let wide = p.exact(name, TEXT) + 26.0;
+        self.pill(p, key("watch-open", 0), r(a.right() - wide, y, wide, 28.0), name, PLAIN);
     }
 
     #[cfg(debug_assertions)]

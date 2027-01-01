@@ -371,6 +371,7 @@ impl Isle {
                 Tab::Home => self.home_page(p, a),
                 Tab::Music => self.music_page(p, a),
                 Tab::Timer => self.timer_page(p, a),
+                Tab::Stopwatch => self.stopwatch_page(p, a),
                 Tab::Shelf => self.shelf_page(p, a),
                 Tab::Notes => self.notes_page(p, a),
                 Tab::Settings | Tab::Look | Tab::Wall | Tab::Dock | Tab::Alerts | Tab::Report | Tab::Sets => self.knobs_page(p, t, a),
