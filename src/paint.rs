@@ -720,17 +720,29 @@ impl Paint {
     }
 
     pub fn end(&mut self) -> Result<()> {
+        // Only active, logged Dock frames. No new locks or GPU calls.
+        let trace = self.name == log::DOCK && !self.hush && self.last.is_some();
+        let mut present = None;
         let ours = Instant::now();
         let card;
+        let end_draw;
         unsafe {
             let done = self.dc.EndDraw(None, None);
             #[cfg(debug_assertions)]
+            { end_draw = Instant::now(); }
+            #[cfg(debug_assertions)]
             std::thread::sleep(std::time::Duration::from_millis(std::mem::take(&mut self.stuck)));
             card = Instant::now();
+            #[cfg(not(debug_assertions))]
+            { end_draw = card; }
             // экрана уже дождались в `wait`, поэтому показ не ждёт ничего и соседей не держит
             let show = |s: &IDXGISwapChain2| {
+                let lock_from = trace.then(Instant::now);
                 let _hold = self.card.hold();
-                s.Present(if self.rush.take() { 0 } else { self.pace }, DXGI_PRESENT(0)).ok()
+                let call_from = trace.then(Instant::now);
+                let result = s.Present(if self.rush.take() { 0 } else { self.pace }, DXGI_PRESENT(0)).ok();
+                if let (Some(a), Some(b)) = (lock_from, call_from) { present = Some([a, b, Instant::now()]); }
+                result
             };
             done.and_then(|_| self.swap.as_ref().map_or(Ok(()), show)).inspect_err(|e| {
                 log::note(format!("видеокарта пропала: {}, код {:08X}", self.name, e.code().0));
@@ -747,7 +759,8 @@ impl Paint {
         self.took = parts.iter().sum();
         // секунды без кадра это сон компьютера, а не рывок
         if let Some(gap) = self.last.map(ms).filter(|g| *g < 5000.0 && !self.hush) {
-            log::frame(self.name, self.place, gap, self.due * self.pace.max(1) as f32, ms(self.from), parts);
+            let api = if gap > 50.0 { present.map(|p| log::FrameApi::from_instants(ours, end_draw, p)) } else { None };
+            log::frame_with_api(self.name, self.place, gap, self.due * self.pace.max(1) as f32, ms(self.from), parts, api);
         }
         self.last = Some(now);
         if self.frame % 32 == 0 && !self.hush && self.swap.is_some() {

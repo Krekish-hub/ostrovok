@@ -508,6 +508,9 @@ impl Show {
     fn draw_frame(&mut self, t: f32, dt: f32, fade: f32, turn: f32) -> Result<bool> {
         let mut busy = turn < 1.0;
         step(3);
+        // Here consecutive draws are one animation, not separate wakeups.
+        // wait() gives begin() its existing permit, so the OS is still waited on only once.
+        self.p.wait();
         self.p.begin();
         step(4);
         let dc = self.p.dc.clone();
@@ -781,6 +784,7 @@ unsafe fn run(h: HWND, desk: HWND, icons: Option<HWND>, whole: RECT, all: &[RECT
         }
         if !open {
             // рабочий стол закрыт окнами или игрой: не рисуем и почти не просыпаемся
+            show.p.doze();
             last = now;
             // надолго: видеопамять нужнее игре. На экране остаётся последний кадр
             if now - *shut.get_or_insert(now) > Duration::from_secs(if quiet() { 1 } else { 60 }) && !show.bare {
@@ -808,6 +812,7 @@ unsafe fn run(h: HWND, desk: HWND, icons: Option<HWND>, whole: RECT, all: &[RECT
                 want.id = "none".into();
                 return Ok(());
             }
+            show.p.doze();
             last = now;
             nap.wait(if show.load.is_some() { 0.01 } else { 0.25 });
             continue;
@@ -882,6 +887,7 @@ unsafe fn run(h: HWND, desk: HWND, icons: Option<HWND>, whole: RECT, all: &[RECT
             }
         }
         if film == Some(false) && steady {
+            show.p.doze();
             last = now;
             nap.wait(if calm && !awake { 0.06 } else { show.reel(|r| r.due()).unwrap_or(0.06) });
             continue;
@@ -892,6 +898,7 @@ unsafe fn run(h: HWND, desk: HWND, icons: Option<HWND>, whole: RECT, all: &[RECT
         let rests = if stands { true } else if still { !busy && now - moved > Duration::from_millis(100) } else { calm && !awake && !busy };
         if rests && steady && (!stands || !busy) {
             // тихий режим: всё улеглось, ждём курсор
+            show.p.doze();
             last = now;
             MsgWaitForMultipleObjectsEx(None, 60, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
             continue;
@@ -918,14 +925,15 @@ unsafe fn run(h: HWND, desk: HWND, icons: Option<HWND>, whole: RECT, all: &[RECT
             }
         }
         // пока с обоями играют, кадров больше; под музыку тоже: удар должен попасть в такт
-        show.p.pace = pace(refresh.hz(), if awake || leaving || show.shown < 1.0 || want.own() { 120 } else if show.song.on > 0.0 { 60 } else { 48 });
-        if want.own() {
-            // кадры идут со скоростью видео или только за курсором: промежутки между ними не рывки
+        let next_pace = if film.is_some() && steady { 1 } else {
+            pace(refresh.hz(), if awake || leaving || show.shown < 1.0 || want.own() { 120 } else if show.song.on > 0.0 { 60 } else { 48 })
+        };
+        // At a pace change, the elapsed interval belonged to the previous budget.
+        // Own files have variable frame intervals; preserve the existing no-gap accounting.
+        if show.p.pace != next_pace || want.own() {
             show.p.doze();
         }
-        if film.is_some() && steady {
-            show.p.pace = 1;
-        }
+        show.p.pace = next_pace;
         let fade = show.shown;
         busy |= show.draw(t, if calm { if awake { dt } else { dt * 0.5 } } else { dt }, fade)?;
         busy |= fade < 1.0;

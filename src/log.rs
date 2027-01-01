@@ -138,6 +138,25 @@ impl Dxgi {
     }
 }
 
+/// Длительность вызовов API, не занятость GPU и не глубина очереди.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FrameApi {
+    pub end_draw: f32,
+    pub present_lock: f32,
+    pub present_call: f32,
+}
+
+impl FrameApi {
+    pub fn from_instants(ours: std::time::Instant, end_draw: std::time::Instant, present: [std::time::Instant; 3]) -> Self {
+        let ms = |a: std::time::Instant, b: std::time::Instant| b.saturating_duration_since(a).as_secs_f32() * 1000.0;
+        Self { end_draw: ms(ours, end_draw), present_lock: ms(present[0], present[1]), present_call: ms(present[1], present[2]) }
+    }
+
+    fn append(self, out: &mut String) {
+        let _ = write!(out, ", API wall ms: EndDraw {:.1}, Present lock {:.1}, Present call {:.1}", self.end_draw, self.present_lock, self.present_call);
+    }
+}
+
 /// Кадры одного окна с прошлой записи.
 #[derive(Default, Clone, Copy)]
 struct Frames {
@@ -151,6 +170,7 @@ struct Frames {
     draw_worst: f32,
     /// Из чего сложился худший кадр: экран, свои расчёты, видеокарта, показ, прочее.
     why: [f32; 5],
+    api: Option<FrameApi>,
     /// Число тайм-аутов ожидания экрана.
     missed: u32,
     dxgi: Dxgi,
@@ -162,6 +182,18 @@ struct Frames {
 const OPEN: &str = ", в худшем открыто «";
 
 impl Frames {
+    fn record(&mut self, place: &'static str, gap: f32, due: f32, draw: f32, parts: [f32; 4], api: Option<FrameApi>) {
+        self.all += 1;
+        self.late += (gap > due * 1.5 + 1.0) as u32;
+        self.jerk += (gap > 50.0) as u32;
+        if gap > self.worst {
+            let [wait, ours, card, show] = parts;
+            (self.worst, self.why, self.place, self.api) = (gap, [wait, ours, card, show, (gap - wait - draw).max(0.0)], place, api);
+        }
+        self.draw += draw as f64;
+        self.draw_worst = self.draw_worst.max(draw);
+    }
+
     fn text(&self, name: &str) -> String {
         let part = self.late as f32 * 100.0 / self.all.max(1) as f32;
         // рывок был: что в худшем кадре заняло больше всего
@@ -176,6 +208,9 @@ impl Frames {
             out += &format!(", экран не ответил {}", self.missed);
         }
         out += &self.dxgi.text();
+        if self.jerk > 0 {
+            if let Some(api) = self.api { api.append(&mut out); }
+        }
         out
     }
 }
@@ -200,11 +235,13 @@ pub fn class(h: HWND) -> String {
     String::from_utf16_lossy(&c[..n])
 }
 
+pub const DOCK: &str = "док";
+
 /// Имя окна для журнала по его классу.
 pub fn name(h: HWND) -> &'static str {
     match class(h).as_str() {
         "OstrovokIsle" => "островок",
-        "OstrovokBar" => "док",
+        "OstrovokBar" => DOCK,
         "OstrovokFiles" => "проводник",
         "OstrovokManager" => "диспетчер",
         "OstrovokWall" => "обои",
@@ -224,23 +261,66 @@ pub fn period() -> f32 {
 /// Кадр во время движения. `gap`: сколько прошло с прошлого, `due`: сколько должно было, `draw`: сколько рисовали.
 /// `parts`: сколько ждали экрана, считали сами, ждали видеокарту и показывали.
 pub fn frame(name: &'static str, place: &'static str, gap: f32, due: f32, draw: f32, parts: [f32; 4]) {
+    frame_with_api(name, place, gap, due, draw, parts, None);
+}
+
+pub fn frame_with_api(name: &'static str, place: &'static str, gap: f32, due: f32, draw: f32, parts: [f32; 4], api: Option<FrameApi>) {
     let Ok(mut all) = FRAMES.lock() else { return };
-    let f = all.entry(name).or_default();
-    f.all += 1;
-    f.late += (gap > due * 1.5 + 1.0) as u32;
-    f.jerk += (gap > 50.0) as u32;
-    if gap > f.worst {
-        let [wait, ours, card, show] = parts;
-        (f.worst, f.why, f.place) = (gap, [wait, ours, card, show, (gap - wait - draw).max(0.0)], place);
-    }
-    f.draw += draw as f64;
-    f.draw_worst = f.draw_worst.max(draw);
+    all.entry(name).or_default().record(place, gap, due, draw, parts, api);
     drop(all);
     // время рывка помогает понять, что его вызвало; чаще раза в минуту не пишем
     if gap > 150.0 && awake().saturating_sub(JERK.load(Ordering::Relaxed)) > 60_000 {
         JERK.store(awake(), Ordering::Relaxed);
-        let [wait, ours, card, show] = parts;
-        note(format!("рывок {gap:.0} мс, {name}: экран {wait:.0}, свои расчёты {ours:.0}, видеокарта {card:.0}, показ {show:.0}, прочее {:.0}", (gap - wait - draw).max(0.0)));
+        note(jerk_text(name, gap, draw, parts, api));
+    }
+}
+
+fn jerk_text(name: &str, gap: f32, draw: f32, parts: [f32; 4], api: Option<FrameApi>) -> String {
+    let [wait, ours, card, show] = parts;
+    let mut out = format!("рывок {gap:.0} мс, {name}: экран {wait:.0}, свои расчёты {ours:.0}, видеокарта {card:.0}, показ {show:.0}, прочее {:.0}", (gap - wait - draw).max(0.0));
+    if let Some(api) = api { api.append(&mut out); }
+    out
+}
+
+#[cfg(test)]
+mod api_timing_tests {
+    use super::*;
+    use std::time::Instant;
+
+    #[test]
+    fn dock_api_wall_split() {
+        let t = Instant::now();
+        let at = |ms| t + Duration::from_millis(ms);
+        let api = FrameApi::from_instants(t, at(180), [at(180), at(186), at(190)]);
+        assert_eq!(api, FrameApi { end_draw: 180.0, present_lock: 6.0, present_call: 4.0 });
+        assert_eq!(FrameApi::from_instants(t, t, [t, t, t]), FrameApi { end_draw: 0.0, present_lock: 0.0, present_call: 0.0 });
+        let parts = [50.0, 10.0, 180.0, 10.0];
+        let old = "рывок 250 мс, док: экран 50, свои расчёты 10, видеокарта 180, показ 10, прочее 0";
+        assert_eq!(jerk_text("док", 250.0, 200.0, parts, None), old);
+        assert_eq!(jerk_text("док", 250.0, 200.0, parts, Some(api)), format!("{old}, API wall ms: EndDraw 180.0, Present lock 6.0, Present call 4.0"));
+    }
+
+    #[test]
+    fn dock_api_worst_record_and_legacy_parser() {
+        let api = FrameApi { end_draw: 30.0, present_lock: 40.0, present_call: 10.0 };
+        let mut f = Frames::default();
+        f.record("", 80.0, 10.0, 80.0, [0.0, 0.0, 30.0, 50.0], Some(api));
+        f.record("", 60.0, 10.0, 60.0, [0.0, 0.0, 60.0, 0.0], None);
+        assert_eq!(f.api, Some(api));
+        f.dxgi.samples = 2;
+        f.dxgi.unavailable = 1;
+        f.dxgi.resets = 1;
+        let with = f.text("док");
+        let mut legacy = f;
+        legacy.api = None;
+        let without = legacy.text("док");
+        assert_eq!(with, format!("{without}, API wall ms: EndDraw 30.0, Present lock 40.0, Present call 10.0"));
+        let sum = |s| sums::sums(&format!("01.01 00:00:00 островок: {s}\n"));
+        assert_eq!(sum(&with), sum(&without));
+        assert!(sum(&with).contains("DXGI несопоставимо 1"));
+        f.record("", 100.0, 10.0, 100.0, [0.0, 0.0, 100.0, 0.0], None);
+        assert!(f.api.is_none());
+        assert!(!f.text("док").contains("API wall ms"));
     }
 }
 

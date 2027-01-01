@@ -112,9 +112,17 @@ try {
  Start-Sleep -Milliseconds 1800 # >1s quiet rest, including the visibility poll interval.
  Send-Wall @{cover=$false}
  Capture-Wall '02-stars-resumed'
- Send-Wall @{id='city';tone=3;calm=$true;play=$false}
+ Send-Wall @{id='city';tone=3;calm=$false;play=$false}
  Start-Sleep -Milliseconds 1200 # Allow the native old/new scene transition to complete.
  Capture-Wall '03-city'
+ # Continuous builtin motion must contribute frame intervals to the existing journal.
+ # The synthetic covered interval is below Paint's 5s cutoff: it must explicitly reset timing.
+ Start-Sleep -Milliseconds 1000
+ Send-Wall @{cover=$true}
+ Start-Sleep -Milliseconds 3500
+ Send-Wall @{cover=$false}
+ Capture-Wall '04-city-resumed'
+ Start-Sleep -Milliseconds 800
 } catch { $failure=$_ }
 finally {
  if ($null -ne $process) {
@@ -145,4 +153,14 @@ finally {
  Write-Host "Wall entry smoke evidence: $lab"
 }
 if ($null -ne $failure) { throw $failure }
-Write-Output 'PASS Debug --wall quiet entry/render/IPC/rest smoke: three real colored offscreen own-window PNGs and clean EOF exit; not desktop classification coverage'
+$journal=Join-Path $profile 'Ostrovok/log.txt'
+$diagnostics=[regex]::Matches([IO.File]::ReadAllText($journal), 'обои: плавность, обои: кадров (?<frames>\d+), [^\r\n]*?худший (?<worst>\d+) мс')
+$frames=0; $worst=0
+foreach ($record in $diagnostics) {
+ $frames += [int]$record.Groups['frames'].Value
+ $worst=[Math]::Max($worst,[int]$record.Groups['worst'].Value)
+}
+if ($frames -lt 2) { throw "Continuous builtin wall frames missing from existing diagnostics ($frames intervals)" }
+if ($worst -ge 3000) { throw "Unexpected multi-second interval in wall diagnostics ($worst ms); covered pause must not count" }
+Write-Output "PASS wall diagnostic intervals=$frames; covered 3500ms pause excluded (worst=$worst ms)"
+Write-Output 'PASS Debug --wall quiet entry/render/IPC/rest smoke: colored offscreen own-window PNGs, frame diagnostics and clean EOF exit; not desktop classification coverage'
