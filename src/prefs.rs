@@ -23,6 +23,10 @@ static SHUT: AtomicBool = AtomicBool::new(false);
 const SCHEMA: &str = "island.schema";
 const CURRENT: u64 = 1;
 
+/// Только этот выпуск знакомит заново: будущие версии не должны повторять показ.
+pub(crate) const MEET_REFRESH: &str = "2.19.15";
+const MEET_EPOCH: &str = "meet.epoch";
+
 /// Испорченный файл (свет погас во время записи) откладываем в сторону. Ошибка: файл держит другая программа.
 fn read(path: &Path) -> std::io::Result<Option<Map<String, Value>>> {
     let Some(text) = crate::sys::kept(path)? else { return Ok(None) };
@@ -134,12 +138,31 @@ pub fn open() {
             std::thread::spawn(move || crate::legacy::tidy(&data));
         }
     }
-    let all = settled(all, new, SHUT.load(Ordering::Relaxed));
+    let shut = SHUT.load(Ordering::Relaxed);
+    let mut all = settled(all, new, shut);
+    meet_refresh(&mut all, crate::update::VERSION, shut);
     if let Some(t) = all.get("lang").and_then(Value::as_str) {
         crate::lang::set(Some(t));
     }
     *ALL.lock().unwrap() = all;
     ring();
+}
+
+/// Поставить показ в очередь на единственный выпуск, не меняя модули и вид.
+/// `meet.epoch` сохраняется даже после того, как сам `meet` уберёт окно знакомства.
+fn meet_refresh(all: &mut Map<String, Value>, version: &str, shut: bool) {
+    if shut {
+        return;
+    }
+    if version == MEET_REFRESH {
+        if all.get(MEET_EPOCH).and_then(Value::as_str) != Some(MEET_REFRESH) {
+            all.insert(MEET_EPOCH.into(), json!(MEET_REFRESH));
+            all.insert("meet".into(), json!({"step": 0, "epoch": MEET_REFRESH}));
+        }
+    } else if all.get("meet").and_then(|v| v["epoch"].as_str()) == Some(MEET_REFRESH) {
+        // Если выпуск пропустили или закрыли до показа, будущие выпуски не показывают его тур.
+        all.remove("meet");
+    }
 }
 
 /// Чего в настройках ещё нет. `shut`: прежних не дали прочитать, и своё поверх них не кладём.
@@ -225,6 +248,53 @@ fn merge(all: &mut Map<String, Value>, v: &Value) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn meet_refresh_only_this_release() {
+        for old in [json!({"bar": "dock", "pet": false, "look": {"size": 1}, "share": false}),
+                    json!({"version": "1.1.0", "meet": {"step": 2, "shown": 2}})] {
+            let mut profile = old.as_object().unwrap().clone();
+            let mut skipped_release = profile.clone();
+            meet_refresh(&mut skipped_release, "2.19.16", false);
+            assert_eq!(skipped_release, profile);
+
+            meet_refresh(&mut profile, "2.19.15", false);
+            assert_eq!(profile[MEET_EPOCH], "2.19.15");
+            assert_eq!(profile["meet"], json!({"step": 0, "epoch": MEET_REFRESH}));
+            for (k, v) in old.as_object().unwrap() {
+                if k != "meet" { assert_eq!(profile[k], *v); }
+            }
+            let pending = profile.clone();
+            meet_refresh(&mut profile, "2.19.15", false);
+            assert_eq!(profile, pending, "пока окно не открывалось, ждём следующего подходящего запуска");
+            let mut later = pending.clone();
+            meet_refresh(&mut later, "2.19.16", false);
+            assert!(!later.contains_key("meet"));
+            assert_eq!(later[MEET_EPOCH], MEET_REFRESH);
+
+            // После прохождения или пропуска снимаем запрос, сохранив отметку выпуска.
+            assert!(merge(&mut profile, &json!({"k": "meet", "v": null})));
+            let text = serde_json::to_string(&profile).unwrap();
+            let mut restart = serde_json::from_str::<Map<String, Value>>(&text).unwrap();
+            meet_refresh(&mut restart, "2.19.15", false);
+            assert_eq!(restart, profile);
+            meet_refresh(&mut restart, "2.19.16", false);
+            assert_eq!(restart, profile);
+        }
+        // Совсем новый профиль в том выпуске тоже получает один показ;
+        // у новичка следующего выпуска обычное знакомство никуда не исчезает.
+        let mut fresh = settled(None, true, false);
+        meet_refresh(&mut fresh, "2.19.15", false);
+        assert_eq!(fresh["meet"]["epoch"], MEET_REFRESH);
+        let mut fresh_later = settled(None, true, false);
+        meet_refresh(&mut fresh_later, "2.19.16", false);
+        assert_eq!(fresh_later["meet"], json!({"step": 0}));
+        assert!(!fresh_later.contains_key(MEET_EPOCH));
+
+        let mut shut = Map::new();
+        meet_refresh(&mut shut, "2.19.15", true);
+        assert!(shut.is_empty(), "не меняем недоступный профиль");
+    }
 
     /// Знакомство показываем только тому, у кого настроек ещё не было.
     #[test]

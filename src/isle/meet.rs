@@ -1,11 +1,11 @@
-//! Знакомство: четыре коротких шага для того, кто поставил островок впервые. Кто с ним уже живёт, их не увидит:
-//! ключ `meet` кладёт в пустые настройки `prefs.rs`, и только когда их ещё не было. Показать снова можно из настроек.
+//! Знакомство: пять коротких шагов. Для новичков и одного обновления на 2.19.15 очередь ставит `prefs.rs`.
+//! После явного завершения или пропуска снимаем очередь; посмотреть снова можно в настройках.
 use super::ui::{fade, say, Key, Kind, Part, Skin, NEW};
 use super::*;
 use crate::lang::L;
 use crate::paint::{mix, r, Paint, R, S, TEXT};
 
-const STEPS: usize = 4;
+pub(super) const STEPS: usize = 5;
 /// Высота всех шагов одна: кнопки под курсором не ездят.
 const TALL: f32 = 316.0;
 const FOOT: f32 = 46.0;
@@ -22,7 +22,7 @@ const SMALL: S = TEXT.size(110);
 const BIG: S = TEXT.size(200).bold();
 
 /// Что предлагаем сразу. Остальное лежит в «Модулях».
-const PARTS: [&str; 12] = ["dock", "wall", "pet", "notes", "shelf", "sky", "jot", "focus", "clip", "shot", "games", "hours"];
+const PARTS: [&str; 12] = ["dock", "wall", "pet", "notes", "shelf", "sky", "jot", "focus", "clip", "shot", "wid", "hours"];
 /// Строки «Вида», которые здесь же и меняют.
 const KNOBS: [&str; 3] = ["bg", "acc", "size"];
 
@@ -36,6 +36,10 @@ const WHEEL: &str = "Q7 3.500 10 17 5M12 7v3";
 const RIGHT: &str = "Q7 3.500 10 17 5M12 3.500V10M7 10h10M14.500 6.500v.8";
 const TICK: &str = "M6.500 12.600l3.700 3.700 7.300-8.100";
 const BACK: &str = "M14.500 6l-6 6 6 6";
+const DOCK: &str = "Q3 8.5 18 8 4M7.500 12.500h.01M12 12.500h.01M16.500 12.500h.01";
+const WIDGETS: &str = "Q3 3 8 8 2Q13 3 8 8 2Q3 13 8 8 2Q13 13 8 8 2";
+const REMIND: &str = "Q5 3 14 18 3M8 8h8M8 12h8M8 16h4";
+const PET: &str = "O7 11 1.600O10.500 7.500 1.600O14.500 7.500 1.600O17.500 11 1.600M12 12c2.500 0 4.500 2.500 4 4.500-.500 2-2.500 1.500-4 1.500-1.500 0-3.500.500-4-1.500-.500-2 1.500-4.500 4-4.500z";
 
 struct Card {
     icon: &'static str,
@@ -51,6 +55,12 @@ const CAN: [Card; 4] = [
     Card { icon: CLOCK, tone: 0xffab30ff, name: L("Таймер", "Timer"), hint: L("Отсчёт всегда на виду", "Always in plain sight") },
     Card { icon: TRAY, tone: 0x4fd8c4ff, name: L("Полка", "Shelf"), hint: L("Подержит файлы", "Holds your files") },
 ];
+const DESKTOP: [Card; 4] = [
+    Card { icon: DOCK, tone: 0x6ea8ffff, name: L("Док", "Dock"), hint: L("Своя панель задач", "Your own taskbar") },
+    Card { icon: WIDGETS, tone: 0x4fd8c4ff, name: L("Виджеты", "Widgets"), hint: L("Часы, прогноз, сеть", "Clocks, forecast, net") },
+    Card { icon: REMIND, tone: 0xffab30ff, name: L("Заметки", "Notes"), hint: L("Ближайшее дело", "Next reminder") },
+    Card { icon: PET, tone: 0xff8fc7ff, name: L("Питомцы", "Pets"), hint: L("Капибара и друзья", "Capybara and friends") },
+];
 const HOW: [Card; 4] = [
     Card { icon: HAND, tone: 0x6ea8ffff, name: L("Наведите", "Hover"), hint: L("Время и показания", "The time and readings") },
     Card { icon: PRESS, tone: 0x3ddc74ff, name: L("Нажмите", "Click"), hint: L("Раскроется целиком", "It opens in full") },
@@ -60,6 +70,8 @@ const HOW: [Card; 4] = [
 
 pub struct Meet {
     step: usize,
+    /// Повторное знакомство уже показывали в этом запуске: без подтверждения ждём следующего запуска.
+    refreshed: bool,
     /// Едет от шага к шагу.
     pos: Tw,
     since: f64,
@@ -69,7 +81,7 @@ pub struct Meet {
 
 impl Default for Meet {
     fn default() -> Meet {
-        Meet { step: 0, pos: Tw::at(0.0), since: -9.0, until: 0.0 }
+        Meet { step: 0, refreshed: false, pos: Tw::at(0.0), since: -9.0, until: 0.0 }
     }
 }
 
@@ -78,14 +90,18 @@ impl Isle {
         Key(Part::Meet, name, n)
     }
 
-    /// Ещё не познакомились.
+    /// Ещё не познакомились, и в этом запуске повторное знакомство пока не показывали.
     pub(super) fn meet_waits(&self) -> bool {
-        self.pref("meet").is_object()
+        self.pref("meet").is_object() && !(self.meet_refresh_pending() && self.meet.refreshed)
+    }
+
+    fn meet_refresh_pending(&self) -> bool {
+        self.pref("meet")["epoch"].as_str() == Some(crate::prefs::MEET_REFRESH)
     }
 
     /// При запуске: новому человеку островок представится сам.
     pub(super) fn meet_plan(&mut self) {
-        if self.meet_waits() && self.pref("meet")["shown"].as_u64().unwrap_or(0) < TRIES {
+        if self.meet_waits() && (self.meet_refresh_pending() || self.pref("meet")["shown"].as_u64().unwrap_or(0) < TRIES) {
             self.later(Due::Own(Part::Meet, COME), 1.8);
         }
     }
@@ -100,15 +116,17 @@ impl Isle {
             // экран занят: подождём, пока освободится
             self.later(Due::Own(Part::Meet, COME), 6.0);
         } else {
-            let shown = self.pref("meet")["shown"].as_u64().unwrap_or(0) + 1;
-            self.meet_keep(json!({"step": self.pref("meet")["step"], "shown": shown}));
+            if !self.meet_refresh_pending() {
+                let shown = self.pref("meet")["shown"].as_u64().unwrap_or(0) + 1;
+                self.meet_keep(json!({"step": self.pref("meet")["step"], "shown": shown}));
+            }
             self.show(Tab::Meet);
             self.hop(12.0, 1.6);
         }
     }
 
     fn meet_keep(&mut self, v: Value) {
-        if self.meet_waits() {
+        if self.pref("meet").is_object() {
             self.store("meet", v);
         }
     }
@@ -118,6 +136,11 @@ impl Isle {
         let n = self.pref("meet")["step"].as_u64().unwrap_or(0) as usize;
         self.meet.step = n.min(STEPS - 1);
         (self.meet.pos, self.meet.since) = (Tw::at(self.meet.step as f32), self.now);
+        if self.meet_refresh_pending() {
+            // Не раскрываемся повторно в этом запуске. Само раскрытие не значит, что человек увидел знакомство.
+            self.meet.refreshed = true;
+            self.never(Due::Own(Part::Meet, COME));
+        }
         self.meet_wait();
     }
 
@@ -149,19 +172,33 @@ impl Isle {
                 self.show(Tab::Home);
                 self.hop(13.0, 1.4);
             }
-            "skip" => {
-                self.store("meet", Value::Null);
-                self.tab = Tab::Home;
-                self.shut();
-            }
+            "skip" => self.meet_skip(),
             _ => {}
+        }
+    }
+
+    /// Явный отказ от знакомства, а не тайм-аут, когда человек мог не видеть окно.
+    pub(super) fn meet_skip(&mut self) {
+        self.store("meet", Value::Null);
+        self.tab = Tab::Home;
+        self.shut();
+    }
+
+    /// Правая кнопка уводит в настройки: не навязываем уже явно закрытое знакомство обновления.
+    pub(super) fn meet_leave(&mut self) {
+        if self.meet_held() && self.meet_refresh_pending() {
+            self.store("meet", Value::Null);
         }
     }
 
     fn meet_go(&mut self, n: usize) {
         (self.meet.step, self.meet.since) = (n, self.now);
         self.meet.pos.go(self.now, n as f32, if self.still { 0.0 } else { 0.5 }, 0.0, OUT);
-        self.meet_keep(json!({"step": n, "shown": self.pref("meet")["shown"]}));
+        let mut next = self.pref("meet").clone();
+        if next.is_object() {
+            next["step"] = json!(n);
+            self.meet_keep(next);
+        }
         self.go();
         self.hop(10.0, 0.9);
     }
@@ -192,8 +229,8 @@ impl Isle {
     /// Питомец здоровается с середины, а на остальных шагах сидит у заголовка, то слева, то справа.
     pub(super) fn meet_nest(&self) -> (f32, f32, f32) {
         match self.meet.step {
-            1 => (-166.0, 32.0, 36.0),
-            2 => (166.0, 32.0, 36.0),
+            2 => (-166.0, 32.0, 36.0),
+            3 => (166.0, 32.0, 36.0),
             _ => (0.0, 48.0, 66.0),
         }
     }
@@ -213,13 +250,17 @@ impl Isle {
             let went = if n == self.meet.step && !self.still { (self.now - self.meet.since) as f32 } else { 9.0 };
             match n {
                 0 => {
-                    self.meet_title(p, a, t!("Привет! Это Островок", "Hi! This is Ostrovok"), t!("Живёт у верхнего края экрана, всегда под рукой", "It lives at the top of your screen, always at hand"));
+                    self.meet_title(p, a, t!("Ваш Островок", "Your Ostrovok"), t!("Быстрые действия у верхнего края экрана", "Quick actions at the top of your screen"));
                     self.meet_cards(p, a, &CAN, went);
                 }
-                1 => self.meet_parts(p, a, went),
-                2 => self.meet_look(p, a, went),
+                1 => {
+                    self.meet_title(p, a, t!("Больше возможностей", "More possibilities"), t!("Мировое время и прогноз на рабочем столе", "World time and forecast on the desktop"));
+                    self.meet_cards(p, a, &DESKTOP, went);
+                }
+                2 => self.meet_parts(p, a, went),
+                3 => self.meet_look(p, a, went),
                 _ => {
-                    self.meet_title(p, a, t!("Готово!", "All set!"), t!("Осталось запомнить четыре движения", "Four moves to remember"));
+                    self.meet_title(p, a, t!("Готово!", "All set!"), t!("История улучшений — в «Обновлениях и отчётах»", "Release history in Updates and reports"));
                     self.meet_cards(p, a, &HOW, went);
                 }
             }
@@ -330,7 +371,7 @@ impl Isle {
     }
 
     fn meet_look(&mut self, p: &mut Paint, a: R, went: f32) {
-        self.meet_head(p, a, 0.0, t!("Как выглядеть?", "How should it look?"), t!("Меняется сразу, пробуйте", "It changes at once, try it"));
+        self.meet_head(p, a, 0.0, t!("Как выглядеть?", "How should it look?"), t!("«Ширина в покое» — в настройках «Вид»", "Idle width is in Appearance settings"));
         let was = p.alpha;
         let mut y = a.y + 66.0;
         for (n, h) in [(0, 82.0), (1, 36.0), (2, 36.0), (3, 36.0)] {
@@ -421,6 +462,65 @@ mod tests {
     }
 
     #[test]
+    fn refresh_waits_for_acknowledgement() {
+        // Старая очередь знакомства не нужна: показ обновления имеет собственную отметку.
+        let profile = json!({"meet": {"step": 0, "epoch": crate::prefs::MEET_REFRESH},
+                             "meet.epoch": crate::prefs::MEET_REFRESH,
+                             "pet": false, "bar": "win", "rest.width": 1});
+        for how in ["skip", "finish", "right-click", "escape", "shut", "timeout", "manual", "progress"] {
+            let mut i = isle(profile.clone());
+            i.meet_plan();
+            assert!(i.due.iter().any(|d| d.0 == Due::Own(Part::Meet, COME)));
+            // За игрой ничего не показываем, очередь ещё ждёт.
+            i.spot.covered = true;
+            i.meet_due(COME);
+            assert!(!i.open && i.meet_refresh_pending());
+            i.spot.covered = false;
+            i.hover = true;
+            i.meet_due(COME);
+            assert!(!i.open && i.meet_refresh_pending());
+            i.hover = false;
+            let before = i.keep.clone();
+            if how == "manual" { i.show(Tab::Meet) } else { i.meet_due(COME) }
+            assert!(i.open && i.tab == Tab::Meet && i.meet.step == 0);
+            assert!(!i.meet_waits() && i.meet_refresh_pending());
+            assert!(i.due.iter().all(|d| d.0 != Due::Own(Part::Meet, COME)));
+            for (k, v) in &before {
+                if k != "meet" { assert_eq!(i.keep.get(k), Some(v)); }
+            }
+            match how {
+                "skip" => tap(&mut i, "skip", 0),
+                "finish" => for _ in 0..STEPS { tap(&mut i, "next", 0); },
+                "right-click" => { i.meet_leave(); i.show(Tab::Settings); }
+                "escape" => i.meet_skip(),
+                "timeout" => { i.now += PATIENCE; i.meet_due(AWAY); }
+                "progress" => { tap(&mut i, "next", 0); i.shut(); }
+                _ => i.shut(),
+            }
+            let acknowledged = matches!(how, "skip" | "finish" | "right-click" | "escape");
+            assert_eq!(i.meet_refresh_pending(), !acknowledged);
+            let open = i.open;
+            // Даже по истечении времени новое окно не откроется в том же запуске.
+            i.meet_due(COME);
+            assert_eq!(i.open, open);
+            assert!(i.due.iter().all(|d| d.0 != Due::Own(Part::Meet, COME)));
+            let mut restart = isle(Value::Object(i.keep.clone()));
+            restart.meet_plan();
+            assert_eq!(restart.due.iter().any(|d| d.0 == Due::Own(Part::Meet, COME)), !acknowledged);
+            restart.meet_due(COME);
+            assert_eq!(restart.open, !acknowledged);
+            if !acknowledged {
+                assert_eq!(restart.meet.step, if how == "progress" { 1 } else { 0 });
+                restart.meet_skip();
+            }
+            // Кнопка в настройках по-прежнему открывает все шаги с начала.
+            restart.show(Tab::Meet);
+            assert!(restart.open && restart.tab == Tab::Meet && restart.meet.step == 0);
+            assert!(!restart.meet_waits());
+        }
+    }
+
+    #[test]
     fn walking() {
         let mut i = isle(json!({"meet": {"step": 0}}));
         i.meet_due(COME);
@@ -464,12 +564,12 @@ mod tests {
 
     #[test]
     fn choosing() {
-        let mut i = isle(json!({"meet": {"step": 1}}));
+        let mut i = isle(json!({"meet": {"step": 2}}));
         i.meet_due(COME);
         for (n, id) in PARTS.into_iter().enumerate() {
             let was = i.has(id);
             tap(&mut i, "part", n);
-            assert!(i.has(id) != was && i.tab == Tab::Meet && i.meet.step == 1, "{id}");
+            assert!(i.has(id) != was && i.tab == Tab::Meet && i.meet.step == 2, "{id}");
             tap(&mut i, "part", n);
             assert!(i.has(id) == was && i.tab == Tab::Meet, "{id}");
         }

@@ -293,6 +293,7 @@ impl Isle {
                 }
                 Ev::Right(x, y) => {
                     let (x, y) = at(x, y);
+                    self.meet_leave();
                     self.second(x, y);
                 }
                 Ev::Wheel(d, ctrl) => self.wheel(d, ctrl),
@@ -329,6 +330,7 @@ impl Isle {
                     self.knobs_letter(c);
                     self.live = true;
                 }
+                Ev::Key(k, ..) if self.meet_held() && k == VK_ESCAPE => self.meet_skip(),
                 Ev::Key(..) | Ev::Letter(_) => {}
                 Ev::Blur => {
                     self.launch_blur();
