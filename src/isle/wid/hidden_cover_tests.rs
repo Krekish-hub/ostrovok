@@ -19,7 +19,7 @@ fn fixture(count: usize) -> Desk {
     let mut d = Desk {
         h: HWND::default(), act: Box::new(|_| {}), on: true, covered: false, asleep: false,
         born: Instant::now(), now: 0.0, last: 0.0, moving: false, tiles: Vec::new(), carry: None,
-        edit: None, screens: Vec::new(), queue: Vec::new(), told: None, root: (0, 0), pace: 1,
+        edit: None, screens: Vec::new(), queue: Vec::new(), pending_missing: Vec::new(), screen_override: None, told: None, root: (0, 0), pace: 1,
         gear: None, failed: -9.0, look: Look::read(&Value::Null, tint::GRAY), skin: 0,
         light: false, lite: false, still: false, looks: VecDeque::new(), looked: -9.0,
         top: false, wants: (false, false, false), loaded: -9.0, read: [NEVER; 2], asked: HashMap::new(),
@@ -65,6 +65,79 @@ fn quick_set_host_deduplicates_live_and_queued_cards() {
     d.tiles[1].gone = true;
     assert!(!d.has_kind(Kind::Tune), "a removed card can be added again");
     assert!(d.has_kind(Kind::Clock));
+}
+
+fn waiting_desktop() -> (Desk, Screen, Slot) {
+    let mut d = fixture(0);
+    // Keep host placement deterministic and avoid rendering or real monitor changes.
+    d.asleep = true;
+    d.screen_override = Some(Vec::new());
+    let screen = Screen { name: "A".into(), id: "test".into(), x: -12000, y: 0, w: 1920, h: 1080, scale: 1.0 };
+    let slot = Slot { id: 7, kind: Kind::Clock, size: Size::S, face: 2, at: Place::pin((32.0, 40.0), Size::S, &screen) };
+    (d, screen, slot)
+}
+
+#[test]
+fn quick_set_waits_for_monitor_and_restores_exact_saved_card() {
+    let (mut d, screen, saved) = waiting_desktop();
+    let messages = std::sync::Arc::new(Mutex::new(Vec::new()));
+    let out = messages.clone();
+    d.act = Box::new(move |v| out.lock().unwrap().push(v));
+    let preset = json!({"t":"wid","on":true,"list":[saved.json()],"add-missing":["clock","month","focus","month","invalid"]});
+    for _ in 0..3 {
+        d.said(&preset);
+        assert!(d.tiles.is_empty());
+        assert_eq!(d.queue, [saved.clone()]);
+        assert_eq!(d.pending_missing, [Kind::Month, Kind::Focus]);
+    }
+    assert!(messages.lock().unwrap().iter().all(|v| !v["list"].is_array()), "no fake coordinates or destructive save before enumeration");
+    assert_eq!(d.turn(), Next::Sleep(u32::MAX), "no permanent polling");
+
+    // WM_DISPLAYCHANGE/WM_SETTINGCHANGE enqueue Ev::Screens; the normal turn must
+    // process it even while the scene is empty and rendering is asleep.
+    d.covered = true;
+    d.screen_override = Some(vec![screen]);
+    put(Ev::Screens);
+    assert_eq!(d.turn(), Next::Sleep(u32::MAX));
+    let live = d.tiles.iter().filter(|t| !t.gone).map(|t| t.slot.clone()).collect::<Vec<_>>();
+    assert_eq!(live.iter().map(|s| s.kind).collect::<Vec<_>>(), [Kind::Clock, Kind::Month, Kind::Focus]);
+    assert_eq!(live[0], saved, "existing face, size, ID and position unchanged");
+    assert!(d.queue.is_empty() && d.pending_missing.is_empty());
+    assert_eq!(messages.lock().unwrap().iter().filter_map(|v| v["list"].as_array()).last().unwrap(), &live.iter().map(Slot::json).collect::<Vec<_>>());
+
+    d.said(&json!({"t":"wid","add-missing":["clock","month","focus"]}));
+    assert_eq!(d.tiles.len(), 3);
+    assert!(d.pending_missing.is_empty());
+}
+
+#[test]
+fn quick_set_off_cancels_missing_intent_without_losing_saved_card() {
+    let (mut d, screen, saved) = waiting_desktop();
+    d.said(&json!({"t":"wid","on":true,"list":[saved.json()],"add-missing":["clock","month","focus"]}));
+    assert_eq!(d.pending_missing.len(), 2);
+    d.said(&json!({"t":"wid","on":false}));
+    assert!(d.pending_missing.is_empty());
+    d.screen_override = Some(vec![screen]);
+    put(Ev::Screens);
+    assert_eq!(d.turn(), Next::Sleep(u32::MAX));
+    assert!(d.tiles.is_empty());
+    assert_eq!(d.queue, [saved.clone()]);
+    d.said(&json!({"t":"wid","on":true,"list":[saved.json()]}));
+    assert_eq!(d.tiles.iter().filter(|t| !t.gone).map(|t| t.slot.clone()).collect::<Vec<_>>(), [saved]);
+    assert!(d.pending_missing.is_empty());
+}
+
+#[test]
+fn queued_saved_cards_wake_on_screen_event_even_without_preset() {
+    let (mut d, screen, saved) = waiting_desktop();
+    d.said(&json!({"t":"wid","on":true,"list":[saved.json()]}));
+    assert!(d.pending_missing.is_empty() && d.tiles.is_empty());
+    d.covered = true;
+    d.screen_override = Some(vec![screen]);
+    put(Ev::Screens);
+    assert_eq!(d.turn(), Next::Sleep(u32::MAX));
+    assert_eq!(d.tiles.iter().filter(|t| !t.gone).map(|t| t.slot.clone()).collect::<Vec<_>>(), [saved]);
+    assert!(d.queue.is_empty());
 }
 
 #[test]
