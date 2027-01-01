@@ -18,6 +18,7 @@ $baseline = switch ($Version) {
     '2.19.12' { @{ Version='2.19.11'; Sha='F6A219C19B9483D04CFA688CF8ADA7A66F4782FC4E743DDEE2CD81A863906DE1' } }
     '2.19.13' { @{ Version='2.19.12'; Sha='F701B49EDEA68BCE45570E99B6A2C7BEB15CAA3BC5D22E273025EA43342A9082' } }
     '2.19.14' { @{ Version='2.19.13'; Sha='F851D63212EBC9995FA5A712741C5EE1CFADB92C7DAC8EF8CCED0F014F98EFC9' } }
+    '2.19.15' { @{ Version='2.19.14'; Sha='2B351EBA87EA4053AD6B13A9FA879D4394DB642329E93857DBFE391950F6FE04' } }
     default { throw 'Review this migration scenario before using another version' }
 }
 $previous = $baseline.Version
@@ -82,7 +83,7 @@ function Assert-Profile([bool]$Migrated) {
     if ($Migrated -and $actual['island.schema'] -ne 1) { throw 'Settings schema was not migrated' }
     if ((Get-FileHash "$data/hours.json").Hash -ne $hoursHash) { throw 'Disabled statistics changed' }
     if ((Get-FileHash "$data/clips.json").Hash -ne $clipsHash) { throw 'Disabled clipboard changed' }
-    if ($Version -in @('2.19.11','2.19.14') -and (Get-FileHash "$data/jot.json").Hash -ne $jotHash) { throw 'Disabled notes/reminders changed' }
+    if ($Version -in @('2.19.11','2.19.14','2.19.15') -and (Get-FileHash "$data/jot.json").Hash -ne $jotHash) { throw 'Disabled notes/reminders changed' }
     if (Test-Path "$data/fall.txt") { throw 'Application reported a crash' }
 }
 Invoke-Installer $old $false
@@ -112,7 +113,7 @@ if ($Version -eq '2.19.12') {
         [ordered]@{face=$_;id=$_+1;kind='pc';screen='Synthetic';size=$_;x=150;y=150}
     })
 }
-if ($Version -eq '2.19.14') {
+if ($Version -in @('2.19.14','2.19.15')) {
     $expected['wid']=$false; $expected['jot']=$false
     $expected['wid.list']=@(0..5 | ForEach-Object {
         [ordered]@{face=$_;id=$_+1;kind='clock';screen='Synthetic';size=$_%3;x=150;y=150}
@@ -121,6 +122,10 @@ if ($Version -eq '2.19.14') {
     }) + @(0..2 | ForEach-Object {
         [ordered]@{face=$_;id=$_+9;kind='pc';screen='Synthetic';size=$_;x=150;y=150}
     }) + @([ordered]@{face=0;id=12;kind='sky';screen='Synthetic';size=1;x=150;y=150})
+}
+if ($Version -eq '2.19.15') {
+    $expected['pet.id']='fox'; $expected['pet.wear']='hat'
+    $expected['wid.list']+=@([ordered]@{face=1;id=13;kind='sky';screen='Synthetic';size=2;x=150;y=150})
 }
 $expected | ConvertTo-Json -Depth 10 | Set-Content "$data/island.json" -Encoding utf8NoBOM
 @{day=20000; hours=@(1..24); apps=@(@{path='C:\synthetic.exe'; name='Synthetic'; days=@(,@(20000,321))})} | ConvertTo-Json -Depth 10 | Set-Content "$data/hours.json" -Encoding utf8NoBOM
@@ -134,7 +139,7 @@ $clipboard = Get-Content "$data/clips.json" -Raw | ConvertFrom-Json
 if ($clipboard.pins[0].Count -ne 2) { throw 'Invalid clipboard fixture' }
 $roundtrip = [Security.Cryptography.ProtectedData]::Unprotect([Convert]::FromBase64String($clipboard.pins[0][1]), $null, [Security.Cryptography.DataProtectionScope]::CurrentUser)
 if ([Text.Encoding]::UTF8.GetString($roundtrip) -cne 'tSynthetic pinned text') { throw 'Invalid DPAPI fixture' }
-if ($Version -in @('2.19.11','2.19.14')) {
+if ($Version -in @('2.19.11','2.19.14','2.19.15')) {
     @{notes=@(@{text='Synthetic timed reminder';at=1893456000},@{text='Synthetic done note';done=$true})} | ConvertTo-Json -Depth 10 | Set-Content "$data/jot.json" -Encoding utf8NoBOM
     $jotHash=(Get-FileHash "$data/jot.json").Hash
 }
@@ -144,6 +149,12 @@ $started = Start-Process $exe -PassThru -WindowStyle Hidden
 $before = Wait-Island $started.Id
 Stop-Island $before
 Assert-Profile $false
+if ($Version -eq '2.19.15') {
+    $legacy = Get-Content "$data/island.json" -Raw | ConvertFrom-Json -AsHashtable
+    foreach ($key in @('meet','meet.epoch','rest.width')) {
+        if ($legacy.Contains($key)) { throw "Unexpected legacy setting $key" }
+    }
+}
 Write-Output "PASS $previous launched and preserved the synthetic profile"
 # Exercise update of a running app, graceful installer shutdown, restart and disabled autostart.
 $started = Start-Process $exe -PassThru -WindowStyle Hidden
@@ -166,6 +177,18 @@ Stop-Island $after
 Assert-Profile $true
 if (Get-ItemProperty $runKey -Name Ostrovok -ErrorAction SilentlyContinue) { throw 'Update enabled autostart' }
 Write-Output "PASS running $previous updated to $Version and preserved profile and disabled autostart"
+if ($Version -eq '2.19.15') {
+    $profile = Get-Content "$data/island.json" -Raw | ConvertFrom-Json -AsHashtable
+    if ($profile.Contains('rest.width')) { throw 'New width must default to Auto without changing legacy settings' }
+    if ($profile['meet.epoch'] -cne '2.19.15' -or $profile['meet']['epoch'] -cne '2.19.15') { throw 'Updated introduction not pending after launch and shutdown' }
+    Write-Output 'PASS legacy pet and widget settings, adaptive width and pending introduction survived running update'
+    # Persist the same profile edit as explicit acknowledgement: remove only the pending meet.
+    $profile.Remove('meet')
+    $expected['meet.epoch']='2.19.15'
+    $expected['pet.id']='capybara'; $expected['pet.wear']='glasses'; $expected['rest.width']=2
+    foreach ($key in @('pet.id','pet.wear','rest.width')) { $profile[$key]=$expected[$key] }
+    $profile | ConvertTo-Json -Depth 10 | Set-Content "$data/island.json" -Encoding utf8NoBOM
+}
 # Preserve all old clock faces first, then persist each new world face on restart.
 if ($Version -eq '2.19.10') {
     $expected['wid.list'] += @(3..5 | ForEach-Object {
@@ -197,6 +220,11 @@ $started = Start-Process $exe -PassThru -WindowStyle Hidden
 Stop-Island (Wait-Island $started.Id)
 Assert-Profile $true
 Write-Output "PASS $Version restarted and preserved profile"
+if ($Version -eq '2.19.15') {
+    $profile = Get-Content "$data/island.json" -Raw | ConvertFrom-Json -AsHashtable
+    if ($profile.Contains('meet')) { throw 'Acknowledged introduction reopened after restart' }
+    Write-Output 'PASS persisted introduction acknowledgement, capybara, glasses, wider setting and existing widgets survived restart'
+}
 if ($Version -eq '2.19.11') { Write-Output 'PASS all clock faces, legacy note face and next-reminder face survived restart; notes data unchanged' }
 if ($Version -eq '2.19.10') { Write-Output 'PASS legacy clock faces 0-2 and world clock faces 3-5 survived restart' }
 if ($Version -eq '2.19.12') { Write-Output 'PASS legacy Computer faces 0-1 and new network face 2 survived restart' }

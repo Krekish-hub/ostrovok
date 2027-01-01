@@ -45,13 +45,14 @@ Ostrovok (Russian “Островок”, “little island”) is a free, open s
 - Optional task manager and live wallpapers that react to the cursor and move to your music (sound is never recorded)
 - Your own picture, GIF or video as the wallpaper. A video loops without sound and pauses while windows cover the desktop
 - Live events from your own scripts: `ostrovok.exe --live "Build" 40 "step 2 of 5"`, then `--live "Build" done` (or `fail`, `wait`, `on`, `off`)
-- A pet that lives in the capsule
+- A pet that lives in the capsule, including a capybara, glasses as an accessory, and an owl jumping rope as an alternate trick
 - Game history, off until you add it: how long and what you played by day, month and year. Full-screen games only, from five minutes
 - Screen time, off until you add it: how many hours each program was in use today, this week and this month. It stops counting when you step away and never reads window titles or websites
 - Focus, off until you add it: work and rest rounds. While you work, Ostrovok holds its own notifications until the break. Windows shows its own banners unless you turn on Do Not Disturb
 - Screenshots, off until you add them: a picture taken with Snipping Tool or PrtScn lands on the island as a card. Drag it into a chat or a folder, save it, put it on the shelf or copy the text from it. Text is read by Windows itself, offline
 - Notes, off until you add them: to-dos and reminders, one-off or repeating. The time is read from plain words, in English or Russian: “call Anna tomorrow at 9”, “water the plants every weekday at 18:30”
 - Clipboard history, off until you add it: the last 30 texts, links, pictures and files, plus up to 20 pinned. It lives in memory only; pinned items are saved encrypted for your Windows account. Anything an app marks as secret is never read, but a password copied from an ordinary window is stored like any other text
+- Five-step introduction. In 2.19.15 the updated introduction is offered to existing users as well until explicitly completed or skipped; it can always be opened in Settings.
 - Modules (Settings → Modules): remove the parts you do not need. A removed part does not run at all, and its settings and records stay until you add it back
 
 Under a full-screen game everything hides and stops drawing.
