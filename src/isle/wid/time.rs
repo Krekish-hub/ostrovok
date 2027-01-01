@@ -50,33 +50,69 @@ const WORLD: [[(L, &str); 3]; 3] = [
     [(L("Нью-Йорк", "New York"), "Eastern"), (L("Дубай", "Dubai"), "Arabian"), (L("Сингапур", "Singapore"), "Singapore")],
 ];
 
+use windows::Win32::Foundation::SYSTEMTIME;
+
+fn day_number(t: &SYSTEMTIME) -> i32 {
+    Moment { year: t.wYear as i32, month: t.wMonth as i32, day: t.wDay as i32, ..Default::default() }.number()
+}
+
+/// Convert the *same* UTC instant to the current Windows time zone, with
+/// dynamic DST. A failed conversion is unknown, not an assumed UTC date.
+fn local_day(utc: &SYSTEMTIME) -> Option<i32> {
+    use windows::Win32::System::Time::{GetDynamicTimeZoneInformation, SystemTimeToTzSpecificLocalTimeEx, DYNAMIC_TIME_ZONE_INFORMATION};
+    let mut zone = DYNAMIC_TIME_ZONE_INFORMATION::default();
+    let mut local = SYSTEMTIME::default();
+    unsafe {
+        if GetDynamicTimeZoneInformation(&mut zone) == u32::MAX { return None }
+        SystemTimeToTzSpecificLocalTimeEx(Some(&zone), utc, &mut local).ok()?;
+    }
+    Some(day_number(&local))
+}
+
+fn day_marker(offset: i32) -> Option<String> {
+    if offset == 0 { return None }
+    let sign = if offset < 0 { "−" } else { "+" };
+    let n = offset.unsigned_abs();
+    Some(format!("{sign}{n} {}", t!("д", "d")))
+}
+
 #[derive(Default)]
 pub(super) struct WorldCache {
-    key: Option<([u16; 5], usize)>,
+    key: Option<([u16; 5], usize, bool)>,
     times: [Option<(u16, u16)>; 3],
+    days: [Option<i32>; 3],
+    here: Option<i32>,
 }
 
 impl WorldCache {
-    fn get(&mut self, utc: windows::Win32::Foundation::SYSTEMTIME, group: usize) -> [Option<(u16, u16)>; 3] {
-        let key = ([utc.wYear, utc.wMonth, utc.wDay, utc.wHour, utc.wMinute], group);
+    fn get(&mut self, utc: SYSTEMTIME, group: usize, fixed: bool) -> [Option<(u16, u16)>; 3] {
+        let key = ([utc.wYear, utc.wMonth, utc.wDay, utc.wHour, utc.wMinute], group, fixed);
         if self.key != Some(key) {
-            self.times = WORLD[group].map(|(_, zone)| super::super::launch::towns::there(zone, &utc).map(|t| (t.wHour, t.wMinute)));
+            // Derive date and time together from the existing three Windows conversions.
+            let cities = WORLD[group].map(|(_, zone)| super::super::launch::towns::there(zone, &utc));
+            self.times = cities.map(|t| t.map(|t| (t.wHour, t.wMinute)));
+            self.days = cities.map(|t| t.map(|t| day_number(&t)));
+            self.here = if fixed { Some(day_number(&utc)) } else { local_day(&utc) };
             self.key = Some(key);
         }
         self.times
+    }
+
+    fn offset(&self, n: usize) -> Option<i32> {
+        Some(self.days.get(n).copied().flatten()? - self.here?)
     }
 }
 
 impl Face {
     fn world_clock(&mut self, c: &mut Pen) {
-        use windows::Win32::Foundation::SYSTEMTIME;
+        let fixed = c.f.fixed.is_some();
         let utc = if let Some(t) = c.f.fixed {
             SYSTEMTIME { wYear: t.year as u16, wMonth: t.month as u16, wDay: t.day as u16, wHour: t.hour as u16, wMinute: t.min as u16, ..Default::default() }
         } else {
             unsafe { windows::Win32::System::SystemInformation::GetSystemTime() }
         };
         let group = (c.face.saturating_sub(3) as usize).min(WORLD.len() - 1);
-        let times = self.world.get(utc, group);
+        let times = self.world.get(utc, group, fixed);
         let (a, t, went) = (c.a, c.t, self.went(c.now));
         let small = c.size == Size::S;
         let big = c.size == Size::L;
@@ -87,6 +123,7 @@ impl Face {
         for (i, ((name, _), time)) in WORLD[group].into_iter().zip(times).enumerate() {
             let y = a.y + top + step * i as f32;
             let name = if small && group == 1 && i == 1 { t!("Екатеринб.", "Yekaterinb.") } else { name.t() };
+            let marker = self.world.offset(i).and_then(day_marker);
             let time = time.map_or_else(|| "--:--".into(), |(h, m)| format!("{h:02}:{m:02}"));
             c.after(went, 0.08 + i as f32 * 0.06, |c| {
                 let b = r(a.x + 12.0, y, a.w - 24.0, step - 3.0);
@@ -94,7 +131,15 @@ impl Face {
                 let label = if big { TEXT.size(170).bold() } else { SMALL };
                 let digits = if big { BIG.size(290).right() } else { BIG.size(144).right() };
                 let width = if big { 110.0 } else { 49.0 };
-                c.say(name, label, r(b.x + 7.0, b.y, b.w - width - 18.0, b.h), t.ink);
+                let label_w = b.w - width - 18.0;
+                if let Some(marker) = marker.as_ref() {
+                    let sub = if big { 23.0 } else { 12.0 };
+                    let tiny = TEXT.size(if big { 135 } else { 95 });
+                    c.say(name, label, r(b.x + 7.0, b.y, label_w, b.h - sub), t.ink);
+                    c.say(marker, tiny, r(b.x + 7.0, b.bottom() - sub, label_w, sub), t.dim);
+                } else {
+                    c.say(name, label, r(b.x + 7.0, b.y, label_w, b.h), t.ink);
+                }
                 c.num(&time, digits, r(b.right() - width - 6.0, b.y, width, b.h), t.main);
             });
         }
@@ -118,8 +163,8 @@ mod world_tests {
         ] {
             let at = SYSTEMTIME { wYear: 2026, wMonth: month, wDay: day, wHour: hour, ..Default::default() };
             let prev = SYSTEMTIME { wHour: hour - 1, wMinute: 59, ..at };
-            assert_eq!(cache.get(prev, group)[0], Some(before), "before {month}/{day}");
-            assert_eq!(cache.get(at, group)[0], Some(after), "at {month}/{day}");
+            assert_eq!(cache.get(prev, group, true)[0], Some(before), "before {month}/{day}");
+            assert_eq!(cache.get(at, group, true)[0], Some(after), "at {month}/{day}");
         }
     }
 
@@ -129,26 +174,74 @@ mod world_tests {
         let utc = |year, month, day, hour, minute| SYSTEMTIME {
             wYear: year, wMonth: month, wDay: day, wHour: hour, wMinute: minute, ..Default::default()
         };
-        assert_eq!(cache.get(utc(2026, 12, 31, 23, 59), 0), [Some((23, 59)), Some((2, 59)), Some((8, 59))]);
-        assert_eq!(cache.get(utc(2027, 1, 1, 0, 0), 0), [Some((0, 0)), Some((3, 0)), Some((9, 0))]);
+        assert_eq!(cache.get(utc(2026, 12, 31, 23, 59), 0, true), [Some((23, 59)), Some((2, 59)), Some((8, 59))]);
+        assert_eq!(cache.get(utc(2027, 1, 1, 0, 0), 0, true), [Some((0, 0)), Some((3, 0)), Some((9, 0))]);
 
         // London changes on March 29 in 2026 and March 28 in 2027.
-        assert_eq!(cache.get(utc(2026, 3, 29, 1, 0), 0)[0], Some((2, 0)));
-        assert_eq!(cache.get(utc(2026, 3, 28, 1, 0), 0)[0], Some((1, 0)));
-        assert_eq!(cache.get(utc(2027, 3, 28, 1, 0), 0)[0], Some((2, 0)));
+        assert_eq!(cache.get(utc(2026, 3, 29, 1, 0), 0, true)[0], Some((2, 0)));
+        assert_eq!(cache.get(utc(2026, 3, 28, 1, 0), 0, true)[0], Some((1, 0)));
+        assert_eq!(cache.get(utc(2027, 3, 28, 1, 0), 0, true)[0], Some((2, 0)));
+    }
+
+    #[test]
+    fn calendar_offsets_cross_midnight_year_and_leap_day() {
+        let utc = |year, month, day, hour, minute| SYSTEMTIME {
+            wYear: year, wMonth: month, wDay: day, wHour: hour, wMinute: minute, ..Default::default()
+        };
+        let mut cache = WorldCache::default();
+        let at = utc(2026, 12, 31, 23, 59);
+        cache.get(at, 0, true);
+        let offsets = |c: &WorldCache| [c.offset(0), c.offset(1), c.offset(2)];
+        assert_eq!(offsets(&cache), [Some(0), Some(1), Some(1)]);
+        // The same instant relative to a local PC already on January 1.
+        cache.here = cache.days[2];
+        assert_eq!(offsets(&cache), [Some(-1), Some(0), Some(0)]);
+        // An unknown local zone or a failed city conversion must not fabricate a marker.
+        cache.here = None;
+        assert_eq!(offsets(&cache), [None; 3]);
+
+        cache.get(utc(2027, 1, 1, 0, 0), 2, true);
+        assert_eq!(offsets(&cache), [Some(-1), Some(0), Some(0)]);
+        cache.get(utc(2028, 2, 29, 23, 59), 0, true);
+        assert_eq!(offsets(&cache), [Some(0), Some(1), Some(1)]);
+        cache.get(utc(2028, 3, 1, 0, 0), 2, true);
+        assert_eq!(offsets(&cache), [Some(-1), Some(0), Some(0)]);
+        cache.days[0] = None;
+        assert_eq!(cache.offset(0), None);
+        assert!(day_marker(0).is_none());
+        assert_eq!(day_marker(1).as_deref(), Some(t!("+1 д", "+1 d")));
+        assert_eq!(day_marker(-1).as_deref(), Some(t!("−1 д", "−1 d")));
+        crate::lang::english(|| {
+            assert_eq!(day_marker(1).as_deref(), Some("+1 d"));
+            assert_eq!(day_marker(-1).as_deref(), Some("−1 d"));
+        });
+    }
+
+    #[test]
+    fn local_calendar_conversion_uses_same_utc_sample() {
+        let at = SYSTEMTIME { wYear: 2027, wMonth: 1, wDay: 1, wHour: 0, wMinute: 30, ..Default::default() };
+        let here = local_day(&at).expect("Windows local time zone conversion");
+        let utc = day_number(&at);
+        assert!((here - utc).abs() <= 1);
+        let mut cache = WorldCache::default();
+        cache.get(at, 0, false);
+        assert_eq!(cache.here, Some(here));
+        // Preview mode uses UTC as its fixed reference, never the CI machine's time zone.
+        cache.get(at, 0, true);
+        assert_eq!(cache.here, Some(utc));
     }
 
     #[test]
     fn world_cache_seasons_and_selection() {
         let mut cache = WorldCache::default();
         let mut utc = SYSTEMTIME { wYear: 2026, wMonth: 1, wDay: 15, wHour: 12, wMinute: 0, ..Default::default() };
-        assert_eq!(cache.get(utc, 0), [Some((12, 0)), Some((15, 0)), Some((21, 0))]);
+        assert_eq!(cache.get(utc, 0, true), [Some((12, 0)), Some((15, 0)), Some((21, 0))]);
         utc.wMonth = 7;
-        assert_eq!(cache.get(utc, 0), [Some((13, 0)), Some((15, 0)), Some((21, 0))]);
-        assert_eq!(cache.get(utc, 1), [Some((15, 0)), Some((17, 0)), Some((21, 0))]);
-        assert_eq!(cache.get(utc, 2), [Some((8, 0)), Some((16, 0)), Some((20, 0))]);
+        assert_eq!(cache.get(utc, 0, true), [Some((13, 0)), Some((15, 0)), Some((21, 0))]);
+        assert_eq!(cache.get(utc, 1, true), [Some((15, 0)), Some((17, 0)), Some((21, 0))]);
+        assert_eq!(cache.get(utc, 2, true), [Some((8, 0)), Some((16, 0)), Some((20, 0))]);
         utc.wMinute = 1;
-        assert_eq!(cache.get(utc, 2)[0], Some((8, 1)));
+        assert_eq!(cache.get(utc, 2, true)[0], Some((8, 1)));
     }
 }
 impl Face {
