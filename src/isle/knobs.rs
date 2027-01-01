@@ -138,7 +138,7 @@ static KNOBS: [Knob; 56] = [
     knob("dusk", Tab::Sets, L("Вечером другая тема", "Another theme in the evening"), L("Меняется сама после заката и утром", "It changes by itself at sunset and at sunrise"), "закат|ночь|по расписанию|днем и ночью|sunset|night|schedule|auto", Flip(Isle::dusk_on)),
     Knob { seen: Isle::dusk_on, ..knob("dusk.pair", Tab::Sets, NONE, NONE, "", Own(92.0)) },
     // «Обои»
-    knob("wall", Tab::Wall, L("Живые обои", "Live wallpaper"), NONE, "фон|заставка|горы|лес|город|созвездия|волны|сияние|глубина|медузы|дождь|свои|своя картинка|фото|видео|гифка|background|mountains|forest|city|waves|stars|aurora|jellyfish|rain|custom|photo|picture|video|gif", Own(258.0)),
+    knob("wall", Tab::Wall, L("Живые обои", "Live wallpaper"), NONE, "фон|заставка|горы|лес|город|созвездия|волны|сияние|глубина|медузы|дождь|неоновый горизонт|ретро|свои|своя картинка|фото|видео|гифка|background|mountains|forest|city|waves|stars|aurora|jellyfish|rain|neon horizon|retro|custom|photo|picture|video|gif", Own(322.0)),
     Knob { seen: |i| i.wall_at() == options::OWN, ..knob("fit", Tab::Wall, L("Кадр", "Fit"), L("Заполняет весь экран", "It fills the whole screen"), "обрезать|растянуть|целиком|на весь экран|размер картинки|crop|stretch|fill|whole", Pick(&[L("Обрезать", "Crop"), L("Целиком", "Whole")], |i| (i.whole("wall")["fit"] == 1) as usize)) },
     Knob { seen: |i| ours(i), ..knob("tone", Tab::Wall, L("Оттенок обоев", "Wallpaper tint"), NONE, "цвет обоев|по часам|закат|ночь|обложка|color|sunset|night|colour|album cover", Dots(|i| {
         // последние две точки: небо по часам и обложка песни

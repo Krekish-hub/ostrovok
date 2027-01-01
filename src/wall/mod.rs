@@ -3,6 +3,7 @@
 //! занимает память там, где его открыли, а сбой рисунка не заденет островок.
 mod deep;
 mod ear;
+mod horizon;
 pub mod own;
 mod pacing;
 mod rain;

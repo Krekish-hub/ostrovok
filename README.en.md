@@ -58,6 +58,8 @@ Ostrovok (Russian “Островок”, “little island”) is a free, open s
 
 Under a full-screen game everything hides and stops drawing.
 
+**Neon Horizon** is a built-in live wallpaper with a retro sunset, faceted hills and a gently moving grid. It supports color tints, calm mode and music response.
+
 ![Live wallpapers: northern lights, jellyfish, rain, city, mountains and forest](docs/walls.png)
 
 ## Install and uninstall

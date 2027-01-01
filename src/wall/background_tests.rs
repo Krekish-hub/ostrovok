@@ -89,7 +89,7 @@ fn transition(id: &str, previous: &str, old_tone: Tone, cached: bool) -> Show {
 
 #[test]
 fn backgrounds_scene_changes_keep_distinct_rasterizers_and_geometry() {
-    for (old, new) in [("stars", "waves"), ("peaks", "forest"), ("deep", "aurora")] {
+    for (old, new) in [("stars", "waves"), ("peaks", "forest"), ("deep", "aurora"), ("city", "neon-horizon")] {
         let (mut before, mut after) = (transition(new, old, TONES[0], false), transition(new, old, TONES[0], true));
         for (frame, turn) in [0.1, 0.5, 1.1].into_iter().enumerate() {
             for show in [&mut before, &mut after] {
@@ -102,7 +102,7 @@ fn backgrounds_scene_changes_keep_distinct_rasterizers_and_geometry() {
 
 #[test]
 fn backgrounds_preserve_two_monitor_pixels_mouse_music_and_fades() {
-    for id in ["peaks", "forest", "city", "stars", "waves", "aurora", "deep", "rain"] {
+    for id in ["peaks", "forest", "city", "stars", "waves", "aurora", "deep", "rain", "neon-horizon"] {
         let (mut before, mut after) = (show(id, false), show(id, true));
         assert_eq!(before.kit.sky_builds.get(), 4, "{id}");
         assert_eq!(after.kit.sky_builds.get(), 2, "{id}");
