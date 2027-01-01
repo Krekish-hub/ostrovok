@@ -27,6 +27,7 @@ Ostrovok (Russian “Островок”, “little island”) is a free, open s
 
 ## What it does
 - Capsule: clock, music controls, volume and brightness, timer, notifications, download progress, a microphone switch during calls, weather with a card half an hour before rain
+- Countdown timer: while running or paused, the duration presets become +1, +5, +15, +25 minutes and +1 hour to extend the existing countdown, preserving elapsed time and pause state. The total planned time is capped at ten hours; Reset returns to the usual presets. Focus is unchanged.
 - Stopwatch: on the Timer page, start, pause, resume, reset, and log up to ten splits. Switch between cumulative time (From start) and individual lap times without altering the recorded splits. Independent of countdown and Focus, keeps running when the island is collapsed, excludes PC sleep, and is session-only. The display refreshes only on its visible page.
 - Settings → Look → Idle width: Auto keeps the familiar adaptive capsule; Wide and Wider set a larger minimum width without changing the scale. Applies to Clock at rest (including music and timer), not the drop, pet-only or hidden modes.
 - Rings on the Overview page: CPU, memory, GPU, fan, disk, device batteries and network speed (download and upload)
