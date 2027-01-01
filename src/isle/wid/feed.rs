@@ -55,6 +55,8 @@ pub struct Feed {
     /// Процессор, память, видеокарта и её градусы.
     pub load: [Option<f32>; 3],
     pub temp: Option<f32>,
+    /// Download/upload rate in MiB/s, from the existing Flow sampler.
+    pub net: Option<[f32; 2]>,
     /// Те же три числа за последнюю минуту.
     pub trail: VecDeque<(f64, [f32; 3])>,
     pub things: Vec<Thing>,
@@ -143,6 +145,13 @@ impl Feed {
                 self.thing("batt", n("batt"), v["ac"] == true, "");
                 self.mark(now);
                 bit(Kind::Pc) | (was != self.things) as u16 * bit(Kind::Cells)
+            }
+            "flow" => {
+                let read = |n: usize| v["net"][n].as_f64().filter(|v| (0.0..=100_000.0).contains(v)).map(|v| v as f32);
+                let next = read(0).zip(read(1)).map(|(down, up)| [down, up]);
+                let changed = self.net != next;
+                self.net = next;
+                changed as u16 * bit(Kind::Pc)
             }
             "sense" if v["part"] != true => {
                 (self.load[2], self.temp) = (n("gpu"), n("temp"));
@@ -272,6 +281,28 @@ mod tests {
             assert_eq!(f.heard(&json!({"t":"wid","reminder":invalid}),0.0),bit(Kind::Note));
             assert!(f.reminder.is_none());
         }
+    }
+
+    #[test]
+    fn network_samples_are_bounded_and_do_not_change_cpu_history() {
+        let mut f = Feed::default();
+        f.heard(&json!({"t":"sys","cpu":20,"ram":42}), 0.0);
+        f.heard(&json!({"t":"sense","gpu":50,"temp":61}), 1.0);
+        let load = f.load;
+        let trail = f.trail.clone();
+        let data = json!({"t":"flow","net":[12.5,0.07]});
+        assert_eq!(f.heard(&data, 2.0), bit(Kind::Pc));
+        assert_eq!(f.net, Some([12.5,0.07]));
+        assert_eq!(f.heard(&data, 3.0), 0);
+        for bad in [json!([1,-1]),json!([1]),json!(["1",2]),json!([100001,0]),Value::Null] {
+            f.heard(&data, 4.0);
+            assert_eq!(f.heard(&json!({"t":"flow","net":bad}), 5.0), bit(Kind::Pc));
+            assert_eq!(f.net, None);
+        }
+        f.heard(&json!({"t":"flow","net":[0,0]}), 6.0);
+        assert_eq!(f.net, Some([0.0,0.0]));
+        assert_eq!(f.load, load);
+        assert_eq!(f.trail, trail);
     }
 
     #[test]

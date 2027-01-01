@@ -22,6 +22,8 @@ use windows::Win32::System::LibraryLoader::*;
 pub static WANTED: Flag = Flag::new();
 /// И видеокарта тоже. Ради одной сети или диска её помощника не держим.
 pub static VIDEO: AtomicBool = AtomicBool::new(false);
+// Reuse the existing sensor sample, including unchanged rates, for the visible network face.
+pub static NETWORK_WIDGET: AtomicBool = AtomicBool::new(false);
 
 type Dev = *mut c_void;
 #[repr(C)]
@@ -226,7 +228,7 @@ pub fn watch(p: EventLoopProxy<Msg>) {
                 json!({"t": "sense", "part": true, "disk": disk()})
             };
             v["net"] = json!(flow.read());
-            if v != sent {
+            if v != sent || NETWORK_WIDGET.load(Ordering::Relaxed) {
                 if p.send_event(Msg::ToUi(v.clone())).is_err() {
                     return;
                 }

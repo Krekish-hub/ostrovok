@@ -66,7 +66,8 @@ impl Kind {
         match self {
             Kind::Clock => 6,
             // неделя и месяц
-            Kind::Pc | Kind::Games | Kind::Hours | Kind::Note => 2,
+            Kind::Pc => 3,
+            Kind::Games | Kind::Hours | Kind::Note => 2,
             _ => 1,
         }
     }
@@ -193,6 +194,10 @@ mod tests {
     fn written() {
         let s = Slot { id: 7, kind: Kind::Pc, size: Size::L, face: 1, at: Place { screen: "A".into(), id: "B".into(), right: true, low: false, x: 20.0, y: 48.0 } };
         assert_eq!(Slot::read(&s.json()), Some(s.clone()));
+        for face in 0..=2 {
+            let mut slot = s.clone(); slot.face = face;
+            assert_eq!(Slot::read(&slot.json()), Some(slot));
+        }
         let legacy = json!({"id":7,"kind":"clock","screen":"A","x":16,"y":20});
         let old = Slot::read(&legacy).unwrap();
         assert_eq!(old.at.screen, "A");

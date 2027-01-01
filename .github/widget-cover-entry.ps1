@@ -284,6 +284,48 @@ try {
  Send-Widget @{do='feed';m=@{t='wid';reminder=$null}}
  $null=Wait-Notes 0 ($legacy['count'][1]) $false
  Write-Host 'PASS reminder empty/due/clear/sleep states and legacy face wrap; original notes preserved'
+ # Network is the third Computer face; synthetic sensor rates only.
+ function Wait-Network([int]$Face,[int]$Previous,[bool]$Sample) {
+  $until=$timer.ElapsedMilliseconds+10000
+  do {
+   $state=Read-Widget
+   $tiles=@($state.tiles | Where-Object { !$_.gone })
+   $ok=$tiles.Count -eq 3 -and !$state.asleep -and $state.gear -and $state['count'][1] -ge $Previous+3
+   $ok=$ok -and $state.wants[2] -eq ($Face -eq 2) -and $state.wants[1] -eq ($Face -ne 2) -and $state.network_sample -eq $Sample
+   foreach ($tile in $tiles) { $ok=$ok -and $tile.kind -ceq 'pc' -and $tile.face -eq $Face -and $tile.shown -and $tile.sheet }
+   if ($ok) { return $state }
+   Start-Sleep -Milliseconds 40
+  } while ($timer.ElapsedMilliseconds -lt $until)
+  throw "Network face $Face did not render expected state"
+ }
+ $before=Read-Widget
+ Send-Widget @{do='feed';m=@{t='sys';cpu=17;ram=42}}
+ Send-Widget @{on=$true;list=@(1..3 | ForEach-Object { @{id=$_;kind='pc';face=0;size=$_-1;screen='A';x=80+($_-1)*350;y=100} })}
+ $pc=Wait-Network 0 ($before['count'][1]) $false
+ $until=$timer.ElapsedMilliseconds+10000
+ do {
+  $state=Read-Widget;$ready=$state.edit
+  foreach($tile in $state.tiles){$ready=$ready -and @($tile.hits|Where-Object{$_[0] -ceq 'face'}).Count -eq 1}
+  if($ready){break};Start-Sleep -Milliseconds 40
+ } while($timer.ElapsedMilliseconds -lt $until)
+ if(!$ready){throw 'Computer face controls missing'}
+ foreach($id in 1..3){Send-Widget @{do='tap';id=$id;key='face';n=0}}
+ $pc=Wait-Network 1 ($pc['count'][1]) $false
+ foreach($id in 1..3){Send-Widget @{do='tap';id=$id;key='face';n=0}}
+ $net=Wait-Network 2 ($pc['count'][1]) $false
+ Send-Widget @{do='feed';m=@{t='flow';net=@(48.21,0.07)}}
+ $net=Wait-Network 2 ($net['count'][1]) $true
+ Send-Widget @{do='covered';v=$true}
+ $until=$timer.ElapsedMilliseconds+5000
+ do { $sleep=Read-Widget;if($sleep.asleep -and !$sleep.gear -and !$sleep.wants[2] -and !$sleep.network_sample){break};Start-Sleep -Milliseconds 40 } while($timer.ElapsedMilliseconds -lt $until)
+ if(!$sleep.asleep -or $sleep.gear -or $sleep.wants[2] -or $sleep.network_sample){throw 'Network demand or sample survived sleep'}
+ Send-Widget @{do='covered';v=$false}
+ $net=Wait-Network 2 ($sleep['count'][1]) $false
+ Send-Widget @{do='feed';m=@{t='flow';net=@(0,0)}}
+ $net=Wait-Network 2 ($net['count'][1]) $true
+ foreach($id in 1..3){Send-Widget @{do='tap';id=$id;key='face';n=0}}
+ $null=Wait-Network 0 ($net['count'][1]) $false
+ Write-Host 'PASS network face samples in all sizes, no GPU demand, sleep clears, legacy face wrap'
  Send-Widget @{do='quit'}
  if (!$worker.WaitForExit(8000) -or $worker.ExitCode -ne 0) { throw 'Worker did not exit cleanly' }
  Write-Host 'PASS isolated widget worker shutdown'

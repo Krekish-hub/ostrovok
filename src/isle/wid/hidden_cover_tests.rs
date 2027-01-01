@@ -22,7 +22,7 @@ fn fixture(count: usize) -> Desk {
         edit: None, screens: Vec::new(), queue: Vec::new(), told: None, root: (0, 0), pace: 1,
         gear: None, failed: -9.0, look: Look::read(&Value::Null, tint::GRAY), skin: 0,
         light: false, lite: false, still: false, looks: VecDeque::new(), looked: -9.0,
-        top: false, wants: (false, false), loaded: -9.0, read: [NEVER; 2], asked: HashMap::new(),
+        top: false, wants: (false, false, false), loaded: -9.0, read: [NEVER; 2], asked: HashMap::new(),
         hidden: None, feed: Feed::default(), hooks: Vec::new(), blind: Vec::new(), stiff: false,
         #[cfg(debug_assertions)] sent: Vec::new(),
         #[cfg(debug_assertions)] count: [0; 4],
@@ -393,4 +393,37 @@ fn early_sleep_memory() {
     };
     println!("{}", json!({"probe":"early_sleep_memory", "mode":mode, "software":software,
         "before":report(before), "after":report(after), "reopen":report(reopen)}));
+}
+
+#[test]
+fn network_demand_only_visible_face_and_stop() {
+    let mut d = fixture(2);
+    for tile in &mut d.tiles { tile.slot.kind = Kind::Pc; }
+    d.tiles[0].slot.face = 2;
+    d.tiles[1].slot.face = 0;
+    assert_eq!(d.demand(), ((false,true,true),true));
+    d.tiles[1].shown = false;
+    assert_eq!(d.demand(), ((false,false,true),false));
+    d.tell();
+    d.feel(&json!({"t":"flow","net":[12.5,0.07]}), 0.0);
+    assert_eq!(d.feed.net, Some([12.5,0.07]));
+    d.tiles[0].shown = false;
+    assert_eq!(d.demand(), ((false,false,false),false));
+    d.tell();
+    assert!(d.feed.net.is_none());
+    d.feel(&json!({"t":"flow","net":[7,8]}), 1.0);
+    assert!(d.feed.net.is_none(), "late sample while hidden");
+    d.tiles[0].shown = true;
+    d.covered = true;
+    assert!(!d.demand().0.2);
+    d.covered = false;
+    d.asleep = true;
+    assert!(!d.demand().0.2);
+    d.asleep = false;
+    d.tiles[0].gone = true;
+    assert!(!d.demand().0.2);
+    d.tiles[0].gone = false;
+    d.on = false;
+    assert!(!d.demand().0.2);
+    d.tell();
 }

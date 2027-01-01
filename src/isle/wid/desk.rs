@@ -56,6 +56,7 @@ static WINDOW: AtomicIsize = AtomicIsize::new(0);
 static LIVE: AtomicBool = AtomicBool::new(false);
 /// На столе видно карточку, которой нужна загрузка или заряд. Иначе ради них поток не будим.
 static LOADS: AtomicBool = AtomicBool::new(false);
+static NETWORK: AtomicBool = AtomicBool::new(false);
 static INBOX: Mutex<VecDeque<In>> = Mutex::new(VecDeque::new());
 /// Последнее сообщение каждого рода: карточки могут появиться позже, чем оно пришло.
 static LAST: Mutex<BTreeMap<String, Value>> = Mutex::new(BTreeMap::new());
@@ -136,6 +137,11 @@ fn save(all: &mut BTreeMap<String, Value>, v: &Value) {
 /// Всё, что слышит островок, проходит и здесь: берём только своё.
 pub fn feel(v: &Value) {
     let t = v["t"].as_str().unwrap_or("");
+    if t == "sense" && NETWORK.load(Ordering::Relaxed) && v.get("net").is_some() {
+        // Both full and partial sensor messages carry the same pair of aggregate rates.
+        // Do not retain it in LAST or overwrite the GPU sample with a partial message.
+        hand(In::Feel(json!({"t": "flow", "net": v["net"]}), Instant::now()), true);
+    }
     // список городов карточкам ни к чему
     if v["part"] == true || v["state"] == "found" || !["media", "sky", "sys", "sense", "mouse", "keys", "phones", "keep"].contains(&t) {
         return;
@@ -214,7 +220,7 @@ unsafe fn make(covered: bool, act: Box<dyn Fn(Value) + Send>) -> Result<()> {
     feed.cover = ART.lock().unwrap().as_ref().map(Cover::twin);
     let mut desk = Desk {
         h, act, on: false, covered, asleep: true, born: Instant::now(), now: 0.0, last: 0.0, moving: false, tiles: Vec::new(), carry: None, edit: None, screens: Vec::new(), queue: Vec::new(), told: None, root: (0, 0), pace: 1,
-        gear: None, failed: -9.0, look: Look::read(&Value::Null, tint::GRAY), skin: 0, light: false, lite: false, still: still(), looks: VecDeque::new(), looked: -9.0, top: false, wants: (false, false), loaded: -9.0, read: [NEVER; 2], asked: HashMap::new(), hidden: None,
+        gear: None, failed: -9.0, look: Look::read(&Value::Null, tint::GRAY), skin: 0, light: false, lite: false, still: still(), looks: VecDeque::new(), looked: -9.0, top: false, wants: (false, false, false), loaded: -9.0, read: [NEVER; 2], asked: HashMap::new(), hidden: None,
         feed: Feed::default(), hooks: Vec::new(), blind: Vec::new(), stiff: false, #[cfg(debug_assertions)] sent: Vec::new(), #[cfg(debug_assertions)] count: [0; 4],
     };
     for v in LAST.lock().unwrap().values() {
@@ -620,7 +626,7 @@ struct Desk {
     /// Подняты вслед за столом, который Windows вынесла вперёд.
     top: bool,
     /// О чём попросили: уровень звука, датчики.
-    wants: (bool, bool),
+    wants: (bool, bool, bool),
     loaded: f64,
     /// Когда прочитаны записи об играх и о программах и сколько раз спрашивали чей значок.
     read: [f64; 2],
@@ -661,6 +667,7 @@ impl Desk {
                     self.soil(bit(Kind::Games) | bit(Kind::Hours), false);
                 }
                 In::Close => {
+                    self.on = false;
                     self.tell();
                     return Next::Close;
                 }
@@ -721,13 +728,23 @@ impl Desk {
     }
 
     /// Сторожа звука и датчиков работают, только пока их карточки на виду.
+    fn demand(&self) -> ((bool, bool, bool), bool) {
+        let any = |fits: fn(&Slot) -> bool| self.on && !self.covered && !self.asleep && self.tiles.iter().any(|t| t.shown && !t.gone && fits(&t.slot));
+        let gpu = any(|s| s.kind == Kind::Pc && s.face != 2);
+        let network = any(|s| s.kind == Kind::Pc && s.face == 2);
+        ((any(|s| s.kind == Kind::Tune) && self.feed.playing(), gpu, network), gpu || any(|s| s.kind == Kind::Cells))
+    }
+
     fn tell(&mut self) {
-        let any = |k: &[Kind]| self.on && !self.covered && !self.asleep && self.tiles.iter().any(|t| t.shown && !t.gone && k.contains(&t.slot.kind));
-        let wants = (any(&[Kind::Tune]) && self.feed.playing(), any(&[Kind::Pc]));
-        LOADS.store(any(&[Kind::Pc, Kind::Cells]), Ordering::Relaxed);
+        let (wants, loads) = self.demand();
+        LOADS.store(loads, Ordering::Relaxed);
+        NETWORK.store(wants.2, Ordering::Relaxed);
+        if !wants.2 {
+            self.feed.net = None;
+        }
         if wants != self.wants {
             self.wants = wants;
-            self.say(json!({"t": "cards", "hear": wants.0, "sense": wants.1}));
+            self.say(json!({"t": "cards", "hear": wants.0, "sense": wants.1, "network": wants.2}));
         }
     }
 
@@ -757,6 +774,7 @@ impl Desk {
     }
 
     fn feel(&mut self, v: &Value, at: f64) {
+        if v["t"] == "flow" && !self.demand().0.2 { return; }
         if v["t"] == "keep" {
             self.dress(v);
             return self.recolor();
@@ -1884,8 +1902,8 @@ impl Desk {
             one
         }).collect();
         let all = json!({"tiles": tiles, "count": self.count, "sent": self.sent, "edit": self.edit.is_some(), "asleep": self.asleep, "gear": self.gear.is_some(), "paints": self.gear.as_ref().map_or(0, |g| g.paints.len()), "sheets": self.gear.as_ref().map_or(0, |g| g.pile.count.get()), "moving": self.moving,
-            "wants": [self.wants.0, self.wants.1], "nest": self.carry.as_ref().and_then(|c| c.to.as_ref()).map(|t| json!([t.0.name, t.1 .0, t.1 .1])), "root": [self.root.0, self.root.1], "light": self.light, "scene": rect(self.h), "wait": self.wait(),
-            "load": self.feed.load, "timer": self.feed.timer.is_some(), "notes": self.feed.notes.len(), "reminder": self.feed.reminder.as_ref().map(|n| json!({"at": n.at, "chars": n.text.chars().count()})), "aside": on_desk(under(self.root.0 + 3, self.root.1 + 3)),
+            "wants": [self.wants.0, self.wants.1, self.wants.2], "nest": self.carry.as_ref().and_then(|c| c.to.as_ref()).map(|t| json!([t.0.name, t.1 .0, t.1 .1])), "root": [self.root.0, self.root.1], "light": self.light, "scene": rect(self.h), "wait": self.wait(),
+            "load": self.feed.load, "network_sample": self.feed.net.is_some(), "timer": self.feed.timer.is_some(), "notes": self.feed.notes.len(), "reminder": self.feed.reminder.as_ref().map(|n| json!({"at": n.at, "chars": n.text.chars().count()})), "aside": on_desk(under(self.root.0 + 3, self.root.1 + 3)),
             "visible": unsafe { IsWindowVisible(self.h).as_bool() }, "clicks": unsafe { GetWindowLongPtrW(self.h, GWL_EXSTYLE) } & WS_EX_TRANSPARENT.0 as isize == 0, "songs": self.feed.song.as_ref().map(|s| s.place(unix()))});
         let _ = std::fs::write(to, all.to_string());
     }

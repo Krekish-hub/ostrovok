@@ -374,7 +374,7 @@ fn main() {
     let mut pal: Option<isle::roam::Host> = None;
     let mut wid: Option<isle::wid::Host> = None;
     let mut hear = false; // полоски музыки видно на карточке рабочего стола
-    let mut sense = [false; 3]; // датчики нужны островку, вместе с видеокартой, нужны карточке
+    let mut sense = [false; 4]; // датчики нужны островку, вместе с видеокартой, нужны карточке
     let mut meter = false; // островок показывает полоски музыки
     let mut beat = false; // под неё танцует питомец
     let mut fullscreen = false;
@@ -603,11 +603,12 @@ fn main() {
                     if v["t"] == "sense" {
                         (sense[0], sense[1]) = (v["on"] == true, v["video"] == true);
                     } else {
-                        (hear, sense[2]) = (v["hear"] == true, v["sense"] == true);
+                        (hear, sense[2], sense[3]) = (v["hear"] == true, v["sense"] == true, v["network"] == true);
                         sys::METER.set((meter || beat || hear) && !fullscreen);
                     }
                     sensors::VIDEO.store(sense[1] || sense[2], Ordering::Relaxed);
-                    sensors::WANTED.set(sense[0] || sense[2]);
+                    sensors::NETWORK_WIDGET.store(sense[3], Ordering::Relaxed);
+                    sensors::WANTED.set(sense[0] || sense[2] || sense[3]);
                 }
                 "tint" => tint::WANTED.set(true),
                 "mute" => sys::set_mute(v["on"].as_bool().unwrap_or(false)),

@@ -20,6 +20,11 @@ const BOLT: &str = "M13.2 7.5 8.8 13.6h2.7L10.8 18.5l4.4-6.1h-2.7z";
 const LAPTOP: [&str; 2] = ["M5.500 5.500h13A1.500 1.500 0 0 1 20 7v8.500H4V7A1.500 1.500 0 0 1 5.500 5.500z", "M2.500 18.500h19"];
 
 const BIG: S = TEXT.bold().num().show();
+fn network_rate(v: f32) -> String {
+    let v = if v < 10.0 { format!("{v:.2}") } else if v < 100.0 { format!("{v:.1}") } else { format!("{v:.0}") };
+    v.replace('.', t!(",", "."))
+}
+
 const WHITE: C = 0xffffffff;
 /// Тихие слова поверх неба и обложки.
 const PALE: C = 0xffffffc4;
@@ -308,6 +313,7 @@ impl Face {
     // ---------- компьютер ----------
 
     pub(super) fn pc(&mut self, c: &mut Pen) {
+        if c.face == 2 { return self.network(c); }
         let (a, went) = (c.a, self.went(c.now));
         let names = ["cpu", "ram", "gpu"].map(|id| (ui::gauge_name(id).0, id));
         // видеокарты может и не быть, или Windows о ней молчит
@@ -344,6 +350,40 @@ impl Face {
                 let top = if big { 84.0 } else { 68.0 };
                 self.lines(c, &list, r(a.x + PAD, a.y + top, a.w - PAD * 2.0, a.h - top - PAD + 2.0), went);
             }
+        }
+    }
+
+    /// Два текущих направления сети: без выдуманной шкалы или истории.
+    fn network(&mut self, c: &mut Pen) {
+        let (a, t, went) = (c.a, c.t, self.went(c.now));
+        let small = c.size == Size::S;
+        let wide = c.size == Size::M;
+        let unit = t!("МиБ/с", "MiB/s");
+        c.after(went, 0.02, |c| c.say(t!("Сеть", "Network"), TEXT.bold(), r(a.x + 14.0, a.y + 10.0, a.w - 28.0, 20.0), t.ink));
+        let panels = if wide {
+            [r(a.x + 12.0, a.y + 35.0, (a.w - 30.0) / 2.0, a.h - 47.0),
+             r(a.mid().0 + 3.0, a.y + 35.0, (a.w - 30.0) / 2.0, a.h - 47.0)]
+        } else {
+            let h = (a.h - 53.0) / 2.0;
+            [r(a.x + 12.0, a.y + 35.0, a.w - 24.0, h),
+             r(a.x + 12.0, a.y + 41.0 + h, a.w - 24.0, h)]
+        };
+        let rates = c.f.net;
+        for (i, b) in panels.into_iter().enumerate() {
+            let down = i == 0;
+            let arrow = if down { "M12 4v15M5 12l7 7 7-7" } else { "M12 20V5M5 12l7-7 7 7" };
+            let label = if down { t!("Загрузка", "Download") } else { t!("Отдача", "Upload") };
+            c.after(went, 0.05 + i as f32 * 0.06, |c| {
+                c.p.fill(b, if small { 10.0 } else { 14.0 }, t.fill);
+                let icon = if small { 15.0 } else { 22.0 };
+                c.icon(arrow, (b.x + if small { 13.0 } else { 22.0 }, b.y + if small { 12.0 } else { 23.0 }), icon, t.data(if down { tone("net", 0.0) } else { UPWARD }), 1.8);
+                c.say(label, SMALL.bold(), r(b.x + if small { 24.0 } else { 38.0 }, b.y + if small { 3.0 } else { 14.0 }, b.w - if small { 30.0 } else { 44.0 }, 18.0), t.dim);
+                let value = rates.map(|v| network_rate(v[i])).unwrap_or_else(|| "—".into());
+                let y = if small { b.bottom() - 23.0 } else { b.bottom() - 44.0 };
+                let unit_w = if small { 43.0 } else { 50.0 };
+                c.num(&value, BIG.size(if small { 170 } else if wide && value.len() > 4 { 190 } else if wide { 270 } else { 420 }), r(b.x + 10.0, y, b.w - unit_w - 17.0, if small { 22.0 } else { 42.0 }), t.ink);
+                c.say(unit, SMALL, r(b.right() - unit_w - 6.0, y + if small { 2.0 } else { 15.0 }, unit_w, 18.0), t.dim);
+            });
         }
     }
 
