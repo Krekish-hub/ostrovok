@@ -60,9 +60,10 @@ pub struct Pet {
     pub sway: (f32, f32),
     puffs: Vec<Puff>,
     trick: &'static str,
-    /// The owl alternates rope jumping with its original turn. The active rope belongs to the current Act.
+    /// Native props are tied to the current Act; alternate special and original tricks.
     rope: bool,
-    rope_next: bool,
+    orange: bool,
+    special_next: bool,
     /// Его держат мышью: висит и качается, глаза шире.
     held: bool,
     tilt: Tw,
@@ -207,7 +208,7 @@ impl Pet {
         let still = Tw::at(0.0);
         let mut p = Pet {
             id: String::new(), wear: String::new(), parts: Vec::new(), tint: (0, 0), x: still, y: Tw::at(20.0), s: Tw::at(0.375), seen: still, on: false,
-            jump: None, blink: None, fidget: None, look: (still, still), joy: 0.0, nap: false, flat: (Tw::at(1.0), Tw::at(1.0)), sway: (0.0, 0.0), puffs: Vec::new(), trick: "", rope: false, rope_next: true, held: false, tilt: still, bite: -9.0, worn: -9.0, study: Default::default(),
+            jump: None, blink: None, fidget: None, look: (still, still), joy: 0.0, nap: false, flat: (Tw::at(1.0), Tw::at(1.0)), sway: (0.0, 0.0), puffs: Vec::new(), trick: "", rope: false, orange: false, special_next: true, held: false, tilt: still, bite: -9.0, worn: -9.0, study: Default::default(),
         };
         p.dress(id, wear);
         p
@@ -221,11 +222,8 @@ impl Pet {
         let pet = &all()["pets"][id];
         self.trick = pet["trick"].as_str().unwrap_or("");
         if self.id != id {
-            if self.rope {
-                self.jump = None;
-                self.rope = false;
-            }
-            self.rope_next = true;
+            self.stop_prop();
+            self.special_next = true;
         }
         self.tint = tints(pet);
         let on = &all()["wear"][wear]["on"][id];
@@ -242,9 +240,8 @@ impl Pet {
     pub fn sit(&mut self, now: f64, at: Option<(f32, f32, f32)>, calm: bool) {
         let was = self.on;
         (self.on, self.held) = (at.is_some(), false);
-        if !self.on && self.rope {
-            self.jump = None;
-            self.rope = false;
+        if !self.on {
+            self.stop_prop();
         }
         let (x, y, s) = at.map_or((self.x.b, if was { self.y.b + 16.0 } else { self.y.b }, if was { self.s.b * 0.5 } else { self.s.b }), |(x, y, side)| (x, y, side / 32.0));
         let (long, how) = if calm { (0.01, LINE) } else if self.on { (0.6, SEAT) } else { (0.3, EASE_IN) };
@@ -268,6 +265,7 @@ impl Pet {
     pub fn lift(&mut self, now: f64) -> (f32, f32) {
         (self.held, self.jump) = (true, None);
         self.rope = false;
+        self.orange = false;
         let at = (self.x.x(now), self.y.x(now));
         self.carry(at, 0.0, self.s.b);
         at
@@ -280,6 +278,9 @@ impl Pet {
 
     /// Угощение долетит в `at`: к этому времени рот открыт.
     pub fn eat(&mut self, at: f64) {
+        if self.orange {
+            self.stop_prop();
+        }
         self.bite = at;
     }
 
@@ -320,8 +321,17 @@ impl Pet {
         self.act(now, 0.62, EASE_BOTH, vec![(0.0, REST, LINE), (1.0 / 3.0, p(-3.0), LINE), (2.0 / 3.0, p(3.0), LINE), (1.0, REST, LINE)]);
     }
 
+    fn stop_prop(&mut self) {
+        if self.rope || self.orange {
+            self.jump = None;
+            self.rope = false;
+            self.orange = false;
+        }
+    }
+
     fn act(&mut self, now: f64, long: f32, how: Bez, keys: Vec<(f32, Pose, Bez)>) {
         self.rope = false;
+        self.orange = false;
         self.jump = self.on.then_some(Act { keys, at: now, long, how });
     }
 
@@ -345,9 +355,8 @@ impl Pet {
 
     pub fn sleep(&mut self, now: f64, on: bool) {
         self.nap = on;
-        if on && self.rope {
-            self.jump = None;
-            self.rope = false;
+        if on {
+            self.stop_prop();
         }
         self.flat.0.go(now, if on { 1.05 } else { 1.0 }, 0.8, 0.0, OUT);
         self.flat.1.go(now, if on { 0.9 } else { 1.0 }, 0.8, 0.0, OUT);
@@ -436,13 +445,66 @@ impl Pet {
         p.alpha = was;
     }
 
+    /// One toss and catch. A seated capybara rocks with the fruit instead of jumping outside the capsule.
+    fn toss_orange(&mut self, now: f64) {
+        self.act(now, 1.65, LINE, vec![
+            (0.0, REST, LINE),
+            (0.18, pose(0.0, 5.0, 1.05, 0.95), EASE_OUT),
+            (0.42, pose(0.0, 0.0, 0.98, 1.04), EASE_BOTH),
+            (0.68, pose(0.0, -5.0, 1.06, 0.94), EASE_OUT),
+            (0.82, pose(0.0, 0.0, 1.02, 0.98), EASE_BOTH),
+            (1.0, REST, LINE),
+        ]);
+        self.orange = self.jump.is_some();
+    }
+
+    /// In the same 32px pet coordinate space: pick up, arc over the forehead, catch and roll inward.
+    fn orange_frame(&self, now: f64) -> Option<((f32, f32), f32, f32)> {
+        let act = self.jump.as_ref().filter(|_| self.orange && self.id == "capybara")?;
+        let t = ((now - act.at) / act.long as f64) as f32;
+        if !(0.0..1.0).contains(&t) { return None }
+        let (x, y, turn) = if t < 0.18 {
+            let u = t / 0.18;
+            (26.0 - u, 25.0 - 2.0 * u, -35.0 * u)
+        } else if t < 0.68 {
+            let u = (t - 0.18) / 0.5;
+            (25.0 - 18.0 * u, 23.0 - 16.0 * 4.0 * u * (1.0 - u), -35.0 - 230.0 * u)
+        } else {
+            let u = (t - 0.68) / 0.32;
+            (7.0 + 5.0 * u, 23.0 + 2.0 * u - 3.2 * (u * std::f32::consts::PI).sin(), -265.0 - 55.0 * u)
+        };
+        Some(((x, y), turn, (t * 10.0).min((1.0 - t) * 8.0).min(1.0)))
+    }
+
+    /// Original vector orange: warm peel, highlight, stem and leaf with a dark rim for either theme.
+    fn draw_orange(p: &mut Paint, at: (f32, f32), turn: f32, fade: f32) {
+        use crate::paint::r;
+        let was = p.alpha;
+        p.alpha *= fade;
+        p.push((0.0, 0.0), (1.0, 1.0), at);
+        p.spin((0.0, 0.0), turn);
+        p.oval(r(-4.3, -4.3, 8.6, 8.6), 0x984d23ff);
+        p.oval(r(-3.7, -3.8, 7.4, 7.4), 0xffa52aff);
+        p.oval(r(-2.8, -2.8, 2.6, 1.6), 0xffdc83ff);
+        p.line((-0.15, -3.35), (-0.15, -4.7), 0x6f4a24ff, 0.95);
+        p.figure("M0 -3.8C.7 -5.9 2.9 -6 4 -5C3.6 -3.1 1.1 -3 0 -3.8Z", 0x2d814dff);
+        p.figure("M.5 -4.2C1.5 -5.1 2.6 -5.3 3.5 -5C2.5 -4.5 1.6 -4.2 .5 -4.2Z", 0x8dd470ff);
+        p.pop();
+        p.pop();
+        p.alpha = was;
+    }
+
     /// Коронный номер, у каждого свой.
     pub fn show(&mut self, now: f64, luck: &mut dyn FnMut() -> f32) {
-        if self.id == "owl" && self.on && !self.held && !self.nap {
-            let rope = self.rope_next;
-            self.rope_next = !rope;
-            if rope {
-                self.skip_rope(now);
+        if matches!(self.id.as_str(), "owl" | "capybara") && self.on && !self.held && !self.nap {
+            let special = self.special_next;
+            self.special_next = !special;
+            if special {
+                if self.id == "owl" {
+                    self.skip_rope(now);
+                } else {
+                    self.toss_orange(now);
+                }
                 return;
             }
         }
@@ -516,6 +578,7 @@ impl Pet {
         let over = |a: &Option<Act>| a.as_ref().is_some_and(|a| now >= a.at + a.long as f64);
         if over(&self.jump) {
             self.rope = false;
+            self.orange = false;
             self.jump = None;
         }
         self.blink = self.blink.filter(|b| now < b.0 + 0.19 * b.1 as f64);
@@ -630,6 +693,9 @@ impl Pet {
                 Self::draw_rope(p, swing, fade);
             }
             Self::draw_rope_handles(p, fade);
+        }
+        if let Some((at, turn, fade)) = self.orange_frame(now) {
+            Self::draw_orange(p, at, turn, fade);
         }
         self.draw_study(p, now, look);
         (0..8).for_each(|_| p.pop());
@@ -747,11 +813,109 @@ mod tests {
     }
 
     #[test]
+    fn capybara_orange_lifecycle() {
+        let mut pet = Pet::new("capybara", "none");
+        pet.sit(0.0, Some((16.0, 17.0, 32.0)), true);
+        pet.show(1.0, &mut || 0.4);
+        assert!(pet.orange && !pet.rope && !pet.special_next && pet.busy(1.1) && !pet.slight(1.1));
+        let long = pet.jump.as_ref().unwrap().long as f64;
+        let (start, _, _) = pet.orange_frame(1.0 + long * 0.18).unwrap();
+        let (peak, _, _) = pet.orange_frame(1.0 + long * 0.43).unwrap();
+        let (catch, _, _) = pet.orange_frame(1.0 + long * 0.68).unwrap();
+        assert!((start.0 - 25.0).abs() < 0.001 && (start.1 - 23.0).abs() < 0.001);
+        assert!((peak.0 - 16.0).abs() < 0.001 && (peak.1 - 7.0).abs() < 0.001);
+        assert!((catch.0 - 7.0).abs() < 0.001 && (catch.1 - 23.0).abs() < 0.001);
+        let mut last = (26.0f32, 25.0f32, 0.0f32);
+        for n in 0..1650 {
+            let at = 1.0 + n as f64 * 0.001;
+            let ((x, y), turn, alpha) = pet.orange_frame(at).unwrap();
+            assert!((6.9..=26.0).contains(&x) && (6.99..=25.001).contains(&y));
+            assert!((-320.01..=0.0).contains(&turn) && (0.0..=1.0).contains(&alpha));
+            assert!((x - last.0).abs() < 0.04 && (y - last.1).abs() < 0.09 && (turn - last.2).abs() < 0.3);
+            let pose = pet.jump.as_ref().unwrap().now(at).unwrap();
+            assert_eq!(pose.y, 0.0); // compact capsule never needs to move its pet vertically
+            assert!(pose.turn.abs() <= 5.01);
+            last = (x, y, turn);
+        }
+        assert!(pet.orange_frame(0.99).is_none() && pet.orange_frame(2.66).is_none());
+        assert!(!pet.busy(2.66) && !pet.orange);
+        pet.show(3.0, &mut || 0.4);
+        assert!(pet.special_next && !pet.orange && pet.orange_frame(3.2).is_none());
+        assert_eq!(pet.jump.as_ref().unwrap().long, 0.96); // original purr
+        assert!(pet.puffs.iter().any(|p| p.kind == HEART));
+        for n in 0..7 {
+            let mut pet = Pet::new("capybara", "hat");
+            pet.sit(0.0, Some((16.0, 17.0, 32.0)), true);
+            pet.show(1.0, &mut || 0.4);
+            assert!(pet.orange_frame(1.2).is_some());
+            match n {
+                0 => pet.sit(1.2, None, true),
+                1 => { pet.lift(1.2); }
+                2 => pet.sleep(1.2, true),
+                3 => pet.dress("cat", "hat"),
+                4 => pet.hop(1.2, 6.0),
+                5 => pet.eat(1.5),
+                _ => pet.show(1.2, &mut || 0.4),
+            }
+            assert!(!pet.orange && pet.orange_frame(1.3).is_none(), "{n}");
+        }
+        for id in super::super::yard::KINDS.into_iter().filter(|id| *id != "capybara") {
+            let mut pet = Pet::new(id, "none");
+            pet.sit(0.0, Some((16.0, 17.0, 32.0)), true);
+            pet.show(1.0, &mut || 0.4);
+            assert!(!pet.orange && pet.orange_frame(1.2).is_none(), "{id}");
+        }
+    }
+
+    /// Render real Direct2D frames at desktop, 32px pet-rest and 24px compact clock sizes on both themes.
+    #[test]
+    fn capybara_orange_native_frames() {
+        use crate::paint::{r, TEXT};
+        let Some(mut p) = Paint::off((720.0, 414.0), 2.0) else { return };
+        p.begin();
+        for dark in [false, true] {
+            let y = if dark { 207.0 } else { 0.0 };
+            p.fill(r(0.0, y, 720.0, 207.0), 0.0, if dark { 0x202534ff } else { 0xf3e9dbff });
+            let tint = if dark { 0xfff0dbff } else { 0x493120ff };
+            let capsule = if dark { 0x11151dff } else { 0xfffcf8ff };
+            for (n, time) in [0.20, 0.43, 0.71, 0.95, 1.14, 1.40].into_iter().enumerate() {
+                let x = 56.0 + n as f32 * 120.0;
+                p.fill(r(x - 26.0, y + 118.0, 52.0, 34.0), 17.0, capsule);
+                p.fill(r(x - 36.0, y + 160.0, 72.0, 34.0), 17.0, capsule);
+                for (cy, size) in [(y + 60.0, 78.0), (y + 135.0, 32.0), (y + 177.0, 24.0)] {
+                    let mut pet = Pet::new("capybara", "none");
+                    pet.sit(0.0, Some((x, cy, size)), true);
+                    pet.show(1.0, &mut || 0.4);
+                    assert!(pet.orange_frame(1.0 + time).is_some());
+                    pet.draw(&mut p, 1.0 + time, 0.0, 0.0);
+                }
+                p.text(&format!("{time:.2}s"), TEXT, r(x - 26.0, y + 95.0, 64.0, 18.0), tint);
+            }
+        }
+        p.end().expect("native capybara orange frames");
+        let pixels = p.dots();
+        // Each cell must have real orange pixels in each of the three scales, rather than only a large preview.
+        for theme in 0..2 {
+            for n in 0..6 {
+                for (top, bottom) in [(8, 94), (118, 152), (160, 194)] {
+                    let x = (56 + n * 120) * 2;
+                    let y = theme * 414;
+                    let painted = ((y + top * 2)..(y + bottom * 2)).any(|row| {
+                        pixels[row * 1440 + x - 80..row * 1440 + x + 80].iter().any(|p| p == &[0x2a, 0xa5, 0xff, 0xff])
+                    });
+                    assert!(painted, "orange missing: theme={theme}, frame={n}, row={top}");
+                }
+            }
+        }
+        p.dump("capybara-orange-native-frames");
+    }
+
+    #[test]
     fn owl_rope_lifecycle() {
         let mut owl = Pet::new("owl", "none");
         owl.sit(0.0, Some((16.0, 20.0, 32.0)), true);
         owl.show(1.0, &mut || 0.4);
-        assert!(owl.rope && !owl.rope_next && owl.busy(1.1) && !owl.slight(1.1));
+        assert!(owl.rope && !owl.special_next && owl.busy(1.1) && !owl.slight(1.1));
         for n in 0..3 {
             let at = 1.0 + n as f64 * 0.52;
             let (front, fade) = owl.rope_frame(at + 0.26).unwrap();
@@ -765,7 +929,7 @@ mod tests {
         assert!(owl.rope_frame(2.57).is_none());
         assert!(!owl.busy(2.57) && !owl.rope);
         owl.show(3.0, &mut || 0.4);
-        assert!(owl.rope_next && !owl.rope && owl.rope_frame(3.5).is_none());
+        assert!(owl.special_next && !owl.rope && owl.rope_frame(3.5).is_none());
         assert_eq!(owl.jump.as_ref().unwrap().long, 1.0); // original owl turn
         assert!(owl.jump.as_ref().unwrap().now(3.2).unwrap().sx < 0.0);
         owl.show(5.0, &mut || 0.4);
