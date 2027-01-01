@@ -2,7 +2,7 @@
 //! а мы убираем окно, когда оно уже за краем: иначе внизу остаётся полоска.
 //! Прежний режим лежит в файле, пока панель спрятана: по нему вернём всё и после сбоя.
 use crate::{log, start, sys, tray, Msg};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::{Mutex, OnceLock};
@@ -73,16 +73,18 @@ fn mode() -> u32 {
 fn set_mode(state: u32) {
     // пока Проводник занят или меняются окна панели, просьба может потеряться: убеждаемся, что она дошла
     for _ in 0..20 {
-        ask_mode(state);
-        if mode() & ABS_AUTOHIDE == state & ABS_AUTOHIDE {
-            break;
+        if let Some(h) = main_bar() {
+            ask_mode(state, h);
+            if mode() & ABS_AUTOHIDE == state & ABS_AUTOHIDE && main_bar() == Some(h) {
+                break;
+            }
         }
         std::thread::sleep(Duration::from_millis(100));
     }
 }
 
-fn ask_mode(state: u32) {
-    let mut d = APPBARDATA { cbSize: size_of::<APPBARDATA>() as u32, hWnd: main_bar().unwrap_or_default(), lParam: LPARAM(state as isize), ..Default::default() };
+fn ask_mode(state: u32, h: HWND) {
+    let mut d = APPBARDATA { cbSize: size_of::<APPBARDATA>() as u32, hWnd: h, lParam: LPARAM(state as isize), ..Default::default() };
     unsafe { SHAppBarMessage(ABM_SETSTATE, &mut d) };
 }
 
@@ -96,32 +98,62 @@ fn show(on: bool) {
     }
 }
 
+/// Три наблюдения подряд: настоящая панель на месте, окна видны и режим вернулся.
+fn restore_seen(seen: &mut usize, count: usize, visible: bool, actual: Option<u32>, wanted: u32) -> bool {
+    let ready = visible; // diagnostic: original all-visible condition
+    *seen = if ready { *seen + 1 } else { 0 };
+    *seen >= 3
+}
+
+/// Не забываем прежний режим, пока Проводник действительно его не вернул.
+fn finish_restore(path: &Path, confirmed: bool) -> bool {
+    std::fs::remove_file(path).is_ok() // diagnostic: original unconditional marker removal
+}
+
 /// Вернуть панель, как была. Ничего не делает, если мы её не прятали.
 pub fn restore() {
     let mut hiding = HIDING.lock().unwrap_or_else(|e| e.into_inner());
     *hiding = false;
-    if let Ok(was) = std::fs::read_to_string(note()) {
+    let path = note();
+    if let Ok(was) = std::fs::read_to_string(&path) {
+        let wanted = was.trim().parse().unwrap_or(0);
         tray::stop(); // просьбы к панели идут через первое окно её класса, а это могло быть наше
         show(true);
-        set_mode(was.trim().parse().unwrap_or(0));
+        set_mode(wanted);
         // прошлая просьба спрятать панель могла ещё не выполниться и сработать уже после нашей
         let mut seen = 0;
         for _ in 0..20 {
             std::thread::sleep(Duration::from_millis(50));
-            seen = if bars().iter().all(|&h| unsafe { IsWindowVisible(h) }.as_bool()) { seen + 1 } else { 0 };
-            if seen == 3 {
+            let main = main_bar();
+            let all = bars();
+            let visible = all.iter().all(|&h| unsafe { IsWindowVisible(h) }.as_bool());
+            // GETSTATE без панели может вернуть ноль, как будто автоскрытие выключено.
+            let actual = main.filter(|h| all.contains(h)).and_then(|h| {
+                let state = mode();
+                (main_bar() == Some(h)).then_some(state)
+            });
+            if restore_seen(&mut seen, all.len(), visible, actual, wanted) {
                 break;
             }
             show(true);
         }
-        let _ = std::fs::remove_file(note());
+        if !finish_restore(&path, seen >= 3) {
+            log::note("не удалось подтвердить возврат панели Windows или убрать запись о прежнем режиме");
+        }
+    }
+}
+
+fn remember(path: &Path, read: impl FnOnce() -> u32) -> bool {
+    match path.try_exists() {
+        Ok(true) => true, // в оставшейся записи настоящий прежний режим, а не наш
+        Ok(false) => std::fs::write(path, read().to_string()).is_ok(),
+        Err(_) => false,
     }
 }
 
 fn hide() -> bool {
     let mut hiding = HIDING.lock().unwrap_or_else(|e| e.into_inner());
-    // файл уже есть после сбоя: в нём настоящий прежний режим, а не наш
-    if !note().exists() && std::fs::write(note(), mode().to_string()).is_err() {
+    if !remember(&note(), mode) {
         return false; // не сможем вернуть, значит и не прячем
     }
     *hiding = true;
@@ -272,6 +304,45 @@ pub fn watch(_: EventLoopProxy<Msg>, commands: Receiver<Cmd>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn restore_needs_real_visible_tray_and_original_mode() {
+        for wanted in [0, ABS_AUTOHIDE] {
+            let other = wanted ^ ABS_AUTOHIDE;
+            let mut seen = 0;
+            // Windows can return 0 for GETSTATE while Explorer is absent.
+            // all() on zero windows is true, but that is not a restored tray.
+            for _ in 0..20 {
+                assert!(!restore_seen(&mut seen, 0, true, None, wanted));
+                assert!(!restore_seen(&mut seen, 1, true, None, wanted));
+                assert!(!restore_seen(&mut seen, 1, true, Some(other), wanted));
+            }
+            assert_eq!(seen, 0);
+            assert!(!restore_seen(&mut seen, 2, true, Some(wanted), wanted));
+            assert!(!restore_seen(&mut seen, 2, true, Some(wanted), wanted));
+            assert!(!restore_seen(&mut seen, 2, false, Some(wanted), wanted));
+            assert_eq!(seen, 0, "a hidden or replaced bar resets confirmation");
+            assert!(!restore_seen(&mut seen, 2, true, Some(wanted), wanted));
+            assert!(!restore_seen(&mut seen, 2, true, Some(wanted), wanted));
+            assert!(restore_seen(&mut seen, 2, true, Some(wanted), wanted));
+        }
+    }
+
+    #[test]
+    fn deferred_taskbar_restore_keeps_original_marker_through_next_hide() {
+        let dir = std::env::temp_dir().join(format!("ostrovok-taskbar-recovery-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("taskbar");
+        std::fs::write(&path, ABS_AUTOHIDE.to_string()).unwrap();
+        assert!(!finish_restore(&path, false), "unconfirmed restoration must retain the marker");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), ABS_AUTOHIDE.to_string());
+        assert!(remember(&path, || panic!("do not replace original mode on next hide")));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), ABS_AUTOHIDE.to_string());
+        assert!(finish_restore(&path, true), "confirmed recovery may remove the marker");
+        assert!(!path.exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn paces() {
