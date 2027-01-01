@@ -219,7 +219,7 @@ fn full(zone: &str) -> String {
 
 /// Время в поясе Windows с таким именем. Открываем сразу нужную запись: `EnumDynamicTimeZoneInformation` перебирает
 /// все полторы сотни с их переводами, это 50 мс на каждую набранную букву.
-fn there(zone: &str, utc: &SYSTEMTIME) -> Option<SYSTEMTIME> {
+pub(in super::super) fn there(zone: &str, utc: &SYSTEMTIME) -> Option<SYSTEMTIME> {
     let key = full(zone);
     let path = HSTRING::from(format!("SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Time Zones\\{key}"));
     let (mut t, mut n) = (Tzi::default(), size_of::<Tzi>() as u32);

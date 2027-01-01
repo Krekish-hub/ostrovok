@@ -88,6 +88,7 @@ pub struct Face {
     pub ui: Ui,
     /// Часы, минуты, остаток таймера.
     pub rolls: [Roll; 3],
+    pub world: super::time::WorldCache,
     /// С какого времени на виду нынешнее содержимое.
     pub since: f64,
     /// Полоски звука и самое громкое за последнее время.
@@ -114,7 +115,7 @@ pub struct Face {
 
 impl Default for Face {
     fn default() -> Face {
-        Face { ui: Ui::default(), rolls: Default::default(), since: -99.0, bars: [0.2; 4], peak: 0.0, apart: false, strip: None, by: 0, note: 0, day: None, app: None, rows: Vec::new(), turn: -99.0, old: None, sung: -99.0, edit: Tw::at(0.0) }
+        Face { ui: Ui::default(), rolls: Default::default(), world: Default::default(), since: -99.0, bars: [0.2; 4], peak: 0.0, apart: false, strip: None, by: 0, note: 0, day: None, app: None, rows: Vec::new(), turn: -99.0, old: None, sung: -99.0, edit: Tw::at(0.0) }
     }
 }
 
