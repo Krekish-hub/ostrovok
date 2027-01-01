@@ -37,6 +37,7 @@ mod meet;
 mod mixer;
 mod gear;
 mod home;
+mod stopwatch;
 mod launch;
 mod looks;
 mod loud;
@@ -194,8 +195,9 @@ enum Tab {
     Sets,
     Wid,
     History,
+    Stopwatch,
 }
-const TABS: [Tab; 28] = [Tab::Start, Tab::Home, Tab::Music, Tab::Timer, Tab::Shelf, Tab::Notes, Tab::Settings, Tab::Look, Tab::Pet, Tab::Wall, Tab::Dock, Tab::Alerts, Tab::Rings, Tab::Report, Tab::Sky, Tab::Games, Tab::Mods, Tab::Hours, Tab::Focus, Tab::Clip, Tab::Jot, Tab::Loud, Tab::Code, Tab::Meet, Tab::Words, Tab::Sets, Tab::Wid, Tab::History];
+const TABS: [Tab; 29] = [Tab::Start, Tab::Home, Tab::Music, Tab::Timer, Tab::Shelf, Tab::Notes, Tab::Settings, Tab::Look, Tab::Pet, Tab::Wall, Tab::Dock, Tab::Alerts, Tab::Rings, Tab::Report, Tab::Sky, Tab::Games, Tab::Mods, Tab::Hours, Tab::Focus, Tab::Clip, Tab::Jot, Tab::Loud, Tab::Code, Tab::Meet, Tab::Words, Tab::Sets, Tab::Wid, Tab::History, Tab::Stopwatch];
 
 impl Tab {
     /// Открывается из настроек: в шапке горят они.
@@ -237,6 +239,7 @@ impl Tab {
             Tab::Sets => L("Темы", "Themes"),
             Tab::Wid => L("Виджеты", "Widgets"),
             Tab::History => L("История", "History"),
+            Tab::Stopwatch => L("Секундомер", "Stopwatch"),
         }
     }
 }
@@ -452,6 +455,7 @@ fn span(s: u64) -> String {
 enum Due {
     Clock,
     Timer,
+    Stopwatch,
     Blink,
     Nap,
     /// Посмотреть снова прямо.
@@ -593,6 +597,7 @@ pub struct Isle {
     pops: pops::Pops,
     tune: tune::Tune,
     house: home::House,
+    stopwatch: stopwatch::Stopwatch,
     loud: loud::Loud,
     launch: launch::Launch,
     shelf: shelf::Shelf,
@@ -643,7 +648,7 @@ impl Isle {
             ui: Ui::default(), pics: Default::default(), grab: None, glow: (0, Tw::at(0.0)), sensing: (false, false), keep: keep.clone(), lite: false, strain: Default::default(), hover: false, press: Tw::at(1.0), down: None, lit: Tw::at(0.0), veil: Tw::at(1.0), mouse: (0.0, 0.0),
             clock: Roll::default(), left: Roll::default(), date: String::new(), feast: None, vals: Vec::new(), charging: Vec::new(), names: HashMap::new(), rings: None, sys: Value::Null, ring: (Tw::at(0.0), GOOD), timer: None, hand: Tw::at(100.0),
             media: false, playing: false, alive: false, cover: None, hue: None, sung: (false, None), bars: [0.2; 4], peak: 1.0, hearing: false,
-            pops: Default::default(), tune: Default::default(), house: Default::default(), loud: Default::default(), launch: Default::default(), shelf: Default::default(), opts: Default::default(), history: Default::default(), own: Default::default(), knobs: Default::default(), yard: Default::default(), events: Default::default(), sky: Default::default(), games: Default::default(), hours: Default::default(), mods: Default::default(), focus: Default::default(), clip: Default::default(), jot: Default::default(), meet: Default::default(), mixer: Default::default(), code: Default::default(), words: Default::default(), looks: Default::default(), wids: Default::default(), shot: Default::default(),
+            pops: Default::default(), tune: Default::default(), house: Default::default(), stopwatch: Default::default(), loud: Default::default(), launch: Default::default(), shelf: Default::default(), opts: Default::default(), history: Default::default(), own: Default::default(), knobs: Default::default(), yard: Default::default(), events: Default::default(), sky: Default::default(), games: Default::default(), hours: Default::default(), mods: Default::default(), focus: Default::default(), clip: Default::default(), jot: Default::default(), meet: Default::default(), mixer: Default::default(), code: Default::default(), words: Default::default(), looks: Default::default(), wids: Default::default(), shot: Default::default(),
             pet: Pet::new("cloud", "none"), pet_on: true, out: false, love: Map::new(), stroked: (0.0, 0.0), played: -9.0, tapped: -9.0, luck: 0x9e3779b9 ^ std::process::id(),
             #[cfg(any(debug_assertions, test))]
             fixed: None,
@@ -692,6 +697,7 @@ impl Isle {
             match what {
                 Due::Clock => self.tick(),
                 Due::Timer => self.count(),
+                Due::Stopwatch => self.stopwatch_due(),
                 Due::Blink => self.blink(),
                 Due::Pop if self.hover && matches!(self.pop, Some(Note | Game | Soon)) => self.popup(self.pop.unwrap_or(Note), 1.2),
                 Due::Pop if self.hover && self.pop == Some(Live) => self.popup(Live, 0.6),
@@ -871,6 +877,7 @@ impl Isle {
         self.events_scene();
         // последним: от новой строки островок меняет ширину и зовёт `go` ещё раз
         self.words_scene();
+        self.stopwatch_scene();
     }
 
     /// Музыка на виду, и место не занял таймер.
@@ -904,7 +911,8 @@ impl Isle {
             Tab::Meet => self.meet_tall(),
             Tab::Music => 190.0,
             // на странице было 120: строка со звуком внизу не помещалась
-            Tab::Timer => 146.0 + 38.0 * (self.focus_on() as u8 + self.jot_on() as u8) as f32,
+            Tab::Timer => 184.0 + 38.0 * (self.focus_on() as u8 + self.jot_on() as u8) as f32,
+            Tab::Stopwatch => 254.0,
             Tab::Notes => self.notes_tall(),
             t if knobs::listed(t) => self.knobs_tall(t),
             Tab::Pet => 226.0,
@@ -1082,6 +1090,7 @@ impl Isle {
                 // разделы лежат рядом, друг в друга не вложены
                 Tab::Mods => self.trail = vec![Tab::Settings],
                 Tab::History => self.trail = vec![Tab::Settings, Tab::Report],
+                Tab::Stopwatch => self.trail = vec![Tab::Timer],
                 _ if self.open && (matches!(here, Tab::Settings | Tab::Mods) || here == Tab::Look && matches!(tab, Tab::Rings | Tab::Sets)) => self.trail.push(here),
                 Tab::Focus | Tab::Jot => self.trail = vec![if self.open && here == Tab::Home { Tab::Home } else { Tab::Timer }],
                 Tab::Clip => self.trail = vec![if self.open && here == Tab::Shelf { Tab::Shelf } else { Tab::Home }],
@@ -1099,7 +1108,7 @@ impl Isle {
         }
         self.from = self.trail.last().copied().unwrap_or(Tab::Settings);
         // о буфере обмена в отчёт не идёт ничего, даже сколько раз его открывали
-        if (self.tab != tab || !self.open) && !matches!(tab, Tab::Clip | Tab::Code | Tab::History) {
+        if (self.tab != tab || !self.open) && !matches!(tab, Tab::Clip | Tab::Code | Tab::History | Tab::Stopwatch) {
             crate::log::more::used(&format!("страница {}", tab.both().0));
         }
         (self.tab, self.open, self.pop) = (tab, true, None);
@@ -1689,7 +1698,8 @@ impl Isle {
     fn clicked(&mut self, k: Key) {
         // только имя кнопки из программы: что она открывает, не записываем
         // о буфере обмена, заметках и снимках не считаем ничего: по нажатиям видно, сколько у человека дел
-        if !matches!(k.0, Part::Clip | Part::Code | Part::Jot | Part::Shot | Part::History) && !(k.0 == Part::Options && k.1 == "to" && k.2 == Tab::History as usize) {
+        if !matches!(k.0, Part::Clip | Part::Code | Part::Jot | Part::Shot | Part::History) && !(k.0 == Part::Options && k.1 == "to" && k.2 == Tab::History as usize)
+            && !(k.0 == Part::Home && k.1.starts_with("watch-")) {
             crate::log::more::used(&format!("{:?}.{}", k.0, k.1));
         }
         match k.0 {

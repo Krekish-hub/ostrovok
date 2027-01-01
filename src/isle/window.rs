@@ -331,6 +331,10 @@ impl Isle {
                     self.live = true;
                 }
                 Ev::Key(k, ..) if self.meet_held() && k == VK_ESCAPE => self.meet_skip(),
+                Ev::Key(k, false, false) if self.scene == Open && self.tab == Tab::Stopwatch && !self.spot.covered => {
+                    if k == VK_RETURN { self.stopwatch_click("watch-toggle"); }
+                    if k == VK_ESCAPE { self.show(Tab::Timer); }
+                }
                 Ev::Key(..) | Ev::Letter(_) => {}
                 Ev::Blur => {
                     self.launch_blur();
@@ -438,6 +442,7 @@ impl Isle {
             self.strain.game = Some(Instant::now());
         }
         if self.spot.covered { self.later(Due::Fold, crate::paint::AWAY.as_secs_f64()) } else { self.never(Due::Fold) }
+        self.stopwatch_scene();
         // прозрачность выключают в настройках Windows, пока островок работает
         if self.look.bg & 255 < 255 && self.clear == frost::allowed() {
             self.clear = !self.clear;

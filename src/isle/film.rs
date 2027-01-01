@@ -807,6 +807,29 @@ fn capybara_fits() {
     crate::paint::judge(ru, en);
 }
 
+/// Секундомер: вход, старт, отметки и длинные значения.
+#[test]
+fn stopwatch_fits() {
+    fn watch(name: &'static str) -> Option<Vec<String>> {
+        let mut f = rich(name)?;
+        f.i.jot_away();
+        f.i.show(Tab::Timer);
+        f.shot("entry");
+        f.i.clicked(Key(Part::Home, "watch-open", 0));
+        f.shot("ready");
+        f.i.stopwatch.fixture(83_400, true, &[12_300, 62_800]);
+        f.i.stopwatch_scene();
+        f.shot("running");
+        f.i.stopwatch.fixture(3_661_900, false, &[10_000, 61_200, 80_300, 101_400, 150_000, 180_000, 600_000, 900_000, 3_600_000, 3_661_900]);
+        f.i.stopwatch_scene();
+        f.shot("full");
+        f.i.stopwatch.fixture(u64::MAX, false, &[u64::MAX]);
+        f.shot("long");
+        Some(f.cut)
+    }
+    fits(watch);
+}
+
 /// История выпусков: вход, свежая версия, список и прокрутка самой длинной записи.
 #[test]
 fn history_pages() {
