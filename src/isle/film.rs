@@ -834,6 +834,33 @@ fn timer_extension_fits() {
     fits(timer);
 }
 
+/// Plain timer completion: three actions, exact duration and the previous compact fallback.
+#[test]
+fn timer_repeat_fits() {
+    fn repeat(name: &'static str) -> Option<Vec<String>> {
+        let mut f = rich(name)?;
+        f.i.jot_away();
+        f.i.keep.insert("sound".into(), json!(false));
+        f.i.show(Tab::Timer);
+        f.i.start(1500, t!("Чай", "Tea"));
+        f.i.clicked(Key(Part::Home, "extend", 1));
+        f.i.set_timer(Some(Timer { end: unix() - 1.0, ..f.i.timer.unwrap() }));
+        assert_eq!((f.i.w.to, f.i.tall.to), (350.0, 96.0));
+        f.shot("timer-repeat-completed");
+        f.i.clicked(Key(Part::Home, "repeat", 0));
+        f.shot("timer-repeat-running");
+        f.i.start(36_000, "");
+        f.i.set_timer(Some(Timer { end: unix() - 1.0, ..f.i.timer.unwrap() }));
+        f.shot("timer-repeat-long");
+        f.i.clicked(Key(Part::Home, "ok", 0));
+        f.i.rang(None);
+        assert_eq!((f.i.w.to, f.i.tall.to), (350.0, 72.0));
+        f.shot("timer-repeat-fallback");
+        Some(f.cut)
+    }
+    fits(repeat);
+}
+
 /// Секундомер: вход, старт, отметки и длинные значения.
 #[test]
 fn stopwatch_fits() {

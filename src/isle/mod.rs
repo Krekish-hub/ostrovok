@@ -801,7 +801,7 @@ impl Isle {
             Power => (270.0, 40.0, 20.0),
             Device => (320.0, 64.0, 30.0),
             Update => (392.0, 72.0, 30.0),
-            Done => self.jot_size().or_else(|| self.focus_size()).unwrap_or((350.0, 72.0, 30.0)),
+            Done => self.jot_size().or_else(|| self.focus_size()).unwrap_or_else(|| self.timer_done_size()),
             Live => self.events_size(),
             Game => (self.after_wide(), 82.0, 32.0),
             Shot => self.shot_size(),
@@ -1111,6 +1111,7 @@ impl Isle {
         if (self.tab != tab || !self.open) && !matches!(tab, Tab::Clip | Tab::Code | Tab::History | Tab::Stopwatch) {
             crate::log::more::used(&format!("страница {}", tab.both().0));
         }
+        self.house.repeat_ready = false;
         (self.tab, self.open, self.pop) = (tab, true, None);
         self.never(Due::Pop);
         match tab {
@@ -1153,6 +1154,12 @@ impl Isle {
         if self.pop == Some(Shot) && !matches!(s, Shot | Done | Vol | Bright) {
             return;
         }
+        // A reminder/Focus card can share the Done scene, but not a plain timer's snapshot.
+        if s == Done && (self.jot_size().is_some() || self.focus_size().is_some()) {
+            self.timer_done_forget();
+        } else if s != Done {
+            self.house.repeat_ready = false;
+        }
         self.pop = Some(s);
         self.never(Due::Pop);
         if long > 0.0 {
@@ -1164,6 +1171,7 @@ impl Isle {
     fn unpop(&mut self) {
         self.never(Due::Pop);
         if self.pop.take().is_some() {
+            self.house.repeat_ready = false;
             self.go();
         }
     }
@@ -1330,7 +1338,7 @@ impl Isle {
             self.store("timer", Value::Null);
             self.never(Due::Timer);
             self.go();
-            return self.rang();
+            return self.rang(Some(t.total));
         }
         let slow = !self.still;
         let (text, next) = focus::shown(t.lap, left, self.focus_fine());
