@@ -328,11 +328,20 @@ fn read(v: &Value) -> Option<Value> {
         .collect();
     let (time, codes, max, min) = (list("daily", "time")?, list("daily", "weather_code")?, list("daily", "temperature_2m_max")?, list("daily", "temperature_2m_min")?);
     let days: Vec<Value> = (0..time.len().min(codes.len()).min(max.len()).min(min.len()))
-        .filter_map(|n| Some(json!({"d": weekday(time[n].as_str()?)?, "max": round(&max[n])?, "min": round(&min[n])?, "code": code(&codes[n])?})))
-        .collect();
+        .filter_map(|n| {
+            let date = date_number(time[n].as_str()?)?;
+            Some(json!({"d": crate::bar::when::week(date), "date": date, "max": round(&max[n])?, "min": round(&min[n])?, "code": code(&codes[n])?}))
+        }).collect();
     (!hours.is_empty() && !days.is_empty()).then_some(())?;
-    Some(json!({"t": "sky", "state": "ok", "v": round(&now["temperature_2m"])?, "feel": round(&now["apparent_temperature"])?, "code": code(&now["weather_code"])?,
-        "day": now["is_day"] == 1, "wind": round(&now["wind_speed_10m"]).unwrap_or(0), "hours": hours, "days": days, "wet": wet(v)}))
+    let mut out = json!({"t": "sky", "state": "ok", "v": round(&now["temperature_2m"])?, "feel": round(&now["apparent_temperature"])?, "code": code(&now["weather_code"])?,
+        "day": now["is_day"] == 1, "wind": round(&now["wind_speed_10m"]).unwrap_or(0), "hours": hours, "days": days, "wet": wet(v)});
+    // The existing response already gives the city's civil date and UTC offset. Older caches do not.
+    let today = now["time"].as_str().and_then(|t| { stamp(t)?; date_number(t.split_once('T')?.0) });
+    if let Some((today, east)) = today.zip(v["utc_offset_seconds"].as_i64().filter(|s| (-43200..=50400).contains(s))) {
+        out["local_day"] = json!(today);
+        out["utc_offset"] = json!(east);
+    }
+    Some(out)
 }
 
 /// Осадки по четвертям часа: начало (мс от 1.1.1970), миллиметры и код. Пусто: служба их не дала, погода верна и без них.
@@ -353,16 +362,23 @@ fn stamp(t: &str) -> Option<i64> {
     (1970..3000).contains(&year).then(|| Moment { year, month, day, ..Default::default() }.number() as i64 * 86400 + (hour * 3600 + min * 60) as i64)
 }
 
-/// День недели по дате «2026-12-25», 0: понедельник.
-fn weekday(date: &str) -> Option<u32> {
-    let n: Vec<i64> = date.split('-').map(|p| p.parse().ok()).collect::<Option<_>>()?;
-    let [y, m, d] = n[..] else { return None };
-    if !(1..=12).contains(&m) || !(1..=31).contains(&d) {
+/// Civil date from the response, not the computer's local date.
+fn date_number(date: &str) -> Option<i32> {
+    if date.len() != 10 || !date.bytes().enumerate().all(|(i, b)| if i == 4 || i == 7 { b == b'-' } else { b.is_ascii_digit() }) {
         return None;
     }
-    // январь и февраль считаем концом прошлого года
-    let (y, m) = if m < 3 { (y - 1, m + 12) } else { (y, m) };
-    Some((d + (13 * (m + 1)) / 5 + y + y / 4 - y / 100 + y / 400 + 5).rem_euclid(7) as u32)
+    let parts = date.split('-').map(str::parse::<i32>).collect::<Result<Vec<_>, _>>().ok()?;
+    let [y, m, d] = parts.as_slice() else { return None };
+    valid_day(*y, *m, *d)
+}
+
+fn valid_day(year: i32, month: i32, day: i32) -> Option<i32> {
+    if !(1970..3000).contains(&year) || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    let n = Moment { year, month, day, ..Default::default() }.number();
+    let date = Moment::from(n);
+    ((date.year, date.month, date.day) == (year, month, day)).then_some(n)
 }
 
 /// Города и посёлки по названию.
@@ -429,7 +445,14 @@ mod tests {
         let v = read(&answer()).unwrap();
         assert_eq!((&v["v"], &v["feel"], &v["code"], &v["day"], &v["wind"]), (&json!(0), &json!(-3), &json!(53), &json!(false), &json!(2)));
         assert_eq!(v["hours"][1], json!({"h": 19, "v": -2, "code": 3, "day": true}));
-        assert_eq!(v["days"], json!([{"d": 3, "max": 1, "min": 0, "code": 56}, {"d": 4, "max": 0, "min": -3, "code": 77}]));
+        let d = Moment { year: 2026, month: 12, day: 24, ..Default::default() }.number();
+        assert_eq!(v["days"], json!([{"d": 3, "date": d, "max": 1, "min": 0, "code": 56}, {"d": 4, "date": d + 1, "max": 0, "min": -3, "code": 77}]));
+        assert!(v.get("local_day").is_none());
+        let mut dated = answer();
+        dated["utc_offset_seconds"] = json!(32400);
+        let v = read(&dated).unwrap();
+        assert_eq!((v["local_day"].clone(), v["utc_offset"].clone()), (json!(d), json!(32400)));
+        assert!(date_number("2026-02-29").is_none() && date_number("2028-02-29").is_some());
         // испорченный ответ не роняет и не показывается
         for bad in [json!({}), json!({"error": true}), json!([1]), json!({"current": {}, "hourly": {"time": []}, "daily": 5})] {
             assert!(read(&bad).is_none());
@@ -458,7 +481,7 @@ mod tests {
 
     #[test]
     fn dates() {
-        let all = ["2026-12-24", "2026-12-28", "2027-01-01", "2028-02-29", "2027-03-07", "2026-13-01", "x", ""].map(weekday);
+        let all = ["2026-12-24", "2026-12-28", "2027-01-01", "2028-02-29", "2027-03-07", "2026-13-01", "x", ""].map(|d| date_number(d).map(crate::bar::when::week));
         assert_eq!(all, [Some(3), Some(0), Some(4), Some(1), Some(6), None, None, None]);
     }
 

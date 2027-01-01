@@ -231,14 +231,29 @@ impl Feed {
         }
     }
 
+    /// Synthetic dated weather for previews; it never consults the network.
+    pub fn sample_forecast() -> Value {
+        let at = unix();
+        // A synthetic noon in a valid UTC offset, including when tests run at midnight.
+        let east = (12 - (at / 3600e3).floor().rem_euclid(24.0) as i32) * 3600;
+        let today = ((at / 1000.0 + east as f64) / 86400.0).floor() as i32;
+        let hour = |h: u32, v: i64, code: u32| json!({"h": h, "v": v, "code": code, "day": true});
+        let days: Vec<_> = [(21, 24, 2), (12, 21, 61), (10, 22, 0), (12, 24, 3), (13, 26, 2), (16, 24, 80)].into_iter().enumerate()
+            .map(|(i, (min, max, code))| {
+                let date = today + i as i32;
+                json!({"d": crate::bar::when::week(date), "date": date, "min": min, "max": max, "code": code})
+            }).collect();
+        json!({"t": "sky", "state": "ok", "v": 21, "feel": 22, "wind": 3, "code": 2, "day": true, "place": "", "at": at,
+            "local_day": today, "utc_offset": east, "days": days, "hours": [hour(11, 22, 1), hour(12, 23, 0), hour(13, 24, 0), hour(14, 24, 2), hour(15, 23, 3), hour(16, 21, 61)]})
+    }
+
     /// Красивый стол для маленьких карточек на странице настроек: песня, ясный день, пара дел.
     pub fn sample() -> Feed {
         let mut f = Feed { fixed: Some(Moment { year: 2026, month: 5, day: 14, hour: 10, min: 9, ..Default::default() }), ..Default::default() };
         f.reminder = Some(Reminder { text: t!("Купить билеты", "Buy the tickets").into(), at: super::super::launch::when::secs(&f.time()) + 95 * 60 });
-        let hour = |h: u32, v: i64, code: u32| json!({"h": h, "v": v, "code": code, "day": true});
         f.heard(&json!({"t": "wid", "off": [], "work": 25, "timer": {"total": 1500e3, "end": 0, "paused": 1020e3, "lap": "work"}, "notes": [
             {"id": 1, "text": t!("Полить цветы", "Water the plants")}, {"id": 2, "text": t!("Купить билеты", "Buy the tickets")}, {"id": 3, "text": t!("Позвонить маме", "Call mom"), "done": true}]}), 0.0);
-        f.heard(&json!({"t": "sky", "state": "ok", "v": 21, "feel": 22, "wind": 3, "code": 2, "day": true, "place": "", "at": unix() + 1e12, "hours": [hour(11, 22, 1), hour(12, 23, 0), hour(13, 24, 0), hour(14, 24, 2), hour(15, 23, 3), hour(16, 21, 61)]}), 0.0);
+        f.heard(&Feed::sample_forecast(), 0.0);
         f.heard(&json!({"t": "media", "title": t!("Музыка", "Music"), "artist": "", "playing": false, "pos": 80, "dur": 200, "next": true, "prev": true}), 0.0);
         f.load[2] = Some(31.0);
         for n in 0..=60 {
@@ -327,6 +342,24 @@ mod tests {
         // заметки: те же второй раз кадра не стоят
         let notes = json!({"t": "wid", "notes": [{"id": 4, "text": "a"}, {"text": "без номера"}]});
         assert_eq!((f.heard(&notes, 0.0), f.heard(&notes, 0.0), f.notes.len()), (bit(Kind::Note), 0, 1));
+    }
+
+    #[test]
+    fn forecast_module_off_and_legacy_cache() {
+        let mut f = Feed::default();
+        f.heard(&json!({"t":"wid","off":[]}), 0.0);
+        let sample = Feed::sample_forecast();
+        assert_eq!(f.heard(&sample, 0.0), bit(Kind::Sky));
+        let next = sample["local_day"].as_i64().unwrap() as i32 + 1;
+        assert_eq!(f.sky().and_then(|n| n.forecast_start(unix())), Some(next));
+        f.heard(&json!({"t":"wid","off":["sky"]}), 0.0);
+        assert!(f.sky().is_none());
+        f.heard(&json!({"t":"wid","off":[]}), 0.0);
+        assert!(f.sky().is_none());
+        let mut legacy = sample;
+        legacy.as_object_mut().unwrap().remove("local_day");
+        f.heard(&legacy, 0.0);
+        assert!(f.sky().is_some() && f.sky().unwrap().forecast_start(unix()).is_none());
     }
 
     #[test]

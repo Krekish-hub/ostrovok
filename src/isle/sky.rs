@@ -92,6 +92,8 @@ pub(super) struct Hour {
 #[derive(Clone, Debug)]
 pub(super) struct Day {
     pub(super) d: usize,
+    /// Optional civil date in older stored forecasts.
+    pub(super) date: Option<i32>,
     pub(super) max: i64,
     pub(super) min: i64,
     pub(super) code: u32,
@@ -109,6 +111,8 @@ pub(super) struct Now {
     pub(super) at: f64,
     pub(super) hours: Vec<Hour>,
     pub(super) days: Vec<Day>,
+    local_day: Option<i32>,
+    utc_offset: Option<i32>,
     /// Осадки по четвертям часа.
     wet: Vec<rain::Wet>,
 }
@@ -118,6 +122,7 @@ impl Now {
         let n = |v: &Value, k: &str| v[k].as_f64().filter(|n| n.abs() < 1e4).map(|n| n as i64);
         let code = |v: &Value| v["code"].as_f64().map(|c| c as u32);
         let list = |k: &str| v[k].as_array().map(|l| l.as_slice()).unwrap_or_default();
+        let date = |v: &Value, k: &str| v[k].as_i64().filter(|d| (0..376200).contains(d)).map(|d| d as i32);
         Some(Now {
             v: n(v, "v")?,
             feel: n(v, "feel")?,
@@ -128,9 +133,38 @@ impl Now {
             rough: v["rough"] == true,
             at: v["at"].as_f64()?,
             hours: list("hours").iter().filter_map(|h| Some(Hour { h: n(h, "h")? as u32 % 24, v: n(h, "v")?, code: code(h)?, day: h["day"] == true })).collect(),
-            days: list("days").iter().filter_map(|d| Some(Day { d: n(d, "d")? as usize % 7, max: n(d, "max")?, min: n(d, "min")?, code: code(d)? })).collect(),
+            days: list("days").iter().filter_map(|d| {
+                let dated = d["d"].as_u64().is_some_and(|v| v < 7) && d["code"].as_u64().is_some_and(|v| v < 100) &&
+                    d["min"].as_i64().is_some() && d["max"].as_i64().is_some();
+                Some(Day { d: n(d, "d")? as usize % 7, date: dated.then(|| date(d, "date")).flatten(), max: n(d, "max")?, min: n(d, "min")?, code: code(d)? })
+            }).collect(),
+            local_day: date(v, "local_day"),
+            utc_offset: v["utc_offset"].as_i64().filter(|s| (-43200..=50400).contains(s)).map(|s| s as i32),
             wet: list("wet").iter().filter_map(rain::Wet::read).collect(),
         })
+    }
+
+    /// The provider's dated snapshot, not Windows local time. At midnight wait for the next
+    /// existing forecast instead of shifting a cached weekday. Older/undated cache is not guessed.
+    pub(super) fn forecast_start(&self, now: f64) -> Option<i32> {
+        let (today, east) = (self.local_day?, self.utc_offset?);
+        let age = now - self.at;
+        if !(0.0..STALE).contains(&age) || self.days.len() > 6 { return None; }
+        let wall = |ms: f64| ms / 1000.0 + east as f64;
+        let civil = |ms: f64| (wall(ms) / 86400.0).floor() as i32;
+        if civil(self.at) != today || civil(now) != today { return None; }
+        // A cached UTC offset has no transition table. Around a possible midnight change
+        // avoid calling an old response tomorrow's forecast; the usual 30-min refresh continues.
+        let second = wall(now).rem_euclid(86400.0);
+        if age >= 30.0 * 60e3 && !(7200.0..79200.0).contains(&second) { return None; }
+        self.forecast_day(today + 1).map(|_| today + 1)
+    }
+
+    pub(super) fn forecast_day(&self, date: i32) -> Option<&Day> {
+        let mut matches = self.days.iter().filter(|d| d.date == Some(date));
+        let one = matches.next()?;
+        (matches.next().is_none() && one.d == crate::bar::when::week(date) && one.min <= one.max &&
+            (-100..=100).contains(&one.min) && (-100..=100).contains(&one.max) && one.code < 100).then_some(one)
     }
 }
 
@@ -746,6 +780,43 @@ mod tests {
             "hours": [{"h": 23, "v": -12, "code": 73, "day": false}, {"h": 0, "v": -13, "code": 3, "day": false}], "days": [{"d": 4, "max": -9, "min": -14, "code": 71}, {"d": 5, "max": 0, "min": -3, "code": 0}]});
         more.as_object().unwrap().iter().for_each(|(k, x)| v[k] = x.clone());
         v
+    }
+
+    #[test]
+    fn dated_forecast_respects_city_day_and_cache_age() {
+        let today = Moment { year: 2027, month: 1, day: 1, ..Default::default() }.number();
+        let east = 9 * 3600;
+        // UTC still previous day, while the selected city already has the next year's date.
+        let at = (today as i64 * 86400 + 4 * 3600 - east) as f64 * 1000.0;
+        let dated = |date| json!({"d": crate::bar::when::week(date), "date": date, "min": -12, "max": -4, "code": 73});
+        let v = fine(json!({"at": at, "local_day": today, "utc_offset": east, "days": [dated(today), dated(today + 2), dated(today + 1)]}));
+        let f = Now::read(&v).unwrap();
+        assert_eq!(f.forecast_start(at + 120e3), Some(today + 1));
+        assert_eq!(f.forecast_day(today + 2).unwrap().min, -12);
+        assert!(f.forecast_day(today + 3).is_none());
+        assert_eq!(f.forecast_start(at - 1.0), None);
+        assert_eq!(f.forecast_start(at + STALE), None);
+        let mut next = v.clone();
+        let late = (today as i64 * 86400 + 23 * 3600 + 55 * 60 - east) as f64 * 1000.0;
+        next["at"] = json!(late);
+        let f = Now::read(&next).unwrap();
+        assert_eq!(f.forecast_start(late + 10.0 * 60e3), None);
+        // Old offset near midnight, without a new response, cannot give a reliable next date.
+        assert_eq!(f.forecast_start(late + 30.0 * 60e3), None);
+        next["at"] = json!(late - 60.0 * 60e3);
+        assert!(Now::read(&next).unwrap().forecast_start(late - 15.0 * 60e3).is_none());
+        for (k, bad) in [("local_day", json!(null)), ("local_day", json!(today - 1)), ("utc_offset", json!(60000)), ("utc_offset", json!(null)),
+            ("days", json!([dated(today), dated(today + 2)])), ("days", json!([dated(today + 1), dated(today + 1)]))] {
+            let mut bad_v = v.clone(); bad_v[k] = bad;
+            assert_eq!(Now::read(&bad_v).unwrap().forecast_start(at), None, "{k}");
+        }
+        for (k, bad) in [("d", json!(12)), ("min", json!(8.5)), ("code", json!(-1)), ("date", json!(today + 2))] {
+            let mut row = dated(today + 1); row[k] = bad;
+            let mut bad_v = v.clone(); bad_v["days"] = json!([row]);
+            assert!(Now::read(&bad_v).unwrap().forecast_start(at).is_none(), "{k}");
+        }
+        let legacy = Now::read(&fine(json!({}))).unwrap();
+        assert!(!legacy.days.is_empty() && legacy.forecast_start(unix()).is_none());
     }
 
     #[test]

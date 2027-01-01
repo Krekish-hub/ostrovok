@@ -67,7 +67,7 @@ impl Kind {
             Kind::Clock => 6,
             // неделя и месяц
             Kind::Pc => 3,
-            Kind::Games | Kind::Hours | Kind::Note => 2,
+            Kind::Games | Kind::Hours | Kind::Note | Kind::Sky => 2,
             _ => 1,
         }
     }
@@ -198,6 +198,10 @@ mod tests {
             let mut slot = s.clone(); slot.face = face;
             assert_eq!(Slot::read(&slot.json()), Some(slot));
         }
+        let legacy_weather = Slot::read(&json!({"id":7,"kind":"sky"})).unwrap();
+        assert_eq!(legacy_weather.face, 0);
+        let forecast = Slot { face: 1, ..legacy_weather.clone() };
+        assert_eq!(Slot::read(&forecast.json()), Some(forecast));
         let legacy = json!({"id":7,"kind":"clock","screen":"A","x":16,"y":20});
         let old = Slot::read(&legacy).unwrap();
         assert_eq!(old.at.screen, "A");

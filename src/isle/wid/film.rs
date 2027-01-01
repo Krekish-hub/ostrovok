@@ -123,6 +123,19 @@ fn live_fits() {
         ("sky-lost", Kind::Sky, 0, false, |f| { f.heard(&json!({"t": "sky", "state": "wait"}), 0.0); f.heard(&json!({"t": "sky", "state": "lost"}), 0.0); }),
         ("sky-net", Kind::Sky, 0, false, |f| { f.heard(&json!({"t": "sky", "state": "wait"}), 0.0); f.heard(&json!({"t": "sky", "state": "net"}), 0.0); }),
         ("sky-wait", Kind::Sky, 0, false, |f| { f.heard(&json!({"t": "sky", "state": "wait"}), 0.0); }),
+        ("sky-forecast", Kind::Sky, 1, false, |f| { f.heard(&Feed::sample_forecast(), 0.0); }),
+        ("sky-forecast-gap", Kind::Sky, 1, false, |f| {
+            let mut v = Feed::sample_forecast();
+            v["days"].as_array_mut().unwrap().remove(2);
+            f.heard(&v, 0.0);
+        }),
+        ("sky-forecast-extreme", Kind::Sky, 1, false, |f| {
+            let mut v = Feed::sample_forecast();
+            for d in v["days"].as_array_mut().unwrap() { d["min"] = json!(-100); d["max"] = json!(100); d["code"] = json!(99); }
+            f.heard(&v, 0.0);
+        }),
+        ("sky-forecast-legacy", Kind::Sky, 1, false, same),
+        ("sky-forecast-off", Kind::Sky, 1, false, |f| { f.heard(&Feed::sample_forecast(), 0.0); f.heard(&json!({"t": "wid", "off": ["sky"]}), 0.0); }),
         ("tune", Kind::Tune, 0, false, same),
         ("tune-long", Kind::Tune, 0, false, |f| { f.heard(&json!({"t": "media", "title": "Очень длинное название песни, которое никуда не помещается", "artist": "Исполнитель с длинным именем и ещё один исполнитель", "playing": false, "pos": 4000, "at": unix(), "dur": 7300}), 0.0); f.cover = None; }),
         ("tune-none", Kind::Tune, 0, false, |f| { f.heard(&json!({"t": "media", "title": null}), 0.0); }),

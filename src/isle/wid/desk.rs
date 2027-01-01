@@ -1218,6 +1218,7 @@ impl Desk {
                 Kind::Note if t.slot.face == 1 && self.feed.reminder.is_some() && self.feed.has("jot") => Stamp(now.number() as i64, (now.hour * 60 + now.min) as i64),
                 Kind::Clock => Stamp(now.number() as i64, (now.hour * 60 + now.min) as i64),
                 Kind::Month => Stamp(now.number() as i64, 0),
+                Kind::Sky if t.slot.face == 1 => Stamp(self.feed.sky().and_then(|n| n.forecast_start(unix)).map_or(-1, i64::from), 0),
                 Kind::Sky => Stamp(self.feed.sky().is_some() as i64, now.hour as i64),
                 Kind::Tune if t.slot.size != Size::S => Stamp(self.feed.song.as_ref().map_or(0, |s| s.place(unix) as i64), 0),
                 Kind::Focus => Stamp(self.feed.timer.map_or(-1, |w| secs(w.left(unix).max(0.0))), 0),

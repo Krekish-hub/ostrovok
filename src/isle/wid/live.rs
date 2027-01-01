@@ -76,6 +76,9 @@ impl Face {
             };
             return self.empty(c, SUN, title, more, ask);
         };
+        if c.face == 1 {
+            return self.forecast(c, &n);
+        }
         let (a, t, went) = (c.a, c.t, self.went(c.now));
         let (kind, word) = sky::meaning(n.code);
         let (top, low) = heaven(kind, n.day);
@@ -125,6 +128,90 @@ impl Face {
         self.hours(c, &n, hours, went);
         if c.size == Size::L {
             self.days(c, &n, r(a.x + PAD, a.y + 156.0, a.w - PAD * 2.0, a.h - 156.0 - 10.0), went);
+        }
+    }
+
+    /// Dated forecast, from the same feed as the current weather.
+    fn forecast(&mut self, c: &mut Pen, n: &Now) {
+        let Some(start) = n.forecast_start(unix()) else {
+            return self.empty(c, SUN, t!("Нет прогноза", "No forecast"), t!("Ждём свежих данных", "Waiting for fresh data"), None);
+        };
+        let first = n.forecast_day(start).unwrap();
+        let (a, t, went) = (c.a, c.t, self.went(c.now));
+        let (kind, word) = sky::meaning(first.code);
+        let (top, low) = heaven(kind, true);
+        let calm = if t.light { 0.0 } else { 0.24 };
+        self.wash(c, mix(top, t.bg | 255, calm), mix(low, t.bg | 255, calm));
+        let date = |day| Moment::from(day).short();
+        let title = t!("Прогноз", "Forecast");
+        if c.size == Size::S {
+            c.after(went, 0.05, |c| {
+                c.say(title, SMALL.bold(), r(a.x + PAD, a.y + 13.0, a.w - PAD * 2.0, 17.0), PALE);
+                c.say(&date(start), TEXT.size(145).bold(), r(a.x + PAD, a.y + 35.0, 86.0, 19.0), WHITE);
+                sky::glyph(c.p, first.code, true, (a.right() - 34.0, a.y + 49.0), 33.0, None);
+            });
+            c.after(went, 0.1, |c| {
+                let both = format!("{} / {}", sky::deg(first.min), sky::deg(first.max));
+                let s = BIG.size(if both.chars().count() > 10 { 155 } else { 190 });
+                c.num(&both, s, r(a.x + PAD, a.y + 68.0, a.w - PAD * 2.0, 27.0), WHITE);
+                let s = S { lines: 2, ..SMALL.size(115).bold() };
+                c.p.text(word, s, r(a.x + PAD, a.y + 105.0, a.w - PAD * 2.0, 36.0), PALE);
+            });
+            return;
+        }
+        c.after(went, 0.05, |c| c.say(title, TEXT.size(145).bold(), r(a.x + PAD, a.y + 13.0, a.w - PAD * 2.0, 19.0), WHITE));
+        let count = if c.size == Size::M { 3 } else { 5 };
+        if c.size == Size::M {
+            let wide = (a.w - PAD * 2.0) / count as f32;
+            for k in 0..count {
+                let day = start + k;
+                let x = a.x + PAD + wide * k as f32;
+                c.after(went, 0.09 + 0.04 * k as f32, |c| {
+                    let b = r(x + 2.0, a.y + 41.0, wide - 4.0, 98.0);
+                    c.p.fill(b, 14.0, 0xffffff1c);
+                    c.say(&date(day), SMALL.size(120).bold().mid(), r(x, b.y + 6.0, wide, 18.0), WHITE);
+                    if let Some(d) = n.forecast_day(day) {
+                        sky::glyph(c.p, d.code, true, (b.mid().0, b.y + 45.0), 29.0, None);
+                        let both = format!("{} / {}", sky::deg(d.min), sky::deg(d.max));
+                        let s = BIG.size(if both.chars().count() > 10 { 120 } else { 140 }).mid();
+                        c.num(&both, s, r(x + 3.0, b.y + 72.0, wide - 6.0, 18.0), WHITE);
+                    } else {
+                        c.say("—", TEXT.mid(), r(x, b.y + 42.0, wide, 20.0), PALE);
+                    }
+                });
+            }
+        } else {
+            c.after(went, 0.09, |c| {
+                sky::glyph(c.p, first.code, true, (a.x + 43.0, a.y + 69.0), 44.0, None);
+                c.say(&date(start), TEXT.size(160).bold(), r(a.x + 76.0, a.y + 44.0, a.w - 92.0, 23.0), WHITE);
+                c.p.text(word, S {lines: 2, ..SMALL}, r(a.x + 76.0, a.y + 68.0, a.w - 92.0, 34.0), PALE);
+            });
+            let fields = r(a.x + PAD, a.y + 111.0, a.w - PAD * 2.0, a.h - 111.0 - PAD);
+            let step = fields.h / count as f32;
+            let (lo, hi) = (0..count).filter_map(|k| n.forecast_day(start + k))
+                .fold((first.min, first.max), |(lo, hi), d| (lo.min(d.min), hi.max(d.max)));
+            let span = (hi - lo).max(1) as f32;
+            for k in 0..count {
+                let day = start + k;
+                let b = r(fields.x, fields.y + step * k as f32, fields.w, step);
+                c.after(went, 0.15 + 0.04 * k as f32, |c| {
+                    c.say(&date(day), TEXT.bold(), r(b.x + 3.0, b.y, 74.0, b.h), WHITE);
+                    if let Some(d) = n.forecast_day(day) {
+                        sky::glyph(c.p, d.code, true, (b.x + 85.0, b.mid().1), 22.0, None);
+                        let small = d.min.abs() >= 100 || d.max.abs() >= 100;
+                        let s = if small { TEXT.size(115) } else { TEXT };
+                        c.say(&sky::deg(d.min), s.num().right(), r(b.x + 100.0, b.y, 40.0, b.h), PALE);
+                        c.say(&sky::deg(d.max), s.bold().num().right(), r(b.right() - 42.0, b.y, 40.0, b.h), WHITE);
+                        let bar = r(b.x + 151.0, b.mid().1 - 2.5, (b.w - 201.0).max(8.0), 5.0);
+                        c.p.fill(bar, 2.5, 0xffffff26);
+                        let from = (d.min - lo) as f32 / span;
+                        let to = (d.max - lo) as f32 / span;
+                        c.p.fill(r(bar.x + (bar.w - 5.0) * from, bar.y, ((bar.w - 5.0) * (to - from)).max(5.0), 5.0), 2.5, 0xffd98cff);
+                    } else {
+                        c.say("—", TEXT.right(), r(b.right() - 42.0, b.y, 40.0, b.h), PALE);
+                    }
+                });
+            }
         }
     }
 

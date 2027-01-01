@@ -326,6 +326,53 @@ try {
  foreach($id in 1..3){Send-Widget @{do='tap';id=$id;key='face';n=0}}
  $null=Wait-Network 0 ($net['count'][1]) $false
  Write-Host 'PASS network face samples in all sizes, no GPU demand, sleep clears, legacy face wrap'
+ # The dated forecast reuses the ordinary sky feed; no additional sensor/network demand.
+ function Wait-Weather([int]$Face,[int]$Previous) {
+  $until=$timer.ElapsedMilliseconds+10000
+  do {
+   $state=Read-Widget
+   $tiles=@($state.tiles | Where-Object { !$_.gone })
+   $ok=$tiles.Count -eq 3 -and !$state.asleep -and $state.gear -and $state['count'][1] -ge $Previous+3
+   $ok=$ok -and !$state.wants[0] -and !$state.wants[1] -and !$state.wants[2]
+   foreach($tile in $tiles){$ok=$ok -and $tile.kind -ceq 'sky' -and $tile.face -eq $Face -and $tile.shown -and $tile.sheet}
+   if($ok){return $state}
+   Start-Sleep -Milliseconds 40
+  } while($timer.ElapsedMilliseconds -lt $until)
+  throw "Weather face $Face did not render expected state"
+ }
+ $before=Read-Widget
+ $utc=[DateTimeOffset]::UtcNow
+ $east=(12-$utc.Hour)*3600
+ $today=[int][Math]::Floor(($utc.ToUnixTimeSeconds()+$east)/86400.0)
+ $days=@(0..5 | ForEach-Object { @{d=($today+$_+3)%7;date=$today+$_;min=-7+$_;max=5+$_;code=71} })
+ $weather=@{t='sky';state='ok';v=-2;feel=-4;code=71;day=$true;at=$utc.ToUnixTimeMilliseconds();local_day=$today;utc_offset=$east;days=$days}
+ Send-Widget @{do='feed';m=@{t='wid';off=@()}}
+ Send-Widget @{do='feed';m=$weather}
+ Send-Widget @{on=$true;list=@(1..3 | ForEach-Object { @{id=$_;kind='sky';face=0;size=$_-1;screen='A';x=80+($_-1)*350;y=100} })}
+ $sky=Wait-Weather 0 ($before['count'][1])
+ $until=$timer.ElapsedMilliseconds+10000
+ do {
+  $state=Read-Widget;$ready=$state.edit
+  foreach($tile in $state.tiles){$ready=$ready -and @($tile.hits|Where-Object{$_[0] -ceq 'face'}).Count -eq 1}
+  if($ready){break};Start-Sleep -Milliseconds 40
+ } while($timer.ElapsedMilliseconds -lt $until)
+ if(!$ready){throw 'Weather face controls missing'}
+ foreach($id in 1..3){Send-Widget @{do='tap';id=$id;key='face';n=0}}
+ $forecast=Wait-Weather 1 ($sky['count'][1])
+ $legacy=$weather.Clone();$legacy.Remove('local_day')
+ Send-Widget @{do='feed';m=$legacy}
+ $forecast=Wait-Weather 1 ($forecast['count'][1])
+ Send-Widget @{do='feed';m=$weather}
+ $forecast=Wait-Weather 1 ($forecast['count'][1])
+ Send-Widget @{do='feed';m=@{t='wid';off=@('sky')}}
+ $forecast=Wait-Weather 1 ($forecast['count'][1])
+ Send-Widget @{do='feed';m=@{t='wid';off=@()}}
+ Send-Widget @{do='feed';m=$weather}
+ $forecast=Wait-Weather 1 ($forecast['count'][1])
+ foreach($id in 1..3){Send-Widget @{do='tap';id=$id;key='face';n=0}}
+ $null=Wait-Weather 0 ($forecast['count'][1])
+ Write-Host 'PASS dated weather face in all sizes, legacy feed, module off/on and existing face wrap'
+
  Send-Widget @{do='quit'}
  if (!$worker.WaitForExit(8000) -or $worker.ExitCode -ne 0) { throw 'Worker did not exit cleanly' }
  Write-Host 'PASS isolated widget worker shutdown'
