@@ -744,3 +744,35 @@ fn folds() {
     f.run();
     assert_eq!(shot(&mut f.i).len(), was.len());
 }
+
+/// Actual native island page and compact capsule, both languages, with a synthetic profile.
+#[test]
+fn capybara_fits() {
+    let check = |name| -> Option<Vec<String>> {
+        let mut f = Film::new(name, json!({"pet": true, "pet.id": "capybara", "pet.wear": "none"}))?;
+        f.shot("compact");
+        f.i.show(Tab::Pet);
+        f.run();
+        // The real page amortizes portrait generation over several frames.
+        for _ in 0..24 {
+            f.i.frame(true).expect("native pet tile frame");
+        }
+        let p = f.i.p.as_ref().unwrap();
+        assert!((0..11).all(|n| p.sketched(("kind", n))));
+        assert!((0..6).all(|n| p.sketched(("wear", n))));
+        f.shot("yard");
+        assert_eq!(f.i.pet.id, "capybara");
+        f.i.yard_click(Key(Part::Yard, "wear", 5));
+        f.shot("glasses");
+        assert_eq!(f.i.pet.wear, "glasses");
+        f.i.yard_click(Key(Part::Yard, "kind", 1));
+        assert_eq!(f.i.pet.id, "cat");
+        f.i.yard_click(Key(Part::Yard, "kind", 10));
+        f.shot("selected");
+        assert_eq!(f.i.pet.id, "capybara");
+        Some(f.cut)
+    };
+    let ru = check("capybara-ru");
+    let en = lang::english(|| check("capybara-en"));
+    crate::paint::judge(ru, en);
+}

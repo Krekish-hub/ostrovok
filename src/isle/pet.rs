@@ -577,7 +577,9 @@ mod tests {
     #[test]
     fn everyone() {
         let ids: Vec<&String> = all()["pets"].as_object().unwrap().keys().collect();
-        assert_eq!(ids.len(), 10);
+        assert_eq!(ids.len(), super::super::yard::KINDS.len());
+        let registered: std::collections::BTreeSet<&str> = super::super::yard::KINDS.into_iter().collect();
+        assert_eq!(registered, ids.iter().map(|id| id.as_str()).collect());
         for id in ids {
             for wear in ["none", "hat", "bow", "crown", "cap", "glasses"] {
                 let p = Pet::new(id, wear);
@@ -587,6 +589,55 @@ mod tests {
             }
         }
         assert_eq!(Pet::new("нет такого", "none").id, "cloud");
+    }
+
+    /// Test the native vector renderer, all outfits and compact-scale portraits.
+    #[test]
+    fn capybara_native_poses() {
+        use crate::paint::{r, TEXT};
+        let Some(mut p) = Paint::off((720.0, 330.0), 2.0) else { return };
+        let pet = Pet::new("capybara", "none");
+        assert_eq!(pet.trick, "purr");
+        assert!(pet.parts.iter().any(|q| q.kind == Kind::Mouth));
+        p.begin();
+        for wear in super::super::yard::WEARS {
+            let pet = Pet::new("capybara", wear);
+            for part in &pet.parts {
+                let (fill, stroke) = part.ink(&p, pet.tint).expect("valid vector geometry");
+                assert!(fill.is_some() || stroke.is_some(), "{wear}: missing native vector stamp");
+            }
+        }
+        for dark in [false, true] {
+            let y = if dark { 165.0 } else { 0.0 };
+            p.fill(r(0.0, y, 720.0, 165.0), 0.0, if dark { 0x202534ff } else { 0xf3e9dbff });
+            let tint = if dark { 0xfff0dbff } else { 0x493120ff };
+            for (n, pose) in ["Rest", "Happy", "Sleep", "Eating", "Trick"].into_iter().enumerate() {
+                let x = 70.0 + 145.0 * n as f32;
+                let mut pet = Pet::new("capybara", "none");
+                pet.sit(0.0, Some((x, y + 58.0, 78.0)), true);
+                match pose {
+                    "Happy" => pet.joy = 4.0,
+                    "Sleep" => pet.sleep(0.5, true),
+                    "Eating" => pet.eat(2.05),
+                    "Trick" => pet.show(1.7, &mut || 0.45),
+                    _ => {}
+                }
+                pet.draw(&mut p, 2.0, 0.0, 0.0);
+                assert!(pet.parts.iter().any(|q| q.ready.is_some()));
+                p.text(pose, TEXT, r(x - 50.0, y + 99.0, 100.0, 20.0), tint);
+            }
+            for (n, wear) in super::super::yard::WEARS.into_iter().enumerate() {
+                let x = 22.0 + n as f32 * 112.0;
+                let mut mini = Pet::new("capybara", wear);
+                mini.sit(0.0, Some((x + 16.0, y + 139.0, 32.0)), true);
+                mini.draw(&mut p, 2.0, 0.0, 0.0);
+                p.text(wear, TEXT, r(x + 36.0, y + 128.0, 71.0, 18.0), tint);
+            }
+        }
+        p.end().expect("native capybara frame");
+        let pixels = p.dots();
+        assert!(pixels.iter().any(|q| q[0] == 0x20 && q[1] == 0x31 && q[2] == 0x49 && q[3] == 255), "actual eyes were not rendered");
+        p.dump("capybara-native-poses");
     }
 
     #[test]

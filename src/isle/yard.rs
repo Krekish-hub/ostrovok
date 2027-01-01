@@ -4,7 +4,7 @@ use super::*;
 use crate::paint::{r, Align, R, S, TEXT};
 use crate::lang::L;
 
-pub(super) const KINDS: [&str; 10] = ["cloud", "cat", "fox", "goat", "billy", "penguin", "slime", "ghost", "robot", "owl"];
+pub(super) const KINDS: [&str; 11] = ["cloud", "cat", "fox", "goat", "billy", "penguin", "slime", "ghost", "robot", "owl", "capybara"];
 pub(super) const WEARS: [&str; 6] = ["none", "hat", "bow", "crown", "cap", "glasses"];
 
 /// Подпись плитки на странице питомца.
@@ -623,6 +623,25 @@ mod tests {
         assert!(i.flag("pet.walk", false) && !i.flag("pet.desk", false));
         assert_eq!(tap(&mut i, "desk", 0)[0]["on"], true);
         assert!(!i.flag("pet.walk", false) && i.flag("pet.desk", false));
+    }
+
+    #[test]
+    fn capybara_selection_and_profile() {
+        assert_eq!(&KINDS[..10], &["cloud", "cat", "fox", "goat", "billy", "penguin", "slime", "ghost", "robot", "owl"]);
+        let cap = KINDS.iter().position(|k| *k == "capybara").unwrap();
+        let log = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let to = log.clone();
+        let keep = json!({"pet.id": "fox", "pet.wear": "hat"});
+        let mut i = Isle::new(HWND::default(), Spot { x: 0, y: 0, scale: 1.0, covered: false }, keep.as_object().unwrap(), Box::new(move |v| to.lock().unwrap().push(v)), false);
+        i.yard_click(Key(Part::Yard, "kind", cap));
+        assert_eq!((i.pet.id.as_str(), i.pet.wear.as_str()), ("capybara", "hat"));
+        assert_eq!(i.keep["pet.id"], "capybara");
+        i.yard_click(Key(Part::Yard, "desk", 0));
+        assert!(log.lock().unwrap().iter().any(|m| m["t"] == "roam" && m["id"] == "capybara" && m["wear"] == "hat"));
+        i.yard_click(Key(Part::Yard, "wear", 5));
+        assert_eq!(i.pet.wear, "glasses");
+        i.yard_click(Key(Part::Yard, "kind", 2));
+        assert_eq!(i.pet.id, "fox");
     }
 
     #[test]
