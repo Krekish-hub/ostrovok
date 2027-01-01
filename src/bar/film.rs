@@ -36,12 +36,59 @@ fn all(tongue: &str) -> Option<Vec<String>> {
         v.pop(pop, Some(key));
         take(&mut v, what);
     }
+    v.shut();
+    let win = |h, key, min| json!({"h": h, "title": key, "key": key, "name": key, "min": min});
+    v.heard(json!({"t":"run","list":[win(1,"a",false),win(2,"a",true),win(3,"a",false),win(4,"a",false),win(5,"a",false)],"alive":["a"],"tray":[],"front":1,"lang":"EN"}));
+    v.pop(Pop::Menu, Some("a"));
+    take(&mut v, "menu-minimize-app");
+    v.shut();
+    v.heard(json!({"t":"run","list":[win(1,"a",true),win(2,"a",true)],"alive":["a"],"tray":[],"front":0,"lang":"EN"}));
+    v.pop(Pop::Menu, Some("a"));
+    take(&mut v, "menu-all-minimized");
     Some(cut)
 }
 
 #[test]
 fn dock_fits() {
     crate::paint::judge(all("ru"), lang::english(|| all("en")));
+}
+
+#[test]
+fn minimize_menu_scopes_current_windows_and_keeps_pins_groups() {
+    use std::sync::{Arc, Mutex};
+    let sent: Arc<Mutex<Vec<Value>>> = Default::default();
+    let got = sent.clone();
+    let spot = Spot { x: 0, y: 0, w: 1280, h: 800, scale: 1.0, covered: false };
+    let mut v = View::new(HWND::default(), spot, json!({"t":"keep","pins":["a","b","c","d"],"look":{},"dock":{},"tint":null}), Box::new(move |v| got.lock().unwrap().push(v)), true);
+    v.heard(json!({"t":"names","map":{"a":"Paint","b":"Word","c":"Notes","d":"Mail"}}));
+    let win = |h, key, min| json!({"h":h,"title":key,"key":key,"name":key,"min":min});
+    v.heard(json!({"t":"run","list":[win(1,"a",false),win(2,"a",false),win(3,"b",false),win(4,"c",true)],"alive":["a","b","c"],"tray":[],"front":1,"lang":"EN"}));
+    let has = |rows: &[Row]| rows.iter().any(|r| matches!(r.deed, Deed::Minimize));
+    assert!(has(&v.menu("a")) && has(&v.menu("b")));
+    assert!(!has(&v.menu("c")) && !has(&v.menu("d")));
+    // Open a menu for A, then its windows change while the menu stays open.
+    v.near = Some(0.0);
+    v.groups.insert("+group".into(), vec!["a".into()]);
+    v.rows = v.menu("a");
+    let n = v.rows.iter().position(|r| matches!(r.deed, Deed::Minimize)).unwrap();
+    let pins = v.pins.clone();
+    let groups = v.groups.clone();
+    v.run[1].small = true;
+    v.run.push(Win { h: 6, title: "New".into(), key: "a".into(), name: "Paint".into(), small: false });
+    sent.lock().unwrap().clear();
+    v.chose(n);
+    let packets = std::mem::take(&mut *sent.lock().unwrap());
+    assert_eq!(packets.iter().filter(|v| v["do"] == "min-app").cloned().collect::<Vec<_>>(), [json!({"t":"dock","do":"min-app","id":"a","list":[1,6]})]);
+    assert!(!packets.iter().any(|v| ["close","show","min","quit"].contains(&v["do"].as_str().unwrap_or(""))));
+    assert_eq!((v.pins.clone(), v.groups.clone()), (pins, groups));
+    // A formerly available row must do nothing if all windows got minimized since.
+    v.rows = v.menu("a");
+    let n = v.rows.iter().position(|r| matches!(r.deed, Deed::Minimize)).unwrap();
+    v.run.iter_mut().filter(|w| w.key == "a").for_each(|w| w.small = true);
+    sent.lock().unwrap().clear();
+    v.chose(n);
+    assert!(!sent.lock().unwrap().iter().any(|v| v["do"] == "min-app"));
+    assert!(!has(&v.menu("a")));
 }
 
 /// Впереди, открыто, свёрнуто и работает без окон: отметки под значками разные, а закрыть целиком можно то, что иначе не закрыть.
