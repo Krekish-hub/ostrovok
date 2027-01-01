@@ -408,6 +408,36 @@ fn knobs(name: &'static str) -> Option<Vec<String>> {
     Some(f.cut)
 }
 
+/// Settings and real native frames for the three capsule widths (with a timer/music).
+fn capsule_width(name: &'static str) -> Option<Vec<String>> {
+    let mut f = Film::new(name, json!({"pet":true,"pet.id":"cat"}))?;
+    f.tell(json!({"t":"sys","cpu":62,"ram":34}));
+    let tap = |f: &mut Film,n| f.i.options_click(Key(Part::Options,"rest.width",n));
+    for n in 0..3 {
+        tap(&mut f,n);
+        f.shot(&format!("width-{n}"));
+    }
+    f.tell(song());
+    f.shot("width-music");
+    f.tell(json!({"t":"keeps","k":"timer","v":{"total":60000.0,"end":unix()+60000.0}}));
+    f.shot("width-timer");
+    f.tell(json!({"t":"keeps","k":"timer","v":null}));
+    f.tell(json!({"t":"media","title":null}));
+    // Find the actual settings row and open its native section, not a mockup.
+    f.i.show(Tab::Settings);
+    f.i.knobs_slid(0.0,true);
+    "width".encode_utf16().for_each(|c| f.i.knobs_letter(c));
+    f.i.knobs_key(windows::Win32::UI::Input::KeyboardAndMouse::VK_RETURN,false,false);
+    assert_eq!(f.i.tab,Tab::Look);
+    f.shot("width-settings");
+    Some(f.cut)
+}
+
+#[test]
+fn capsule_width_fit() {
+    fits(capsule_width);
+}
+
 /// Темы: карточки, примерка, своё имя, вечером другая.
 fn themes(name: &'static str) -> Option<Vec<String>> {
     let mut f = rich(name)?;

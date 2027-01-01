@@ -74,7 +74,7 @@ const APPS: &str = "Q4 4 6.500 6.500 2Q13.500 4 6.500 6.500 2Q4 13.500 6.500 6.5
 const FRESH: &str = "M19 12a7 7 0 1 1-2-4.900L19.500 9.500M19.500 5v4.500H15";
 pub(super) const NEXT: &str = "M9.500 6l6 6-6 6";
 
-static KNOBS: [Knob; 54] = [
+static KNOBS: [Knob; 55] = [
     // первая страница: разделы, а под ними то, что ни к какому разделу не относится
     knob("to", Tab::Settings, L("Вид", "Look"), NONE, "внешний вид|тема|оформление|цвет|appearance|theme|style", Go(Tab::Look, BRUSH, 0x6ea8ffff, |i| {
         let form = if i.look.notch { t!("Вырез", "Notch") } else { t!("Капсула", "Capsule") };
@@ -124,6 +124,7 @@ static KNOBS: [Knob; 54] = [
         (all, Isle::chosen(&i.whole("look"), "acc", AUTO + 1, 0))
     })),
     knob("size", Tab::Look, L("Размер", "Size"), NONE, "крупнее|больше|масштаб|мелко|bigger|scale|zoom|large", Pick(&[L("Обычный", "Normal"), L("Больше", "Bigger"), L("Большой", "Large")], |i| Isle::chosen(&i.whole("look"), "size", 3, 0))),
+    knob("rest.width", Tab::Look, L("Ширина в покое", "Idle width"), L("Для режима «Часы»", "For Clock mode"), "расширить|ширина|шире|авто|капсула шире|width|wide|expand|auto width", Pick(&[L("Авто", "Auto"), L("Шире", "Wide"), L("Макс.", "Wider")], Isle::rest_width_at)),
     knob("form", Tab::Look, L("Форма", "Shape"), L("Вырез прирастает к краю экрана", "A notch grows out of the screen edge"), "вырез|капсула|челка|notch|capsule", Pick(&[L("Капсула", "Capsule"), L("Вырез", "Notch")], |i| Isle::chosen(&i.whole("look"), "form", 2, 0))),
     knob("round", Tab::Look, L("Углы", "Corners"), NONE, "скругление|круглые|острые|rounded|sharp", Pick(&[L("Круглые", "Round"), L("Мягкие", "Soft")], |i| Isle::chosen(&i.whole("look"), "round", 2, 0))),
     knob("light", Tab::Look, L("Свет под мышкой", "Glow under cursor"), L("Пятно идёт за курсором", "It follows the cursor"), "блик|подсветка|свечение|курсор|highlight|light", Pick(&[L("Нет", "None"), L("Слабый", "Faint"), L("Яркий", "Bright")], |i| Isle::chosen(&i.whole("look"), "light", 3, 1))),
@@ -710,7 +711,7 @@ mod tests {
     fn old_ones() {
         let mut i = isle(json!({"look": {"bg": 3, "acc": 2, "size": 1, "form": 1, "round": 1, "light": 2, "move": 0}, "rest": "drop", "lang": "en", "win": true, "upd": false, "notes": false, "track": false,
             "dock": {"hide": false, "size": 2, "grow": 0, "shape": "even", "tray": "dock", "live": false, "stacks": []}, "bar": "dock", "wall": {"id": "city", "tone": 3, "calm": true}, "share": true, "share-more": true, "rings": ["ram"]}));
-        for (key, want) in [("lang", 2), ("size", 1), ("form", 1), ("round", 1), ("light", 2), ("move", 0), ("bar", 2), ("tall", 2), ("grow", 0), ("shape", 1), ("paint", 0), ("tray", 1), ("calm", 0), ("bg", 3), ("acc", 2), ("tone", 3),
+        for (key, want) in [("lang", 2), ("size", 1), ("rest.width", 0), ("form", 1), ("round", 1), ("light", 2), ("move", 0), ("bar", 2), ("tall", 2), ("grow", 0), ("shape", 1), ("paint", 0), ("tray", 1), ("calm", 0), ("bg", 3), ("acc", 2), ("tone", 3),
             ("win", 1), ("upd", 0), ("notes", 0), ("track", 0), ("events", 1), ("hide", 0), ("live", 0), ("load", 0), ("share", 1), ("more", 1)] {
             let now = match KNOBS[at(key)].how {
                 Pick(_, now) => now(&i),
@@ -768,7 +769,7 @@ mod tests {
     #[test]
     fn finding() {
         let mut i = isle(json!({"bar": "dock"}));
-        for (q, want) in [("размер", "Размер"), ("size", "Размер"), ("hfpvth", "Размер"), ("вырез", "Форма"), ("автозапуск", "Запускать вместе с Windows"), ("язык", "Язык"), ("language", "Язык"), ("погода", "Погода"), ("помодоро", "Фокус"),
+        for (q, want) in [("размер", "Размер"), ("size", "Размер"), ("ширина", "Ширина в покое"), ("width", "Ширина в покое"), ("hfpvth", "Размер"), ("вырез", "Форма"), ("автозапуск", "Запускать вместе с Windows"), ("язык", "Язык"), ("language", "Язык"), ("погода", "Погода"), ("помодоро", "Фокус"),
             ("отчёт", "Отчёт файлом"), ("обновления", "Обновления и отчёты"), ("пуск", "Клавиша Win открывает наш «Пуск»"), ("скрыть островок", "В покое"), ("капелька", "В покое"), ("стекло", "Цвет островка"), ("снег", "Снег на доке"), ("выход", "Выключить островок"), ("обои", "Обои"), ("температура", "Кружки")] {
             assert_eq!(typed(&mut i, q).first(), Some(&want), "{q}: {:?}", typed(&mut i, q));
         }
