@@ -1293,6 +1293,13 @@ impl Isle {
         self.jot.list.iter().filter(|r| !r.gone).take(most).map(|r| json!({"id": r.id, "text": r.note.text.chars().take(160).collect::<String>(), "done": r.note.done})).collect()
     }
 
+    /// Nearest pending reminder, including entries outside the widget list.
+    pub(super) fn jot_next_reminder(&self) -> Value {
+        if !self.has("jot") { return Value::Null; }
+        self.jot.list.iter().filter(|r| r.waits()).min_by_key(|r| r.note.at)
+            .map_or(Value::Null, |r| json!({"text": r.note.text.chars().take(160).collect::<String>(), "at": r.note.at}))
+    }
+
     #[cfg(debug_assertions)]
     pub(super) fn jot_report(&self) -> Value {
         let (j, now) = (&self.jot, self.time());

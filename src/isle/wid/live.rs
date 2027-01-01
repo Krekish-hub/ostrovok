@@ -428,6 +428,7 @@ impl Face {
         if !c.f.has("jot") {
             return self.empty(c, LIST, t!("Заметки убраны", "Notes are off"), t!("Дела с галочками и напоминания вовремя", "To-dos and reminders on time"), Some(("turn-jot", t!("Включить", "Turn on"))));
         }
+        if c.face == 1 { return self.reminder(c); }
         let (a, t, went) = (c.a, c.t, self.went(c.now));
         let live = c.f.notes.iter().filter(|n| !n.done).count();
         if c.f.notes.is_empty() {
@@ -486,6 +487,29 @@ impl Face {
     }
 
     /// Кружок с галочкой. Ответ: насколько дело уже зачёркнуто.
+    fn reminder(&mut self, c: &mut Pen) {
+        use super::super::launch::when;
+        let Some(reminder) = c.f.reminder.clone() else {
+            return self.empty(c, LIST, t!("Нет напоминаний", "No reminders"), t!("Добавьте дело со сроком", "Add a timed to-do"), Some(("open-jot", t!("Записать", "Write"))));
+        };
+        let now = c.f.time();
+        let minutes = (reminder.at - when::secs(&now)).max(0).saturating_add(59) / 60;
+        let left = if minutes == 0 { t!("Пора", "Due now").into() }
+            else if minutes >= 1440 { f!("{} д {} ч", "{}d {}h", minutes / 1440, minutes / 60 % 24) }
+            else if minutes >= 60 { f!("{} ч {} мин", "{}h {}m", minutes / 60, minutes % 60) }
+            else { f!("{} мин", "{}m", minutes) };
+        let date = when::brief(reminder.at, &now);
+        let (a, t, went) = (c.a, c.t, self.went(c.now));
+        let big = c.size == Size::L;
+        let small = c.size == Size::S;
+        let w = a.w - PAD * 2.0;
+        c.after(went, 0.02, |c| c.say(t!("Ближайшее", "Next reminder"), SMALL.bold().mid(), r(a.x + PAD, a.y + 10.0, w, 20.0), t.dim));
+        let shift = if big { 2.0 } else { 1.0 };
+        c.after(went, 0.08, |c| c.p.text(&left, S { lines: 1, ..BIG.size(if small { 175 } else if big { 340 } else { 220 }).mid() }, r(a.x + PAD, a.y + 31.0, w, 35.0 * shift), t.main));
+        c.after(went, 0.12, |c| c.p.text(&date, S { lines: 1, ..SMALL.mid() }, r(a.x + PAD, a.y + 67.0 * shift, w, 23.0), t.dim));
+        c.after(went, 0.18, |c| c.p.text(&reminder.text, S { lines: if small { 3 } else if big { 5 } else { 2 }, ..TEXT.size(if big { 200 } else { 135 }).bold().mid() }, r(a.x + PAD, a.y + 94.0 * shift, w, a.h - 94.0 * shift - PAD), t.ink));
+    }
+
     fn check(&mut self, c: &mut Pen, at: (f32, f32), id: usize, on: bool) -> f32 {
         let k = key("tick", id);
         self.ui.hit(r(at.0 - 15.0, at.1 - 15.0, 30.0, 30.0), k, Hit::Push);
