@@ -36,16 +36,27 @@ pub fn look() {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Hiding {
     Off,
-    Waiting,
+    WaitingShell,
+    WaitingMarker,
     On,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Remember {
+    Ready,
+    MissingTray,
+    Blocked,
+}
+
 impl Hiding {
-    fn attempt(&mut self, explicit: bool, remember: impl FnOnce() -> bool) -> bool {
-        if !explicit && *self != Self::Waiting { return false; }
-        let ready = remember();
-        *self = if ready { Self::On } else { Self::Waiting };
-        ready
+    fn attempt(&mut self, explicit: bool, remember: impl FnOnce() -> Remember) -> bool {
+        if !explicit && !matches!(*self, Self::WaitingShell | Self::WaitingMarker) { return false; }
+        *self = match remember() {
+            Remember::Ready => Self::On,
+            Remember::MissingTray => Self::WaitingShell,
+            Remember::Blocked => Self::WaitingMarker,
+        };
+        *self == Self::On
     }
 
     fn cancel(&mut self) {
@@ -54,6 +65,40 @@ impl Hiding {
 }
 
 static HIDING: Mutex<Hiding> = Mutex::new(Hiding::Off);
+
+fn hiding_now() -> Hiding {
+    *HIDING.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Без дока нет собственного окна трея. Даём Проводнику немного времени при первой просьбе,
+/// затем ждём только явного повторного включения или уже имеющегося события Look.
+const SHELL_TRIES: u8 = 5;
+const SHELL_WAIT: Duration = Duration::from_secs(1);
+
+#[derive(Default)]
+struct ShellRetry(u8);
+
+impl ShellRetry {
+    fn begin(&mut self, state: Hiding) {
+        self.0 = if state == Hiding::WaitingShell { SHELL_TRIES } else { 0 };
+    }
+
+    fn delay(&self, state: Hiding) -> Option<Duration> {
+        (self.0 > 0 && state == Hiding::WaitingShell).then_some(SHELL_WAIT)
+    }
+
+    fn tick(&mut self, state: Hiding) -> bool {
+        if self.delay(state).is_none() {
+            self.cancel();
+            return false;
+        }
+        self.0 -= 1;
+        true
+    }
+
+    fn cancel(&mut self) { self.0 = 0; }
+}
+
 /// Показывать панель, если задержать курсор у нижнего края. Со своей нижней панелью это только мешает.
 pub static EDGE: AtomicBool = AtomicBool::new(true);
 
@@ -95,11 +140,19 @@ fn valid_mode(state: u32) -> bool {
     state & !(ABS_AUTOHIDE | ABS_ALWAYSONTOP) == 0
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Capture {
+    State(u32),
+    MissingTray,
+    Unknown,
+}
+
 /// Ноль у GETSTATE годится только тогда, когда реальная панель не исчезла за время запроса.
-fn capture_mode<T: PartialEq>(mut main: impl FnMut() -> Option<T>, read: impl FnOnce() -> u32) -> Option<u32> {
-    let h = main()?;
+fn capture_mode<T: PartialEq>(mut main: impl FnMut() -> Option<T>, read: impl FnOnce() -> u32) -> Capture {
+    let Some(h) = main() else { return Capture::MissingTray };
     let state = read();
-    (main() == Some(h) && valid_mode(state)).then_some(state)
+    if main() != Some(h) { return Capture::MissingTray; }
+    if valid_mode(state) { Capture::State(state) } else { Capture::Unknown }
 }
 
 fn read_marker(path: &Path) -> io::Result<Option<u32>> {
@@ -194,19 +247,24 @@ pub fn restore() {
     }
 }
 
-fn remember(path: &Path, read: impl FnOnce() -> Option<u32>) -> bool {
+fn remember(path: &Path, read: impl FnOnce() -> Capture) -> Remember {
     match read_marker(path) {
-        Ok(Some(_)) => true, // в оставшейся записи настоящий прежний режим, а не наш
+        Ok(Some(_)) => Remember::Ready, // в оставшейся записи настоящий прежний режим, а не наш
         Ok(None) => {
-            let Some(state) = read().filter(|state| valid_mode(*state)) else { return false };
+            let state = match read() {
+                Capture::State(state) if valid_mode(state) => state,
+                Capture::MissingTray => return Remember::MissingTray,
+                _ => return Remember::Blocked,
+            };
             // Не подменяем запись, если она появилась за время запроса.
-            match std::fs::OpenOptions::new().write(true).create_new(true).open(path) {
+            let wrote = match std::fs::OpenOptions::new().write(true).create_new(true).open(path) {
                 Ok(mut file) => file.write_all(state.to_string().as_bytes()).and_then(|_| file.sync_all()).is_ok(),
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => read_marker(path).is_ok_and(|state| state.is_some()),
                 Err(_) => false,
-            }
+            };
+            if wrote { Remember::Ready } else { Remember::Blocked }
         }
-        Err(_) => false, // неопределённое прошлое: не прячем панель
+        Err(_) => Remember::Blocked, // неопределённое прошлое: не прячем панель
     }
 }
 
@@ -272,18 +330,22 @@ fn pace(calm: bool, told: bool, game: bool) -> Duration {
 pub fn watch(_: EventLoopProxy<Msg>, commands: Receiver<Cmd>) {
     let mut said: Option<Instant> = None;
     let mut on = false;
+    let mut retry = ShellRetry::default();
     let mut peek: Option<Instant> = None; // до какого времени показываем
     let mut slide = Instant::now(); // даём анимации доиграть
     let mut edge = 0;
     let mut calm = false; // панель спрятана, и за краем экрана следить не нужно
     loop {
-        // выключено: просто ждём и ничего не тратим
+        // Выключено: просто ждём. Только первая просьба без Проводника имеет короткий предел ожидания.
         let pace = pace(calm, tray::TOLD.load(Ordering::Relaxed), peek.is_none() && crate::HIDDEN.load(Ordering::Relaxed));
-        let cmd = if on { commands.recv_timeout(pace) } else { commands.recv().map_err(|_| RecvTimeoutError::Disconnected) };
+        let cmd = if on { commands.recv_timeout(pace) } else if let Some(wait) = retry.delay(hiding_now()) {
+            commands.recv_timeout(wait)
+        } else { commands.recv().map_err(|_| RecvTimeoutError::Disconnected) };
         calm = false;
         match cmd {
             Ok(Cmd::Hide(true)) => {
                 on = hide(true);
+                retry.begin(hiding_now());
                 slide = Instant::now();
                 if !on {
                     peek = None;
@@ -293,6 +355,7 @@ pub fn watch(_: EventLoopProxy<Msg>, commands: Receiver<Cmd>) {
             }
             Ok(Cmd::Hide(false)) => {
                 on = false;
+                retry.cancel();
                 peek = None;
                 restore();
             }
@@ -307,11 +370,18 @@ pub fn watch(_: EventLoopProxy<Msg>, commands: Receiver<Cmd>) {
                 }
             }
             Ok(Cmd::Look) if !on => {
-                // Проводник появился после просьбы спрятать панель. Пока её нет, не опрашиваем.
                 if hide(false) {
                     on = true;
                     slide = Instant::now();
                 }
+                if hiding_now() != Hiding::WaitingShell { retry.cancel(); }
+            }
+            Err(RecvTimeoutError::Timeout) if !on => {
+                if retry.tick(hiding_now()) && hide(false) {
+                    on = true;
+                    slide = Instant::now();
+                }
+                if hiding_now() != Hiding::WaitingShell { retry.cancel(); }
             }
             Ok(Cmd::Peek | Cmd::Look) | Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return,
@@ -404,7 +474,7 @@ mod tests {
         std::fs::write(&path, ABS_AUTOHIDE.to_string()).unwrap();
         assert!(!finish_restore(&path, false), "unconfirmed restoration must retain the marker");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), ABS_AUTOHIDE.to_string());
-        assert!(remember(&path, || panic!("do not replace original mode on next hide")));
+        assert_eq!(remember(&path, || panic!("do not replace original mode on next hide")), Remember::Ready);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), ABS_AUTOHIDE.to_string());
         assert!(finish_restore(&path, true), "confirmed recovery may remove the marker");
         assert!(!path.exists());
@@ -425,7 +495,7 @@ mod tests {
             0
         }))));
         assert_eq!(reads.get(), 0, "no GETSTATE without a real tray");
-        assert_eq!(state, Hiding::Waiting);
+        assert_eq!(state, Hiding::WaitingShell);
         assert!(!path.exists());
         state.cancel(); // Hide(false) calls restore, which cancels even a waiting request
         assert!(!state.attempt(false, || panic!("canceled waiting request must not retry")));
@@ -433,10 +503,13 @@ mod tests {
         let mut changing = [Some(1u8), Some(2u8)].into_iter();
         assert!(!state.attempt(false, || remember(&path, || capture_mode(|| changing.next().flatten(), || 0))));
         assert!(!path.exists(), "a shell change during GETSTATE is not a capture");
+        assert!(!state.attempt(false, || remember(&path, || capture_mode(|| Some(2u8), || 1 << 31))));
+        assert_eq!(state, Hiding::WaitingMarker, "an unknown mode is blocked, not a missing tray");
+        assert!(!path.exists());
         assert!(state.attempt(false, || remember(&path, || capture_mode(|| Some(2u8), || ABS_AUTOHIDE))));
         assert_eq!(state, Hiding::On);
         assert_eq!(read_marker(&path).unwrap(), Some(ABS_AUTOHIDE));
-        assert!(remember(&path, || panic!("later hides keep the captured original")));
+        assert_eq!(remember(&path, || panic!("later hides keep the captured original")), Remember::Ready);
         state.cancel(); // disable or restore cancels any future Look retry
         assert!(!state.attempt(false, || panic!("restore canceled pending intent")));
         assert_eq!(read_marker(&path).unwrap(), Some(ABS_AUTOHIDE));
@@ -452,25 +525,69 @@ mod tests {
         for bad in ["", "not a mode", "2147483648"] {
             std::fs::write(&path, bad).unwrap();
             assert!(read_marker(&path).is_err(), "never invent a default prior state");
-            assert!(!remember(&path, || panic!("do not replace a corrupt marker")));
+            assert_eq!(remember(&path, || panic!("do not replace a corrupt marker")), Remember::Blocked);
             assert!(!finish_restore(&path, false));
             assert_eq!(std::fs::read_to_string(&path).unwrap(), bad);
         }
         std::fs::remove_file(&path).unwrap();
         std::fs::create_dir(&path).unwrap();
         assert!(read_marker(&path).is_err());
-        assert!(!remember(&path, || panic!("do not overwrite an unreadable marker")));
+        assert_eq!(remember(&path, || panic!("do not overwrite an unreadable marker")), Remember::Blocked);
         assert!(path.is_dir());
         std::fs::remove_dir(&path).unwrap();
         std::fs::write(&path, "corrupt").unwrap();
         let mut state = Hiding::Off;
         assert!(!state.attempt(true, || remember(&path, || panic!("invalid marker must not be overwritten"))));
-        assert_eq!(state, Hiding::Waiting);
+        assert_eq!(state, Hiding::WaitingMarker);
         std::fs::write(&path, ABS_AUTOHIDE.to_string()).unwrap(); // restored valid original from backup
         assert!(state.attempt(false, || remember(&path, || panic!("valid prior marker must be preserved"))));
         assert_eq!(state, Hiding::On);
         assert_eq!(read_marker(&path).unwrap(), Some(ABS_AUTOHIDE));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn waiting_without_tray_events_retries_only_with_a_short_budget() {
+        let mut state = Hiding::Off;
+        let mut retry = ShellRetry::default();
+        for ready in [Hiding::Off, Hiding::On, Hiding::WaitingMarker] {
+            retry.begin(ready);
+            assert_eq!(retry.delay(ready), None);
+            assert!(!retry.tick(ready));
+        }
+        assert!(!state.attempt(true, || Remember::MissingTray));
+        retry.begin(state);
+        // No Look events (the Windows taskbar is hidden without our Dock).
+        for _ in 0..SHELL_TRIES {
+            assert_eq!(retry.delay(state), Some(SHELL_WAIT));
+            assert!(retry.tick(state));
+            assert!(!state.attempt(false, || Remember::MissingTray));
+        }
+        assert_eq!(retry.delay(state), None, "expired retry budget must block for commands");
+        assert!(!retry.tick(state));
+        assert!(state.attempt(false, || Remember::Ready), "an existing Look can still retry after the cap");
+        retry.cancel();
+        assert_eq!(retry.delay(state), None);
+
+        // A new explicit hide can wait again; a successful timer wake stops waiting.
+        assert!(!state.attempt(true, || Remember::MissingTray));
+        retry.begin(state);
+        assert!(retry.tick(state));
+        assert!(state.attempt(false, || Remember::Ready));
+        retry.cancel();
+        assert_eq!(retry.delay(state), None);
+
+        assert!(!state.attempt(true, || Remember::MissingTray));
+        retry.begin(state);
+        assert!(!state.attempt(false, || Remember::Blocked));
+        assert_eq!(retry.delay(state), None, "invalid marker is never polled");
+        assert!(!retry.tick(state));
+        assert!(!state.attempt(true, || Remember::MissingTray));
+        retry.begin(state);
+        state.cancel(); // Hide(false) / terminal restore
+        assert_eq!(retry.delay(state), None);
+        assert!(!retry.tick(state));
+        assert!(!state.attempt(false, || panic!("a late Look must not hide after cancellation")));
     }
 
     #[test]
