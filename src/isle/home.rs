@@ -14,6 +14,23 @@ use windows::Win32::Media::Audio::{PlaySoundW, SND_ASYNC, SND_MEMORY, SND_NODEFA
 const BIG: S = TEXT.size(460).bold().num().show();
 /// Готовые времена, минуты.
 const READY: [(u32, L); 5] = [(1, L("1 мин", "1 min")), (5, L("5 мин", "5 min")), (15, L("15 мин", "15 min")), (25, L("25 мин", "25 min")), (60, L("1 час", "1 hour"))];
+const MINUTE_MS: f64 = 60_000.0;
+const TIMER_LIMIT: f64 = 600.0 * MINUTE_MS;
+
+/// Add a full interval to a plain countdown, never revive an expired timer
+/// or affect a Focus round. Preserve the elapsed part and the paused state.
+fn extended(t: Timer, now: f64, mins: u32) -> Option<Timer> {
+    let extra = f64::from(mins) * MINUTE_MS;
+    let left = t.left(now);
+    let total = t.total + extra;
+    if mins == 0 || t.lap != Lap::Plain || !left.is_finite() || left <= 0.0
+        || !t.total.is_finite() || t.total <= 0.0 || total > TIMER_LIMIT
+        || !t.end.is_finite() {
+        return None;
+    }
+    Some(Timer { total, end: t.end + extra, paused: t.paused.map(|left| left + extra), ..t })
+}
+
 /// Часы вместе с датой.
 const LEFT: f32 = 68.9;
 /// Модули, у которых есть что посмотреть: их страницы открываются прямо из «Обзора». Второе имя короче, для тесного ряда.
@@ -162,6 +179,7 @@ impl Isle {
             "start" | "ready" if !self.focus_sure(k) => {}
             "start" => self.start(self.mins() * 60, ""),
             "ready" => self.start(READY.get(k.2).map_or(5, |m| m.0) * 60, ""),
+            "extend" => self.extend_timer(k.2),
             "more" => self.start(60, &self.house.name.clone()),
             "ok" => self.unpop(),
             "reset" => {
@@ -191,6 +209,14 @@ impl Isle {
             Some(left) => (unix() + left, None),
             None => (t.end, Some(t.end - unix())),
         };
+        self.count_from(t);
+        self.go();
+    }
+
+    /// Продлить обычный таймер без сброса уже прошедшего времени.
+    fn extend_timer(&mut self, n: usize) {
+        let Some((mins, _)) = READY.get(n) else { return };
+        let Some(t) = self.timer.and_then(|t| extended(t, unix(), *mins)) else { return };
         self.count_from(t);
         self.go();
     }
@@ -394,11 +420,29 @@ impl Isle {
             }
         }
         let wide = (a.w - 32.0) / 5.0;
-        for (n, (mins, name)) in READY.into_iter().enumerate() {
-            // набранное время светлее: видно, что пустит «Старт»
-            let on = self.ui.tw(key("ready", n), 4, (timer.is_none() && mins == self.mins()) as u8 as f32, 0.25, EASE);
-            let how = Skin { bg: mix(FILL, 0x5a5a61ff, on), hot: mix(PLAIN.hot, 0x6a6a72ff, on), ..PLAIN };
-            self.pill(p, key("ready", n), r(a.x + (wide + 8.0) * n as f32, a.y + 66.0, wide, 36.0), &name, how);
+        if let Some(t) = timer {
+            let now = unix();
+            let limit = t.total + MINUTE_MS > TIMER_LIMIT;
+            let label = if limit { t!("Предел: 10 часов", "Limit: 10 hours") } else { t!("Добавить время", "Add time") };
+            ui::say(p, label, TEXT.size(110).mid(), r(a.x, a.y + 46.0, a.w, 18.0), DIM);
+            for (n, (mins, name)) in READY.into_iter().enumerate() {
+                let b = r(a.x + (wide + 8.0) * n as f32, a.y + 66.0, wide, 36.0);
+                let label = format!("+{}", name.t());
+                let how = Skin { s: TEXT.size(115), ..PLAIN };
+                if extended(t, now, mins).is_some() {
+                    self.pill(p, key("extend", n), b, &label, how);
+                } else {
+                    p.fill(b, 18.0, FILL);
+                    ui::say(p, &label, how.s.mid(), b, DIM);
+                }
+            }
+        } else {
+            for (n, (mins, name)) in READY.into_iter().enumerate() {
+                // набранное время светлее: видно, что пустит «Старт»
+                let on = self.ui.tw(key("ready", n), 4, (mins == self.mins()) as u8 as f32, 0.25, EASE);
+                let how = Skin { bg: mix(FILL, 0x5a5a61ff, on), hot: mix(PLAIN.hot, 0x6a6a72ff, on), ..PLAIN };
+                self.pill(p, key("ready", n), r(a.x + (wide + 8.0) * n as f32, a.y + 66.0, wide, 36.0), &name, how);
+            }
         }
         let asks = self.ui.tw(key("start", 0), 3, self.focus_asks(Part::Home) as u8 as f32, 0.2, EASE);
         for (text, c, seen) in [(t!("Звук, когда время выйдет", "A sound when the time is up"), INK, 1.0 - 2.0 * asks), (t!("Нажмите ещё раз: таймер заменит фокус", "Press again: the timer replaces focus"), AMBER, 2.0 * asks - 1.0)] {
@@ -479,6 +523,59 @@ mod tests {
         assert!(i.timer.is_some_and(|t| t.paused.is_none() && (t.left(unix()) - left).abs() < 100.0));
         press(&mut i, "reset", 0);
         assert!(i.timer.is_none() && i.pref("timer").is_null());
+    }
+
+    #[test]
+    fn extension_preserves_elapsed_and_obeys_limit() {
+        let t = Timer { total: 300_000.0, end: 1_000_000.0, paused: None, lap: Lap::Plain };
+        let now = 900_000.0;
+        let plus = extended(t, now, 5).unwrap();
+        assert_eq!((plus.total, plus.end, plus.paused), (600_000.0, 1_300_000.0, None));
+        assert_eq!(t.total - t.left(now), plus.total - plus.left(now));
+        let paused = Timer { paused: Some(120_000.0), ..t };
+        let plus = extended(paused, now, 1).unwrap();
+        assert_eq!(plus.paused, Some(180_000.0));
+        assert_eq!(paused.total - paused.left(now), plus.total - plus.left(now));
+        let near = Timer { total: TIMER_LIMIT - MINUTE_MS, ..paused };
+        assert_eq!(extended(near, now, 1).unwrap().total, TIMER_LIMIT);
+        assert!(extended(near, now, 5).is_none());
+        assert!(extended(Timer { total: TIMER_LIMIT, ..paused }, now, 1).is_none());
+        assert!(extended(Timer { lap: Lap::Work, ..t }, now, 1).is_none());
+        assert!(extended(t, t.end, 1).is_none());
+        assert!(extended(t, now, 0).is_none());
+    }
+
+    #[test]
+    fn extending_keeps_timer_name_pause_schedule_and_persistence() {
+        let mut i = isle(json!({}));
+        i.show(Tab::Timer);
+        i.start(300, "tea");
+        let before = i.timer.unwrap();
+        i.clicked(Key(Part::Home, "extend", 1));
+        let after = i.timer.unwrap();
+        assert_eq!((after.total, after.end), (before.total + 300_000.0, before.end + 300_000.0));
+        assert_eq!(i.house.name, "tea");
+        assert_eq!(i.due.iter().filter(|d| d.0 == Due::Timer).count(), 1);
+        i.pause();
+        let before = i.timer.unwrap();
+        i.clicked(Key(Part::Home, "extend", 0));
+        let after = i.timer.unwrap();
+        assert_eq!(after.paused, before.paused.map(|left| left + MINUTE_MS));
+        assert_eq!(after.total, before.total + MINUTE_MS);
+        assert!(!i.due.iter().any(|d| d.0 == Due::Timer));
+        assert_eq!(Timer::read(i.pref("timer")), Some(after));
+        assert_eq!(isle(Value::Object(i.keep.clone())).timer, Some(after));
+        i.pause();
+        assert_eq!(i.due.iter().filter(|d| d.0 == Due::Timer).count(), 1);
+        i.count_from(Timer::new(300_000.0, Lap::Work));
+        let before = i.timer;
+        let saved = i.pref("timer").clone();
+        i.clicked(Key(Part::Home, "extend", 0));
+        assert_eq!(i.timer, before);
+        assert_eq!(i.pref("timer"), &saved);
+        i.home_click(Key(Part::Home, "reset", 0));
+        i.clicked(Key(Part::Home, "extend", 0));
+        assert!(i.timer.is_none());
     }
 
     #[test]

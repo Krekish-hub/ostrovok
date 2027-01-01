@@ -810,6 +810,30 @@ fn capybara_fits() {
     crate::paint::judge(ru, en);
 }
 
+/// Plain timer: adding time whilst running, paused and at the cap.
+#[test]
+fn timer_extension_fits() {
+    fn timer(name: &'static str) -> Option<Vec<String>> {
+        let mut f = rich(name)?;
+        f.i.jot_away();
+        f.i.show(Tab::Timer);
+        f.shot("timer-extension-ready");
+        f.i.start(300, "");
+        f.shot("timer-extension-running");
+        f.i.clicked(Key(Part::Home, "extend", 1));
+        f.i.clicked(Key(Part::Home, "pause", 0));
+        f.i.clicked(Key(Part::Home, "extend", 0));
+        f.shot("timer-extension-paused");
+        let total = 599.0 * 60_000.0;
+        f.i.count_from(Timer { total, end: unix() + total, paused: Some(total), lap: focus::Lap::Plain });
+        f.shot("timer-extension-near-cap");
+        f.i.clicked(Key(Part::Home, "extend", 0));
+        f.shot("timer-extension-cap");
+        Some(f.cut)
+    }
+    fits(timer);
+}
+
 /// Секундомер: вход, старт, отметки и длинные значения.
 #[test]
 fn stopwatch_fits() {
