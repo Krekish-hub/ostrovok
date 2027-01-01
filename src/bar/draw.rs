@@ -131,6 +131,7 @@ impl View {
         // значок, который отпустят в папку, уменьшается под неё
         let into = self.into.is_some() && self.drag.as_ref().is_some_and(|d| d.key == self.items[n].key);
         let more = self.more();
+        let contrast = self.contrast_marks;
         let View { items, icons, blue, .. } = self;
         let (i, blue) = (&mut items[n], *blue);
         let (mut x, mut base) = (i.x + i.off.x, self.tall - 19.0);
@@ -153,12 +154,26 @@ impl View {
             // чем длиннее, тем ближе к человеку: впереди, открыто, свёрнуто (точка), работает без окон (колечко)
             let (tone, wide) = i.live.dot(mix(0xffffffc0, blue, ((i.wide.x - OPEN) / (AHEAD - OPEN)).clamp(0.0, 1.0)), i.wide.x);
             let k = dot * more;
-            let (w, h) = if i.back { (RING * k, RING * k) } else { (wide * k, SMALL * k) };
-            let mut a = r(x - w / 2.0, self.tall - 14.0 - h / 2.0, w, h);
+            let (w, h) = if contrast {
+                // Keep the four existing shapes distinct without depending on color.
+                if i.back { (8.5 * k, 8.5 * k) } else { ((wide * 1.28).max(8.0) * k, 7.0 * k) }
+            } else if i.back { (RING * k, RING * k) } else { (wide * k, SMALL * k) };
+            let mut a = r(x - w / 2.0, self.tall - if contrast { 13.8 } else { 14.0 } - h / 2.0, w, h);
             if still && dot == 1.0 {
                 (a.x, a.y) = (p.snap(a.x), p.snap(a.y));
             }
-            if i.back { p.border(a, h / 2.0, 1.6 * more, 0xffffffd0) } else { p.fill(a, h / 2.0, tone) }
+            if contrast {
+                // Two tones keep the mark legible on dark or translucent backgrounds.
+                // A background app stays hollow and the bright running/active marks keep
+                // their existing accent/attention hue. Geometry follows the existing fade.
+                if i.back {
+                    p.border(a, h / 2.0, 3.0 * k, 0x080910ff);
+                    p.border(a.grow(-0.65 * k), h / 2.0 - 0.65 * k, 1.6 * k, 0xffffffff);
+                } else {
+                    p.fill(a, h / 2.0, 0x080910ff);
+                    p.fill(a.grow(-0.75 * k), h / 2.0 - 0.75 * k, mix(tone | 255, 0xffffffff, 0.36));
+                }
+            } else if i.back { p.border(a, h / 2.0, 1.6 * more, 0xffffffd0) } else { p.fill(a, h / 2.0, tone) }
         }
         let hop = i.leap(now);
         let k = i.s * (0.4 + 0.6 * i.a) * (1.0 + 0.1 * i.lift + 0.12 * i.take + 0.13 * (i.gulp * std::f32::consts::PI).sin()) * if into { 0.6 } else { 1.0 };

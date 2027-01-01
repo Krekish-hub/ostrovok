@@ -297,6 +297,7 @@ impl Isle {
             }
             "hide" => self.redock("hide", |on| json!(on != true)),
             "live" | "snow" | "pour" => self.redock(k.1, |on| json!(on == false)),
+            "contrast-marks" => self.redock(k.1, |on| json!(on != true)),
             "tall" => self.redock("size", |_| json!(n)),
             "grow" => self.redock("grow", |_| json!(n)),
             // одного цвета значки бывают только на плитках: вернули свою форму, вернулись и цвета
@@ -703,6 +704,23 @@ mod tests {
         assert!(tap(&mut i, &log, "tall", 0).is_empty());
         let (mut i, log) = isle(json!({}));
         assert!(tap(&mut i, &log, "tray", 0).is_empty(), "стрелка и так выбрана");
+    }
+
+    #[test]
+    fn contrast_markers_preference_is_optional_and_reversible() {
+        let (mut i, log) = isle(json!({"bar": "dock", "dock": {"size": 2, "grow": 0}}));
+        assert_ne!(i.whole("dock")["contrast-marks"], true);
+        let said = tap(&mut i, &log, "contrast-marks", 0);
+        assert!(said.iter().any(|m| m["t"] == "keep" && m["dock"]["contrast-marks"] == true), "{said:?}");
+        assert_eq!(i.whole("dock")["contrast-marks"], true);
+        assert_eq!(i.whole("dock")["size"], 2);
+        assert_eq!(i.whole("dock")["grow"], 0);
+        let saved = i.whole("dock");
+        let (mut restored, log) = isle(json!({"bar": "dock", "dock": saved}));
+        assert_eq!(restored.whole("dock")["contrast-marks"], true);
+        let said = tap(&mut restored, &log, "contrast-marks", 0);
+        assert!(said.iter().any(|m| m["t"] == "keep" && m["dock"]["contrast-marks"] == false), "{said:?}");
+        assert_eq!(restored.whole("dock")["contrast-marks"], false);
     }
 
     #[test]
