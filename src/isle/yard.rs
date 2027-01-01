@@ -14,6 +14,7 @@ pub(super) fn about(name: &str, n: usize) -> Option<&'static str> {
         "wear" => [t!("Без наряда", "No outfit"), t!("Колпак", "Santa hat"), t!("Бантик", "Bow"), t!("Корона", "Crown"), t!("Цилиндр", "Top hat"), t!("Очки", "Glasses")].get(n)?,
         "trick" => t!("Покажет, что умеет", "Shows a trick"),
         "capybara-trick" => t!("Капибара подбрасывает апельсин и ловит его, чередуя трюк с мурчанием", "Capybara alternates tossing and catching an orange with purring"),
+        "penguin-trick" => t!("Пингвин скользит на животике и машет крыльями по очереди", "Penguin alternates a belly slide with flapping its wings"),
         "owl-trick" => t!("Сова чередует прыжки через скакалку и поворот", "Owl alternates jumping rope and turning"),
         "desk" => t!("Гуляет по столу под окнами программ", "Walks on the desktop, under app windows"),
         "roam" => return ROAM.get(n).map(|t| t.2.t()),
@@ -263,7 +264,7 @@ impl Isle {
         match k.1 {
             "feed" => self.feed(),
             "ball" => self.ball(),
-            "trick" | "owl-trick" | "capybara-trick" => self.trick(),
+            "trick" | "owl-trick" | "capybara-trick" | "penguin-trick" => self.trick(),
             "pet" => self.show_pet(!self.pet_on),
             "desk" => {
                 let on = !self.flag("pet.desk", false);
@@ -468,7 +469,7 @@ impl Isle {
         let tip = if self.pet_on { t!("Гладьте курсором или возьмите мышью", "Pet it with the cursor or pick it up") } else { t!("Питомец спрятан", "The pet is hidden") };
         p.text(tip, TEXT.size(120), r(x, a.y + 32.05, 242.0, 16.0), DIM);
         let mut bx = x;
-        for (key, text) in [("feed", f!("{food} Угостить", "{food} Treat")), ("ball", t!("🎾 Мяч", "🎾 Ball").into()), (match self.pet.id.as_str() { "owl" => "owl-trick", "capybara" => "capybara-trick", _ => "trick" }, t!("Трюк", "Trick").into())] {
+        for (key, text) in [("feed", f!("{food} Угостить", "{food} Treat")), ("ball", t!("🎾 Мяч", "🎾 Ball").into()), (match self.pet.id.as_str() { "owl" => "owl-trick", "capybara" => "capybara-trick", "penguin" => "penguin-trick", _ => "trick" }, t!("Трюк", "Trick").into())] {
             let s = TEXT.size(120);
             let b = r(bx, a.y + 59.0, p.exact(&text, s) + 22.0, 28.0);
             // спрятанному предлагать нечего

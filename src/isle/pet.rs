@@ -64,6 +64,7 @@ pub struct Pet {
     /// Native props are tied to the current Act; alternate special and original tricks.
     rope: bool,
     orange: bool,
+    slide: bool,
     special_next: bool,
     /// Его держат мышью: висит и качается, глаза шире.
     held: bool,
@@ -210,7 +211,7 @@ impl Pet {
         let still = Tw::at(0.0);
         let mut p = Pet {
             id: String::new(), wear: String::new(), parts: Vec::new(), tint: (0, 0), x: still, y: Tw::at(20.0), s: Tw::at(0.375), seen: still, on: false,
-            jump: None, blink: None, fidget: None, look: (still, still), joy: 0.0, nap: false, flat: (Tw::at(1.0), Tw::at(1.0)), sway: (0.0, 0.0), puffs: Vec::new(), trick: "", rope: false, orange: false, special_next: true, held: false, tilt: still, bite: -9.0, worn: -9.0, study: Default::default(),
+            jump: None, blink: None, fidget: None, look: (still, still), joy: 0.0, nap: false, flat: (Tw::at(1.0), Tw::at(1.0)), sway: (0.0, 0.0), puffs: Vec::new(), trick: "", rope: false, orange: false, slide: false, special_next: true, held: false, tilt: still, bite: -9.0, worn: -9.0, study: Default::default(),
             fox: Default::default(),
         };
         p.dress(id, wear);
@@ -272,6 +273,7 @@ impl Pet {
         (self.held, self.jump) = (true, None);
         self.rope = false;
         self.orange = false;
+        self.slide = false;
         let at = (self.x.x(now), self.y.x(now));
         self.carry(at, 0.0, self.s.b);
         at
@@ -285,7 +287,7 @@ impl Pet {
     /// Угощение долетит в `at`: к этому времени рот открыт.
     pub fn eat(&mut self, at: f64) {
         self.fox_stop();
-        if self.orange {
+        if self.orange || self.slide {
             self.stop_prop();
         }
         self.bite = at;
@@ -329,16 +331,18 @@ impl Pet {
     }
 
     fn stop_prop(&mut self) {
-        if self.rope || self.orange {
+        if self.rope || self.orange || self.slide {
             self.jump = None;
             self.rope = false;
             self.orange = false;
+            self.slide = false;
         }
     }
 
     fn act(&mut self, now: f64, long: f32, how: Bez, keys: Vec<(f32, Pose, Bez)>) {
         self.rope = false;
         self.orange = false;
+        self.slide = false;
         self.fox_clear();
         self.jump = self.on.then_some(Act { keys, at: now, long, how });
     }
@@ -504,15 +508,39 @@ impl Pet {
     }
 
     /// Коронный номер, у каждого свой.
+    /// A short, seated belly slide on the original penguin silhouette.
+    fn belly_slide(&mut self, now: f64) {
+        let at = |x, turn, sx, sy| Pose { x, ..pose(0.0, turn, sx, sy) };
+        self.act(now, 1.36, LINE, vec![
+            (0.0, REST, EASE_BOTH),
+            (0.18, at(-2.5, -5.0, 1.03, 0.88), EASE_IN),
+            (0.36, at(-2.0, 6.0, 1.08, 0.58), LINE),
+            (0.67, at(2.5, 6.0, 1.08, 0.58), EASE_OUT),
+            (0.82, at(2.0, -3.0, 1.02, 0.88), EASE_BOTH),
+            (1.0, REST, LINE),
+        ]);
+        self.slide = self.jump.is_some();
+        self.fidget = None;
+    }
+
+    fn slide_fade(&self, now: f64) -> f32 {
+        let Some(act) = self.jump.as_ref().filter(|_| self.slide && self.id == "penguin") else { return 0.0 };
+        let t = ((now - act.at) / act.long as f64) as f32;
+        // A little frost trail during the low glide, not an independently animated particle.
+        ((t - 0.19) * 9.0).min((0.82 - t) * 9.0).clamp(0.0, 1.0)
+    }
+
     pub fn show(&mut self, now: f64, luck: &mut dyn FnMut() -> f32) {
-        if matches!(self.id.as_str(), "owl" | "capybara") && self.on && !self.held && !self.nap {
+        if matches!(self.id.as_str(), "owl" | "capybara" | "penguin") && self.on && !self.held && !self.nap {
             let special = self.special_next;
             self.special_next = !special;
             if special {
                 if self.id == "owl" {
                     self.skip_rope(now);
-                } else {
+                } else if self.id == "capybara" {
                     self.toss_orange(now);
+                } else {
+                    self.belly_slide(now);
                 }
                 return;
             }
@@ -590,6 +618,7 @@ impl Pet {
             self.fox_clear();
             self.rope = false;
             self.orange = false;
+            self.slide = false;
             self.jump = None;
         }
         self.blink = self.blink.filter(|b| now < b.0 + 0.19 * b.1 as f64);
@@ -620,6 +649,15 @@ impl Pet {
         p.spin((16.0, 16.0), self.tilt.x(now));
         // прыжок и дыхание считаются от ног
         const FEET: (f32, f32) = (16.0, 32.0 * 0.88);
+        let frost = self.slide_fade(now);
+        if frost > 0.0 {
+            let alpha = p.alpha;
+            p.alpha *= frost;
+            // Stay inside the 32px pet footprint, under rather than attached to the wings.
+            p.line((4.0, 28.7), (15.0, 28.7), 0x85d7f6ff, 1.5);
+            p.line((7.0, 30.5), (24.0, 30.5), 0x85d7f6ff, 1.5);
+            p.alpha = alpha;
+        }
         p.push(FEET, (1.0, 1.0), (jump.x, jump.y));
         p.spin(FEET, jump.turn);
         p.push(FEET, (jump.sx, jump.sy), (0.0, 0.0));
@@ -944,6 +982,95 @@ mod tests {
             }
         }
         p.dump("capybara-orange-native-frames");
+    }
+
+    #[test]
+    fn penguin_slide_lifecycle() {
+        let mut penguin = Pet::new("penguin", "none");
+        penguin.sit(0.0, Some((16.0, 20.0, 32.0)), true);
+        penguin.show(1.0, &mut || 0.4);
+        assert!(penguin.slide && !penguin.special_next && penguin.busy(1.1) && !penguin.slight(1.1));
+        assert_eq!(penguin.slide_fade(0.99), 0.0);
+        let act = penguin.jump.as_ref().unwrap();
+        let start = act.now(1.0).unwrap();
+        assert_eq!((start.x, start.y, start.turn, start.sx, start.sy), (0.0, 0.0, 0.0, 1.0, 1.0));
+        let mid = act.now(1.65).unwrap();
+        assert!(mid.sy < 0.6 && mid.y == 0.0 && penguin.slide_fade(1.65) > 0.99);
+        for n in 0..1360 {
+            let t = 1.0 + n as f64 * 0.001;
+            let pose = act.now(t).unwrap();
+            assert!(pose.x.abs() <= 2.51 && pose.y == 0.0 && pose.turn.abs() <= 6.01);
+            assert!((0.57..=1.001).contains(&pose.sy) && (0.999..=1.081).contains(&pose.sx));
+            assert!((0.0..=1.0).contains(&penguin.slide_fade(t)));
+        }
+        let end = act.now(2.3599).unwrap();
+        assert!(end.x.abs() < 0.01 && end.turn.abs() < 0.01 && (end.sx - 1.0).abs() < 0.01 && (end.sy - 1.0).abs() < 0.01);
+        assert_eq!(penguin.slide_fade(2.37), 0.0);
+        assert!(!penguin.busy(2.37) && !penguin.slide && penguin.jump.is_none());
+        penguin.show(3.0, &mut || 0.4);
+        assert!(penguin.special_next && !penguin.slide);
+        assert_eq!(penguin.jump.as_ref().unwrap().long, 1.15); // original flap
+        for interruption in 0..7 {
+            let mut penguin = Pet::new("penguin", "hat");
+            penguin.sit(0.0, Some((16.0, 20.0, 32.0)), true);
+            penguin.show(1.0, &mut || 0.4);
+            match interruption {
+                0 => penguin.sit(1.65, None, true),
+                1 => { penguin.lift(1.65); },
+                2 => penguin.sleep(1.65, true),
+                3 => penguin.dress("cat", "hat"),
+                4 => penguin.hop(1.65, 6.0),
+                5 => penguin.eat(1.8),
+                _ => penguin.show(1.65, &mut || 0.4),
+            }
+            assert!(!penguin.slide && penguin.slide_fade(1.7) == 0.0, "{interruption}");
+        }
+        for id in super::super::yard::KINDS.into_iter().filter(|id| *id != "penguin") {
+            let mut pet = Pet::new(id, "none");
+            pet.sit(0.0, Some((16.0, 20.0, 32.0)), true);
+            pet.show(1.0, &mut || 0.4);
+            assert!(!pet.slide && pet.slide_fade(1.65) == 0.0, "{id}");
+        }
+    }
+
+    #[test]
+    fn penguin_slide_native_frames() {
+        use crate::paint::{r, TEXT};
+        let Some(mut p) = Paint::off((720.0, 414.0), 2.0) else { return };
+        p.begin();
+        for dark in [false, true] {
+            let y = if dark { 207.0 } else { 0.0 };
+            p.fill(r(0.0, y, 720.0, 207.0), 0.0, if dark { 0x202534ff } else { 0xf3e9dbff });
+            let tint = if dark { 0xfff0dbff } else { 0x493120ff };
+            let capsule = if dark { 0x11151dff } else { 0xfffcf8ff };
+            for (n, time) in [0.0, 0.25, 0.49, 0.82, 1.12, 1.37].into_iter().enumerate() {
+                let x = 56.0 + n as f32 * 120.0;
+                p.fill(r(x - 26.0, y + 118.0, 52.0, 34.0), 17.0, capsule);
+                p.fill(r(x - 36.0, y + 160.0, 72.0, 34.0), 17.0, capsule);
+                for (cy, size) in [(y + 54.0, 78.0), (y + 135.0, 32.0), (y + 177.0, 24.0)] {
+                    let mut pet = Pet::new("penguin", "none");
+                    pet.sit(0.0, Some((x, cy, size)), true);
+                    pet.show(1.0, &mut || 0.4);
+                    pet.draw(&mut p, 1.0 + time, 0.0, 0.0);
+                }
+                p.text(&format!("{time:.2}s"), TEXT, r(x - 26.0, y + 95.0, 64.0, 18.0), tint);
+            }
+        }
+        p.end().expect("native penguin slide frames");
+        let pixels = p.dots();
+        for theme in 0..2 {
+            for n in 0..6 {
+                for (top, bottom) in [(8, 94), (118, 152), (160, 194)] {
+                    let x = (56 + n * 120) * 2;
+                    let y = theme * 414;
+                    let cell = ((y + top * 2)..(y + bottom * 2)).flat_map(|row| pixels[row * 1440 + x - 80..row * 1440 + x + 80].iter());
+                    assert!(cell.clone().any(|q| q == &[0xff, 0xfa, 0xf7, 0xff]), "penguin belly missing: {theme}, {n}, {top}");
+                    // At full frost opacity the native trail is present at every scale.
+                    assert_eq!(cell.clone().any(|q| q[0].abs_diff(0xf6) <= 3 && q[1].abs_diff(0xd7) <= 3 && q[2].abs_diff(0x85) <= 3 && q[3] == 255), n == 2 || n == 3, "frost: {theme}, {n}, {top}");
+                }
+            }
+        }
+        p.dump("penguin-slide-native-frames");
     }
 
     #[test]
