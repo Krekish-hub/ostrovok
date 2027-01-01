@@ -66,8 +66,14 @@ impl Horizon {
                 let spacing = 136.0 * depth;
                 if spacing > 1.0 {
                     let ray = (x - wide * 0.5) / spacing;
-                    let to_line = (ray - ray.round()).abs() * spacing;
-                    c = blend(c, grid_rgb, 0.28 * soft(1.5 - to_line) * soft(depth * 8.0));
+                    let index = ray.round();
+                    // A ray's apparent spacing depends on its angle. Fade densely
+                    // packed rays before sampling them to avoid horizon moire.
+                    let slope = index * 136.0 / (TALL - HORIZON);
+                    let across = spacing / (1.0 + slope * slope).sqrt();
+                    let to_line = (ray - index).abs() * across;
+                    let visibility = soft((across - 3.0) / 10.0) * soft((40.0 - index.abs()) / 6.0);
+                    c = blend(c, grid_rgb, 0.30 * soft(1.55 - to_line) * visibility);
                 }
                 c = blend(c, glow, 0.22 * soft(1.0 - depth * 65.0));
             }
