@@ -323,7 +323,12 @@ pub fn neat(v: f64, signs: i32) -> String {
     let sign = if v < 0.0 { "−" } else { "" };
     let trim = |t: &str| if t.contains('.') { t.trim_end_matches('0').trim_end_matches('.').to_string() } else { t.to_string() };
     if !(1e-9..1e15).contains(&size) {
-        let t = format!("{size:.9e}");
+        let mut t = format!("{size:.9e}");
+        // At the finite boundary a ten-digit rounded value can exceed f64::MAX.
+        // Leave the usual display alone unless that rounded token cannot be reused.
+        if !t.parse::<f64>().is_ok_and(|v| v.is_finite() && v != 0.0) {
+            t = format!("{size:e}");
+        }
         let (head, tail) = t.split_once('e').unwrap_or((&t, "0"));
         return format!("{sign}{}·10^{}", point(trim(head)), tail.replace('-', "−"));
     }
@@ -441,6 +446,25 @@ mod tests {
                 // Existing formatting rounds scientific display to ten significant digits.
                 assert!(((continued - original / 2.0) / original).abs() < 1e-9, "{copied}: {continued}");
             }
+        };
+        check();
+        crate::lang::english(check);
+    }
+
+    #[test]
+    fn scientific_display_finite_boundaries() {
+        let check = || {
+            for original in [f64::MAX, -f64::MAX, f64::MIN_POSITIVE, f64::from_bits(1), -f64::from_bits(1)] {
+                let copied = plain(&show(original));
+                let v = count(&format!("{copied}*1")).unwrap();
+                assert!(v.is_finite() && v != 0.0, "{copied}");
+                if original.abs() == f64::MAX || original.abs() == f64::from_bits(1) {
+                    assert_eq!(v, original, "{copied}");
+                }
+            }
+            let copied = plain(&show(f64::MAX));
+            assert_eq!(count(&format!("{copied}/2")), Some(f64::MAX / 2.0));
+            assert_eq!(count("1.797693135e308/2"), None); // rounded token itself is nonfinite
         };
         check();
         crate::lang::english(check);
