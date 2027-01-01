@@ -52,6 +52,14 @@ impl Batch {
         self.push(D2D_RECT_F { left: 0.0, top: -w * 2.1, right: long, bottom: w * 2.1 }, color(c, 1.0), Matrix3x2 { M11: k, M12: s, M21: -s, M22: k, M31: a.0, M32: a.1 });
     }
 
+    #[cfg(test)]
+    pub fn geometry_bits(&self) -> Vec<[u32; 14]> {
+        self.to.iter().zip(&self.ink).zip(&self.lean).map(|((r, c), m)| {
+            [r.left, r.top, r.right, r.bottom, c.r, c.g, c.b, c.a,
+                m.M11, m.M12, m.M21, m.M22, m.M31, m.M32].map(f32::to_bits)
+        }).collect()
+    }
+
     /// Нарисовать всё накопленное одной картинкой. `glow`: свет складывается, как в жизни.
     pub fn flush(&mut self, pic: &ID2D1Bitmap1, glow: bool) {
         let n = self.to.len() as u32;

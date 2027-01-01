@@ -1085,6 +1085,10 @@ pub struct Waves {
     /// Поперечник линии: из его кусочков видеокарта складывает все волны одним вызовом.
     thread: ID2D1Bitmap1,
     batch: Batch,
+    #[cfg(test)]
+    fast: bool,
+    #[cfg(test)]
+    geometry: Option<Vec<[u32; 14]>>,
 }
 
 /// Сколько в море линий.
@@ -1115,14 +1119,20 @@ impl Row {
     /// Высота над точкой `x`. По этой же формуле на волнах стоит питомец.
     /// `hill`: сглаженное место курсора и насколько он сейчас над столом.
     pub fn y(&self, x: f32, t: f32, hill: (f32, f32, f32), taps: &[(f32, f32, f32)]) -> f32 {
+        self.y_with::<true>(x, t, hill, taps)
+    }
+
+    fn y_with<const FAST: bool>(&self, x: f32, t: f32, hill: (f32, f32, f32), taps: &[(f32, f32, f32)]) -> f32 {
         let (u, base) = (self.near, self.base);
         let mut y = base
             + (26.0 + 30.0 * u) * (x * 0.0021 + t * 0.21 + u * 2.6).sin()
             + (13.0 + 12.0 * u) * (x * 0.0052 - t * 0.29 + u * 5.1).sin()
             + 5.0 * (x * 0.0127 + t * 0.52 + u * 9.0).sin();
         // под курсором линии поднимаются холмом
-        let (dx, dy) = ((x - hill.0) / 190.0, (base - hill.1) / 250.0);
-        y -= 76.0 * hill.2 * (-dx * dx - dy * dy).exp();
+        if !FAST || hill.2 != 0.0 {
+            let (dx, dy) = ((x - hill.0) / 190.0, (base - hill.1) / 250.0);
+            y -= 76.0 * hill.2 * (-dx * dx - dy * dy).exp();
+        }
         for &(tx, ty, age) in taps {
             let d = (x - tx).hypot((base - ty) * 1.5);
             let ring = (d - age * 430.0) / 80.0;
@@ -1143,10 +1153,16 @@ impl Waves {
             let c = blend(top, low, soft(y / TALL) * 0.50);
             blend(c, haze, 0.20 * (1.0 - (x - wide * 0.68).hypot((y - 620.0) * 1.6) / 1050.0).clamp(0.0, 1.0).powi(2))
         })?;
-        Ok(Waves { wide, k, tone, sky, thread: thread(p)?, batch: Batch::new(p)? })
+        Ok(Waves { wide, k, tone, sky, thread: thread(p)?, batch: Batch::new(p)?, #[cfg(test)] fast: true, #[cfg(test)] geometry: None })
     }
 
     fn draw(&mut self, kit: &Kit, p: &Paint, t: f32, m: &Mouse, song: &Song) {
+        #[cfg(test)]
+        if !self.fast { return self.draw_with::<false>(kit, p, t, m, song); }
+        self.draw_with::<true>(kit, p, t, m, song);
+    }
+
+    fn draw_with<const FAST: bool>(&mut self, kit: &Kit, p: &Paint, t: f32, m: &Mouse, song: &Song) {
         kit.put(p, &self.sky, self.k, 0.0, 0.0);
         if song.on > 0.01 {
             kit.glow(p, self.wide / 2.0, 640.0, self.wide * 0.55, 420.0, see(self.tone.haze, (0.30 * song.low + 0.16 * song.kick) * song.on));
@@ -1162,12 +1178,15 @@ impl Waves {
             let mut x = -STEP;
             // звук рождается у берега и уходит к горизонту
             let heard = song.reaches(n);
+            let silent = FAST && heard.iter().all(|v| *v == 0.0);
             while x < self.wide + STEP * 2.0 {
-                let up = row.lift(x / self.wide, &heard);
-                let y = row.y(x, t, (m.sx.x, m.sy.x, m.here.x), &m.taps) - up;
+                let up = if silent { 0.0 } else { row.lift(x / self.wide, &heard) };
+                let y = row.y_with::<FAST>(x, t, (m.sx.x, m.sy.x, m.here.x), &m.taps) - up;
                 if let Some(was) = last {
                     // возле курсора и на гребне звука линия светлеет и становится чуть толще
-                    let lit = 0.75 * m.here.x * (1.0 - (x - STEP / 2.0 - m.sx.x).hypot((y + was) / 2.0 - m.sy.x) / REACH).max(0.0);
+                    let lit = if FAST && m.here.x == 0.0 { 0.75 * m.here.x } else {
+                        0.75 * m.here.x * (1.0 - (x - STEP / 2.0 - m.sx.x).hypot((y + was) / 2.0 - m.sy.x) / REACH).max(0.0)
+                    };
                     let high = (up / (58.0 + 50.0 * u)).powi(2).min(1.0) * 0.85 * (0.45 + 0.55 * u);
                     let (a, lean) = ((0.18 + 0.30 * u) * (1.0 - lit) * (1.0 - high), (y - was) / STEP);
                     let c = |i: usize| (light[i] * lit + crest[i] * high + own[i] * a) / (lit + high + a) / 255.0;
@@ -1180,6 +1199,8 @@ impl Waves {
                 x += STEP;
             }
         }
+        #[cfg(test)]
+        if let Some(geometry) = &mut self.geometry { *geometry = self.batch.geometry_bits(); }
         self.batch.flush(&self.thread, false);
         kit.glow(p, m.sx.x, m.sy.x, 300.0, 300.0, see(self.tone.haze, 0.16 * m.here.x));
     }
@@ -1190,6 +1211,10 @@ impl Waves {
 #[cfg(test)]
 #[path = "background_tests.rs"]
 mod background_tests;
+
+#[cfg(test)]
+#[path = "waves_idle_tests.rs"]
+mod waves_idle_tests;
 
 #[cfg(test)]
 #[path = "sky_creation_probe.rs"]
