@@ -15,6 +15,7 @@ $baseline = switch ($Version) {
     '2.19.9' { @{ Version='2.19.8'; Sha='C6B9F73E5344516A81BCC3DD340954B4C26D149C288A7FA7E110E4E817FBDF19' } }
     '2.19.10' { @{ Version='2.19.9'; Sha='B084F8EBCE69B3EB1DA3C77004E3D2287665DFFDC2881392CD64690F3C7763F3' } }
     '2.19.11' { @{ Version='2.19.10'; Sha='C55697F413F49AE4193D6C687D43ACB9B50675A66BBB34B0556A5AD9F75B785D' } }
+    '2.19.12' { @{ Version='2.19.11'; Sha='F6A219C19B9483D04CFA688CF8ADA7A66F4782FC4E743DDEE2CD81A863906DE1' } }
     default { throw 'Review this migration scenario before using another version' }
 }
 $previous = $baseline.Version
@@ -103,6 +104,12 @@ if ($Version -eq '2.19.11') {
         [ordered]@{face=$_;id=$_+1;kind='clock';screen='Synthetic';size=$_%3;x=150;y=150}
     }) + @([ordered]@{face=0;id=7;kind='note';screen='Synthetic';size=0;x=150;y=150})
 }
+if ($Version -eq '2.19.12') {
+    $expected['wid']=$false
+    $expected['wid.list']=@(0..1 | ForEach-Object {
+        [ordered]@{face=$_;id=$_+1;kind='pc';screen='Synthetic';size=$_;x=150;y=150}
+    })
+}
 $expected | ConvertTo-Json -Depth 10 | Set-Content "$data/island.json" -Encoding utf8NoBOM
 @{day=20000; hours=@(1..24); apps=@(@{path='C:\synthetic.exe'; name='Synthetic'; days=@(,@(20000,321))})} | ConvertTo-Json -Depth 10 | Set-Content "$data/hours.json" -Encoding utf8NoBOM
 Add-Type -AssemblyName System.Security
@@ -162,12 +169,19 @@ if ($Version -eq '2.19.11') {
     $profile['wid.list']=$expected['wid.list']
     $profile | ConvertTo-Json -Depth 10 | Set-Content "$data/island.json" -Encoding utf8NoBOM
 }
+if ($Version -eq '2.19.12') {
+    $expected['wid.list']+=@([ordered]@{face=2;id=3;kind='pc';screen='Synthetic';size=2;x=150;y=150})
+    $profile=Get-Content "$data/island.json" -Raw | ConvertFrom-Json -AsHashtable
+    $profile['wid.list']=$expected['wid.list']
+    $profile | ConvertTo-Json -Depth 10 | Set-Content "$data/island.json" -Encoding utf8NoBOM
+}
 $started = Start-Process $exe -PassThru -WindowStyle Hidden
 Stop-Island (Wait-Island $started.Id)
 Assert-Profile $true
 Write-Output "PASS $Version restarted and preserved profile"
 if ($Version -eq '2.19.11') { Write-Output 'PASS all clock faces, legacy note face and next-reminder face survived restart; notes data unchanged' }
 if ($Version -eq '2.19.10') { Write-Output 'PASS legacy clock faces 0-2 and world clock faces 3-5 survived restart' }
+if ($Version -eq '2.19.12') { Write-Output 'PASS legacy Computer faces 0-1 and new network face 2 survived restart' }
 $uninstall = Start-Process "$dir/unins000.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -PassThru -WindowStyle Hidden
 if (!$uninstall.WaitForExit(120000) -or $uninstall.ExitCode -ne 0) { throw 'Uninstall failed' }
 if (Test-Path $exe) { throw 'Executable remains after uninstall' }
