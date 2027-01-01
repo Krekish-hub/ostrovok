@@ -5,6 +5,7 @@ use serde_json::Value;
 use std::sync::OnceLock;
 
 mod study;
+mod fox;
 pub use study::TYPING;
 
 /// Что с этой частью бывает.
@@ -72,6 +73,7 @@ pub struct Pet {
     worn: f64,
     /// Очки и ноутбук: идёт «Фокус».
     study: study::Study,
+    fox: fox::Bow,
 }
 
 /// Сердечко, капля или искра: вылетает и гаснет.
@@ -208,6 +210,7 @@ impl Pet {
         let mut p = Pet {
             id: String::new(), wear: String::new(), parts: Vec::new(), tint: (0, 0), x: still, y: Tw::at(20.0), s: Tw::at(0.375), seen: still, on: false,
             jump: None, blink: None, fidget: None, look: (still, still), joy: 0.0, nap: false, flat: (Tw::at(1.0), Tw::at(1.0)), sway: (0.0, 0.0), puffs: Vec::new(), trick: "", rope: false, rope_next: true, held: false, tilt: still, bite: -9.0, worn: -9.0, study: Default::default(),
+            fox: Default::default(),
         };
         p.dress(id, wear);
         p
@@ -218,6 +221,7 @@ impl Pet {
         if (self.id.as_str(), self.wear.as_str()) == (id, wear) {
             return;
         }
+        if self.id != id { self.fox_reset(); }
         let pet = &all()["pets"][id];
         self.trick = pet["trick"].as_str().unwrap_or("");
         if self.id != id {
@@ -240,6 +244,7 @@ impl Pet {
 
     /// Садится на место `at` размером `side`. None: места нет, ныряет вниз.
     pub fn sit(&mut self, now: f64, at: Option<(f32, f32, f32)>, calm: bool) {
+        if at.is_none() { self.fox_stop(); }
         let was = self.on;
         (self.on, self.held) = (at.is_some(), false);
         if !self.on && self.rope {
@@ -266,6 +271,7 @@ impl Pet {
 
     /// Взяли в руки: замирает там, где был. Возвращает это место.
     pub fn lift(&mut self, now: f64) -> (f32, f32) {
+        self.fox_stop();
         (self.held, self.jump) = (true, None);
         self.rope = false;
         let at = (self.x.x(now), self.y.x(now));
@@ -280,6 +286,7 @@ impl Pet {
 
     /// Угощение долетит в `at`: к этому времени рот открыт.
     pub fn eat(&mut self, at: f64) {
+        self.fox_stop();
         self.bite = at;
     }
 
@@ -322,6 +329,7 @@ impl Pet {
 
     fn act(&mut self, now: f64, long: f32, how: Bez, keys: Vec<(f32, Pose, Bez)>) {
         self.rope = false;
+        self.fox_clear();
         self.jump = self.on.then_some(Act { keys, at: now, long, how });
     }
 
@@ -344,6 +352,7 @@ impl Pet {
     }
 
     pub fn sleep(&mut self, now: f64, on: bool) {
+        if on { self.fox_stop(); }
         self.nap = on;
         if on && self.rope {
             self.jump = None;
@@ -446,6 +455,7 @@ impl Pet {
                 return;
             }
         }
+        if self.fox_show(now) { return; }
         const HOW: Bez = [0.3, 0.9, 0.4, 1.0];
         let (p, trick) = (pose, self.trick);
         let mut go = |long: f32, how: Bez, keys: &[(f32, Pose)]| self.act(now, long, how, keys.iter().map(|k| (k.0, k.1, LINE)).collect());
@@ -515,6 +525,7 @@ impl Pet {
     pub fn busy(&mut self, now: f64) -> bool {
         let over = |a: &Option<Act>| a.as_ref().is_some_and(|a| now >= a.at + a.long as f64);
         if over(&self.jump) {
+            self.fox_clear();
             self.rope = false;
             self.jump = None;
         }
@@ -552,7 +563,8 @@ impl Pet {
         p.push(FEET, (self.flat.0.x(now), self.flat.1.x(now)), (0.0, 0.0));
         p.push(FEET, (1.0, 1.0), (0.0, -self.sway.0));
         p.spin(FEET, self.sway.1);
-        let joy = now < self.joy;
+        let fox = self.fox_frame(now);
+        let joy = now < self.joy || fox.is_some_and(|(_, smile)| smile);
         // моргание в четыре ступеньки туда и обратно
         let lid = self.blink.map_or(1.0, |(at, _)| {
             let t = ((now - at) / 0.19).fract() as f32 * 2.0;
@@ -586,6 +598,7 @@ impl Pet {
                 continue;
             }
             let turn = match part.kind {
+                Kind::Wag if fox.is_some() => fox.map(|(turn, _)| turn),
                 Kind::Wag => wave(0.42, 0).map(|t| {
                     let k = t * 3.0;
                     let (a, b) = [(0.0, -16.0), (-16.0, 12.0), (12.0, 0.0)][(k as usize).min(2)];
