@@ -74,7 +74,7 @@ const APPS: &str = "Q4 4 6.500 6.500 2Q13.500 4 6.500 6.500 2Q4 13.500 6.500 6.5
 const FRESH: &str = "M19 12a7 7 0 1 1-2-4.900L19.500 9.500M19.500 5v4.500H15";
 pub(super) const NEXT: &str = "M9.500 6l6 6-6 6";
 
-static KNOBS: [Knob; 55] = [
+static KNOBS: [Knob; 56] = [
     // первая страница: разделы, а под ними то, что ни к какому разделу не относится
     knob("to", Tab::Settings, L("Вид", "Look"), NONE, "внешний вид|тема|оформление|цвет|appearance|theme|style", Go(Tab::Look, BRUSH, 0x6ea8ffff, |i| {
         let form = if i.look.notch { t!("Вырез", "Notch") } else { t!("Капсула", "Capsule") };
@@ -175,6 +175,7 @@ static KNOBS: [Knob; 55] = [
         let (t, new) = i.update_label();
         (if t == options::UPDATES.t() { t!("Проверить", "Check").into() } else { t }, new)
     })),
+    knob("to", Tab::Report, L("История улучшений", "Release history"), L("Что нового в каждой версии", "What changed in each version"), "что нового|история версий|список изменений|нововведения|changelog|release notes|what is new", Go(Tab::History, "", 0, |_| (String::new(), false))),
     Knob { seen: |i| i.opts.can, ..knob("share", Tab::Report, L("Отправлять отчёт автору", "Send reports to the author"), L("Раз в день и не во время игры", "Once a day and never while you play"), "телеметрия|статистика|ошибки|telemetry|statistics|errors", Flip(|i| i.flag("share", false))) },
     Knob { seen: |i| i.opts.can && i.flag("share", false), ..knob("more", Tab::Report, L("Подробный отчёт", "Detailed report"), L("Ещё и USB, экраны, нажатия на островок", "Also USB, displays, clicks on the island"), "телеметрия|telemetry", Flip(|i| i.flag("share-more", false))) },
     knob("report", Tab::Report, L("Отчёт файлом", "Report as a file"), L("Железо, плавность, нагрузка, сбои", "Hardware, smoothness, load, crashes"), "журнал|ошибка|сбой|поддержка|log|error|crash|support", Push(|i| {
