@@ -74,7 +74,7 @@ const APPS: &str = "Q4 4 6.500 6.500 2Q13.500 4 6.500 6.500 2Q4 13.500 6.500 6.5
 const FRESH: &str = "M19 12a7 7 0 1 1-2-4.900L19.500 9.500M19.500 5v4.500H15";
 pub(super) const NEXT: &str = "M9.500 6l6 6-6 6";
 
-static KNOBS: [Knob; 56] = [
+static KNOBS: [Knob; 57] = [
     // первая страница: разделы, а под ними то, что ни к какому разделу не относится
     knob("to", Tab::Settings, L("Вид", "Look"), NONE, "внешний вид|тема|оформление|цвет|appearance|theme|style", Go(Tab::Look, BRUSH, 0x6ea8ffff, |i| {
         let form = if i.look.notch { t!("Вырез", "Notch") } else { t!("Капсула", "Capsule") };
@@ -160,6 +160,7 @@ static KNOBS: [Knob; 56] = [
     Knob { seen: docked, ..knob("paint", Tab::Dock, L("Цвет значков", "Icon colors"), L("Одинаковые, как на телефоне", "Matching, like on a phone"), "тема значков|одноцветные|прозрачные|стекло|айфон|monochrome|tinted|clear|glass|iphone", Pick(&[L("Свои", "Own"), L("Один", "Single"), L("Стекло", "Glass")], |i| i.paint_at())) },
     Knob { seen: docked, ..knob("tray", Tab::Dock, L("Программы в фоне", "Background apps"), L("За стрелкой у часов", "Behind the arrow by the clock"), "трей|значки у часов|tray|hidden icons", Pick(&[L("Стрелка", "Arrow"), L("В доке", "In the dock")], |i| (i.whole("dock")["tray"] == "dock") as usize)) },
     Knob { seen: docked, ..knob("live", Tab::Dock, L("Метки на значках", "Badges on icons"), L("Счётчики и ход загрузки", "Counters and download progress"), "непрочитанные|число|unread|progress", Flip(|i| i.whole("dock")["live"] != false)) },
+    Knob { seen: docked, ..knob("contrast-marks", Tab::Dock, L("Контрастные индикаторы окон", "Contrast window markers"), L("Крупнее и с чётким контуром", "Larger, with a clear outline"), "контраст|индикаторы|активное окно|свернутые окна|contrast|accessibility|window markers|running apps", Flip(|i| i.whole("dock")["contrast-marks"] == true)) },
     Knob { seen: docked, ..knob("load", Tab::Dock, L("Папка «Загрузки» в доке", "Downloads in the dock"), NONE, "скачанное|папки в доке|folder", Flip(|i| i.stacks().iter().any(|k| k == options::LOADS))) },
     // снег только с середины декабря до середины января
     Knob { seen: |i| docked(i) && snowy(&i.time()), ..knob("snow", Tab::Dock, L("Снег на доке", "Snow on the dock"), NONE, "новый год|гирлянда|праздник|зима|christmas|lights|winter", Flip(|i| i.whole("dock")["snow"] != false)) },
@@ -770,6 +771,8 @@ mod tests {
     #[test]
     fn finding() {
         let mut i = isle(json!({"bar": "dock"}));
+        assert!(typed(&mut i, "контрастные индикаторы окон").contains(&"Контрастные индикаторы окон"));
+        crate::lang::english(|| { assert!(typed(&mut i, "contrast window markers").contains(&"Contrast window markers")); });
         for (q, want) in [("размер", "Размер"), ("size", "Размер"), ("ширина", "Ширина в покое"), ("width", "Ширина в покое"), ("hfpvth", "Размер"), ("вырез", "Форма"), ("автозапуск", "Запускать вместе с Windows"), ("язык", "Язык"), ("language", "Язык"), ("погода", "Погода"), ("помодоро", "Фокус"),
             ("отчёт", "Отчёт файлом"), ("обновления", "Обновления и отчёты"), ("пуск", "Клавиша Win открывает наш «Пуск»"), ("скрыть островок", "В покое"), ("капелька", "В покое"), ("стекло", "Цвет островка"), ("снег", "Снег на доке"), ("выход", "Выключить островок"), ("обои", "Обои"), ("температура", "Кружки")] {
             assert_eq!(typed(&mut i, q).first(), Some(&want), "{q}: {:?}", typed(&mut i, q));

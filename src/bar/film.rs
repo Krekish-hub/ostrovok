@@ -74,6 +74,60 @@ fn marks() {
     }
 }
 
+
+// Native Dock rendering: five window states, three standard sizes and two DPI scales.
+#[test]
+fn contrast_window_markers_native() {
+    for (n, scale) in [(0, 1.0), (1, 1.0), (2, 1.5)] {
+        let spot = Spot { x: 0, y: 0, w: 1280, h: 800, scale, covered: false };
+        let draw = |contrast: Option<bool>| {
+            let mut dock = json!({"tools": true, "size": n, "snow": false, "grow": 0, "stacks": []});
+            if let Some(on) = contrast { dock["contrast-marks"] = json!(on); }
+            let mut v = View::new(HWND::default(), spot, json!({"t":"keep", "pins":["a","b","c","d","e"], "look":{}, "dock":dock, "tint":null}), Box::new(|_| {}), true);
+            assert_eq!(v.contrast_marks, contrast == Some(true));
+            let (k, px) = (v.unit(), v.size());
+            // Mirror seat() sizing without ever touching a real HWND.
+            (v.w, v.tall) = (px.0 as f32 / k, px.1 as f32 / k);
+            v.p = Some(Paint::off((px.0 as f32 / k, px.1 as f32 / k), k).expect("native Dock renderer"));
+            v.fixed = Moment::of("2026-12-25T14:05:00");
+            v.heard(json!({"t":"names", "map":{"a":"Active", "b":"Visible", "c":"Minimized", "d":"Background", "e":"Pinned"}}));
+            let win = |h, key, min| json!({"h":h, "title":key, "key":key, "name":key, "min":min});
+            v.heard(json!({"t":"run", "list":[win(1,"a",false),win(2,"b",false),win(3,"c",true)], "alive":["a","b","c","d"], "ours":["a","b","c","d"], "tray":[], "front":1, "lang":"EN"}));
+            (v.up, v.slide) = (true, Glide::at(1.0));
+            let now = Instant::now();
+            for _ in 0..40 { v.step(now, 0.05); }
+            let states = ["a","b","c","d","e"].map(|key| {
+                let i = v.item(key).unwrap();
+                (i.long(), i.back, i.run, i.dot.x > 0.99)
+            });
+            assert_eq!(states, [(AHEAD,false,true,true),(OPEN,false,true,true),(SMALL,false,true,true),(SMALL,true,false,true),(SMALL,false,false,false)]);
+            v.draw(now).expect("draw native Dock indicators");
+            let pos = ["a","b","c","d","e"].map(|key| (v.item(key).unwrap().x * k).round() as usize);
+            let p = v.p.as_ref().unwrap();
+            let name = match contrast { None => "legacy", Some(false) => "off", Some(true) => "contrast" };
+            p.dump(&format!("dock-markers-{n}-{name}"));
+            (p.dots(), pos, (v.w * k) as usize, (v.tall * k) as usize, k)
+        };
+        let (legacy, pos, width, tall, k) = draw(None);
+        let (off, off_pos, _, _, _) = draw(Some(false));
+        let (on, on_pos, _, _, _) = draw(Some(true));
+        assert_eq!(pos, off_pos);
+        assert_eq!(pos, on_pos);
+        assert_eq!(legacy, off, "explicit off is pixel identical to old profiles");
+        // Compare only pixels around the actual five markers. The pinned app is
+        // never given a mark, and the icon/animation geometry above is unchanged.
+        let top = tall.saturating_sub((21.0 * k).ceil() as usize);
+        let bottom = tall.saturating_sub((6.0 * k).floor() as usize);
+        let half = (19.0 * k).ceil() as usize;
+        let delta = |x: usize| (top..bottom).map(|row| {
+            let range = row * width + x - half..row * width + x + half;
+            legacy[range.clone()].iter().zip(&on[range]).filter(|(a,b)| a != b).count()
+        }).sum::<usize>();
+        for x in &pos[..4] { assert!(delta(*x) > 0, "visible marker must change"); }
+        assert_eq!(delta(pos[4]), 0, "stopped pinned app has no mark");
+        assert_eq!(legacy[..top * width], on[..top * width], "icons above the marker band stay pixel identical");
+    }
+}
 /// Значки одним цветом и на стекле: просим их заново, а новые проявляются поверх прежних.
 #[test]
 fn paints() {
