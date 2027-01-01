@@ -190,6 +190,50 @@ try {
  $hidden=Wait-Widget 'hidden again' { param($s,$t) !$t.shown -and !$t.cover_old -and !$s.asleep }
  Send-Widget @{do='blind';ids=@()}
  $null=Wait-Draw ($hidden['count'][1])
+ # Exercise the actual widget worker with new and legacy clock faces, all sizes.
+ function Wait-Clocks([int]$Offset,[int]$Previous) {
+  $until=$timer.ElapsedMilliseconds+10000
+  do {
+   $state=Read-Widget
+   $tiles=@($state.tiles | Where-Object { !$_.gone })
+   $ok=$tiles.Count -eq 3 -and !$state.asleep -and $state.gear -and $state['count'][1] -ge $Previous+3
+   foreach ($tile in $tiles) {
+    $ok=$ok -and $tile.kind -ceq 'clock' -and $tile.shown -and $tile.sheet -and $tile.face -eq (($tile.id-1+$Offset)%6) -and $tile.size -eq ($tile.id-1)
+   }
+   if ($ok) { Write-Host "PASS clock face offset=$Offset (modulo six), three sizes"; return $state }
+   Start-Sleep -Milliseconds 40
+  } while ($timer.ElapsedMilliseconds -lt $until)
+  throw "Clock faces $Offset did not render"
+ }
+ foreach ($offset in @(3,0)) {
+  $before=Read-Widget
+  $list=@(1..3 | ForEach-Object { @{id=$_;kind='clock';face=$_-1+$offset;size=$_-1;screen='A';x=80+($_-1)*350;y=100} })
+  Send-Widget @{on=$true;list=$list}
+  $drawn=Wait-Clocks $offset ($before['count'][1])
+  Send-Widget @{do='covered';v=$true}
+  $until=$timer.ElapsedMilliseconds+5000
+  do { $sleep=Read-Widget; if ($sleep.asleep -and !$sleep.gear) {break}; Start-Sleep -Milliseconds 40 } while ($timer.ElapsedMilliseconds -lt $until)
+  if (!$sleep.asleep -or $sleep.gear) { throw 'Clock worker did not release graphics for sleep' }
+  Send-Widget @{do='covered';v=$false}
+  $null=Wait-Clocks $offset ($sleep['count'][1])
+ }
+ # Use the same face button/hit handling as the user, then verify wraparound.
+ Send-Widget @{do='right'}
+ $until=$timer.ElapsedMilliseconds+10000
+ do {
+  $state=Read-Widget
+  $ready=$state.edit -and @($state.tiles | Where-Object { !$_.gone }).Count -eq 3
+  foreach ($tile in $state.tiles) { $ready=$ready -and @($tile.hits | Where-Object { $_[0] -ceq 'face' }).Count -eq 1 }
+  if ($ready) {break}
+  Start-Sleep -Milliseconds 40
+ } while ($timer.ElapsedMilliseconds -lt $until)
+ if (!$ready) {throw 'Clock face edit controls did not appear'}
+ foreach ($step in 1..6) {
+  $before=Read-Widget
+  foreach ($id in 1..3) { Send-Widget @{do='tap';id=$id;key='face';n=0} }
+  $null=Wait-Clocks ($step%6) ($before['count'][1])
+ }
+ Write-Host 'PASS actual clock face button cycles all six looks and wraps'
  Send-Widget @{do='quit'}
  if (!$worker.WaitForExit(8000) -or $worker.ExitCode -ne 0) { throw 'Worker did not exit cleanly' }
  Write-Host 'PASS isolated widget worker shutdown'

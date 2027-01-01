@@ -107,6 +107,38 @@ mod world_tests {
     use windows::Win32::Foundation::SYSTEMTIME;
 
     #[test]
+    fn exact_dst_boundaries_2026() {
+        let mut cache = WorldCache::default();
+        // London and New York are the first cities of groups 0 and 2.
+        for (group, month, day, hour, before, after) in [
+            (0, 3, 29, 1, (0, 59), (2, 0)),
+            (0, 10, 25, 1, (1, 59), (1, 0)),
+            (2, 3, 8, 7, (1, 59), (3, 0)),
+            (2, 11, 1, 6, (1, 59), (1, 0)),
+        ] {
+            let at = SYSTEMTIME { wYear: 2026, wMonth: month, wDay: day, wHour: hour, ..Default::default() };
+            let prev = SYSTEMTIME { wHour: hour - 1, wMinute: 59, ..at };
+            assert_eq!(cache.get(prev, group)[0], Some(before), "before {month}/{day}");
+            assert_eq!(cache.get(at, group)[0], Some(after), "at {month}/{day}");
+        }
+    }
+
+    #[test]
+    fn utc_year_rollover_and_same_minute_on_different_dates() {
+        let mut cache = WorldCache::default();
+        let utc = |year, month, day, hour, minute| SYSTEMTIME {
+            wYear: year, wMonth: month, wDay: day, wHour: hour, wMinute: minute, ..Default::default()
+        };
+        assert_eq!(cache.get(utc(2026, 12, 31, 23, 59), 0), [Some((23, 59)), Some((2, 59)), Some((8, 59))]);
+        assert_eq!(cache.get(utc(2027, 1, 1, 0, 0), 0), [Some((0, 0)), Some((3, 0)), Some((9, 0))]);
+
+        // London changes on March 29 in 2026 and March 28 in 2027.
+        assert_eq!(cache.get(utc(2026, 3, 29, 1, 0), 0)[0], Some((2, 0)));
+        assert_eq!(cache.get(utc(2026, 3, 28, 1, 0), 0)[0], Some((1, 0)));
+        assert_eq!(cache.get(utc(2027, 3, 28, 1, 0), 0)[0], Some((2, 0)));
+    }
+
+    #[test]
     fn world_cache_seasons_and_selection() {
         let mut cache = WorldCache::default();
         let mut utc = SYSTEMTIME { wYear: 2026, wMonth: 1, wDay: 15, wHour: 12, wMinute: 0, ..Default::default() };

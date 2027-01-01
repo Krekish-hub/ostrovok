@@ -13,6 +13,7 @@ $baseline = switch ($Version) {
     '2.19.7' { @{ Version='2.19.6'; Sha='BEEF6DB8A958CFBF758CBCA56932B2184B1DD6907EFF613A6A083B44D990CE6E' } }
     '2.19.8' { @{ Version='2.19.7'; Sha='E3340000A9589E9E3EBDD87988C74E54325FB25CB8C8920722815579CA610890' } }
     '2.19.9' { @{ Version='2.19.8'; Sha='C6B9F73E5344516A81BCC3DD340954B4C26D149C288A7FA7E110E4E817FBDF19' } }
+    '2.19.10' { @{ Version='2.19.9'; Sha='B084F8EBCE69B3EB1DA3C77004E3D2287665DFFDC2881392CD64690F3C7763F3' } }
     default { throw 'Review this migration scenario before using another version' }
 }
 $previous = $baseline.Version
@@ -88,6 +89,12 @@ $expected = @{
     'part.cells'=$false; 'part.notes'=$false; 'part.shelf'=$false; 'part.files'=$false; 'part.tasks'=$false
     'migration.canary'='synthetic-profile-2.19.2'
 }
+if ($Version -eq '2.19.10') {
+    $expected['wid'] = $false
+    $expected['wid.list'] = @(0..2 | ForEach-Object {
+        [ordered]@{face=$_;id=$_+1;kind='clock';screen='Synthetic';size=$_;x=150;y=150}
+    })
+}
 $expected | ConvertTo-Json -Depth 10 | Set-Content "$data/island.json" -Encoding utf8NoBOM
 @{day=20000; hours=@(1..24); apps=@(@{path='C:\synthetic.exe'; name='Synthetic'; days=@(,@(20000,321))})} | ConvertTo-Json -Depth 10 | Set-Content "$data/hours.json" -Encoding utf8NoBOM
 Add-Type -AssemblyName System.Security
@@ -128,10 +135,20 @@ Stop-Island $after
 Assert-Profile $true
 if (Get-ItemProperty $runKey -Name Ostrovok -ErrorAction SilentlyContinue) { throw 'Update enabled autostart' }
 Write-Output "PASS running $previous updated to $Version and preserved profile and disabled autostart"
+# Preserve all old clock faces first, then persist each new world face on restart.
+if ($Version -eq '2.19.10') {
+    $expected['wid.list'] += @(3..5 | ForEach-Object {
+        [ordered]@{face=$_;id=$_+1;kind='clock';screen='Synthetic';size=$_-3;x=150;y=150}
+    })
+    $profile = Get-Content "$data/island.json" -Raw | ConvertFrom-Json -AsHashtable
+    $profile['wid.list'] = $expected['wid.list']
+    $profile | ConvertTo-Json -Depth 10 | Set-Content "$data/island.json" -Encoding utf8NoBOM
+}
 $started = Start-Process $exe -PassThru -WindowStyle Hidden
 Stop-Island (Wait-Island $started.Id)
 Assert-Profile $true
 Write-Output "PASS $Version restarted and preserved profile"
+if ($Version -eq '2.19.10') { Write-Output 'PASS legacy clock faces 0-2 and world clock faces 3-5 survived restart' }
 $uninstall = Start-Process "$dir/unins000.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -PassThru -WindowStyle Hidden
 if (!$uninstall.WaitForExit(120000) -or $uninstall.ExitCode -ne 0) { throw 'Uninstall failed' }
 if (Test-Path $exe) { throw 'Executable remains after uninstall' }
