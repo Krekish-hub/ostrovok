@@ -261,6 +261,20 @@ mod tests {
     }
 
     #[test]
+    fn reminder_input_limits_and_sparse_updates() {
+        let mut f = Feed::default();
+        assert_eq!(f.heard(&json!({"t":"wid","reminder":{"text":"a".repeat(200),"at":120}}),0.0),bit(Kind::Note));
+        assert_eq!(f.reminder.as_ref().unwrap().text.chars().count(),160);
+        f.heard(&json!({"t":"wid","notes":[]}),0.0);
+        assert_eq!(f.reminder.as_ref().unwrap().at,120);
+        for invalid in [json!({"text":"A","at":250_000_000_001i64}),json!({"text":" ","at":120}),json!({"text":"A","at":"120"}),Value::Null] {
+            f.heard(&json!({"t":"wid","reminder":{"text":"A","at":120}}),0.0);
+            assert_eq!(f.heard(&json!({"t":"wid","reminder":invalid}),0.0),bit(Kind::Note));
+            assert!(f.reminder.is_none());
+        }
+    }
+
+    #[test]
     fn listens() {
         let mut f = Feed::default();
         let song = |on: bool| json!({"t": "media", "title": "A", "artist": "B", "playing": on, "pos": 10, "at": 0, "dur": 100});

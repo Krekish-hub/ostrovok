@@ -36,8 +36,24 @@ pub fn listen() {
     }
 }
 
+// Каждый успешный вызов, включая S_FALSE, завершаем на том же потоке.
+struct ComGuard(std::marker::PhantomData<std::rc::Rc<()>>);
+
+impl ComGuard {
+    fn mta() -> Result<Self> {
+        unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.ok()?;
+        Ok(Self(std::marker::PhantomData))
+    }
+}
+
+impl Drop for ComGuard {
+    fn drop(&mut self) {
+        unsafe { CoUninitialize() };
+    }
+}
+
 unsafe fn hear() -> Result<()> {
-    let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+    let _com = ComGuard::mta()?;
     let all: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
     let name = || -> Result<String> {
         let id = all.GetDefaultAudioEndpoint(eRender, eConsole)?.GetId()?;
@@ -104,6 +120,8 @@ struct Fft {
     cut: [(usize, usize); BANDS],
     /// Самое громкое за последнее время: тихая музыка видна так же, как громкая.
     peak: f32,
+    scratch: Vec<(f32, f32)>,
+    reverse: Vec<usize>,
 }
 
 impl Fft {
@@ -120,12 +138,17 @@ impl Fft {
             turn: (0..N / 2).map(|n| (TAU * n as f32 / N as f32).sin_cos()).map(|(s, c)| (c, -s)).collect(),
             cut,
             peak: 0.5,
+            scratch: vec![(0.0, 0.0); N],
+            reverse: (0..N).map(|n| n.reverse_bits() >> (usize::BITS - N.trailing_zeros())).collect(),
         }
     }
 
     /// Сила каждой полосы от 0 до 1. `at`: где в кольце самый старый отсчёт.
     fn bands(&mut self, ring: &[f32], at: usize) -> Bands {
-        let mut z: Vec<(f32, f32)> = (0..N).map(|n| (ring[(at + (n.reverse_bits() >> (usize::BITS - N.trailing_zeros()))) % N] * self.edge[n.reverse_bits() >> (usize::BITS - N.trailing_zeros())], 0.0)).collect();
+        let z = &mut self.scratch;
+        for (v, &i) in z.iter_mut().zip(&self.reverse) {
+            *v = (ring[(at + i) % N] * self.edge[i], 0.0);
+        }
         let mut half = 1;
         while half < N {
             let step = N / 2 / half;
@@ -256,6 +279,10 @@ pub fn demo(t: f32) -> Bands {
         (v + 0.05 * (x * 1.7 + t * 9.0).sin().abs()).clamp(0.0, 1.0)
     })
 }
+
+#[cfg(test)]
+#[path = "ear_checks.rs"]
+mod ear_checks;
 
 #[cfg(test)]
 mod tests {

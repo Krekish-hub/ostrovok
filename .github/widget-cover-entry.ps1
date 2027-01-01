@@ -234,6 +234,56 @@ try {
   $null=Wait-Clocks ($step%6) ($before['count'][1])
  }
  Write-Host 'PASS actual clock face button cycles all six looks and wraps'
+ # Reminder rendering uses the same note face button and sparse feed as the app.
+ function Wait-Notes([int]$Face,[int]$Previous,[bool]$HasReminder,[long]$At=0) {
+  $until=$timer.ElapsedMilliseconds+10000
+  do {
+   $state=Read-Widget
+   $tiles=@($state.tiles | Where-Object { !$_.gone })
+   $ok=$tiles.Count -eq 3 -and !$state.asleep -and $state.gear -and $state.notes -eq 2 -and $state['count'][1] -ge $Previous+3
+   foreach ($tile in $tiles) { $ok=$ok -and $tile.kind -ceq 'note' -and $tile.face -eq $Face -and $tile.shown -and $tile.sheet }
+   if ($HasReminder) { $ok=$ok -and $null -ne $state.reminder -and $state.reminder.at -eq $At -and $state.reminder.chars -eq 26 }
+   else { $ok=$ok -and $null -eq $state.reminder }
+   if ($ok) { Write-Host "PASS note face=$Face reminder=$HasReminder rendered in three sizes";return $state }
+   Start-Sleep -Milliseconds 40
+  } while ($timer.ElapsedMilliseconds -lt $until)
+  throw 'Reminder widget did not render expected state'
+ }
+ $before=Read-Widget
+ Send-Widget @{do='time';v='2026-05-14T10:09:00'}
+ Send-Widget @{do='feed';m=@{t='wid';off=@();notes=@(@{id=1;text='Synthetic note';done=$false},@{id=2;text='Synthetic done';done=$true});reminder=$null}}
+ Send-Widget @{on=$true;list=@(1..3 | ForEach-Object { @{id=$_;kind='note';face=0;size=$_-1;screen='A';x=80+($_-1)*350;y=100} })}
+ $legacy=Wait-Notes 0 ($before['count'][1]) $false
+ $until=$timer.ElapsedMilliseconds+10000
+ do {
+  $state=Read-Widget;$ready=$state.edit
+  foreach($tile in $state.tiles){$ready=$ready -and @($tile.hits|Where-Object{$_[0] -ceq 'face'}).Count -eq 1}
+  if($ready){break};Start-Sleep -Milliseconds 40
+ } while($timer.ElapsedMilliseconds -lt $until)
+ if(!$ready){throw 'Note face controls missing'}
+ foreach($id in 1..3){Send-Widget @{do='tap';id=$id;key='face';n=0}}
+ $empty=Wait-Notes 1 ($legacy['count'][1]) $false
+ $due=[DateTimeOffset]::new(2026,5,14,10,14,0,[TimeSpan]::Zero).ToUnixTimeSeconds()
+ Send-Widget @{do='feed';m=@{t='wid';reminder=@{text='Synthetic nearest reminder';at=$due}}}
+ $nearest=Wait-Notes 1 ($empty['count'][1]) $true $due
+ Send-Widget @{do='time';v='2026-05-14T10:12:00'}
+ $minute=Wait-Notes 1 ($nearest['count'][1]) $true $due
+ Write-Host 'PASS reminder minute change repaints without a new feed'
+ Send-Widget @{do='feed';m=@{t='wid';reminder=$null}}
+ $empty=Wait-Notes 1 ($minute['count'][1]) $false
+ $past=$due-900
+ Send-Widget @{do='feed';m=@{t='wid';reminder=@{text='Synthetic nearest reminder';at=$past}}}
+ $overdue=Wait-Notes 1 ($empty['count'][1]) $true $past
+ Send-Widget @{do='covered';v=$true};$until=$timer.ElapsedMilliseconds+5000
+ do{$sleep=Read-Widget;if($sleep.asleep -and !$sleep.gear){break};Start-Sleep -Milliseconds 40}while($timer.ElapsedMilliseconds -lt $until)
+ if(!$sleep.asleep -or $sleep.gear){throw 'Reminder sleep failed'}
+ Send-Widget @{do='covered';v=$false}
+ $awake=Wait-Notes 1 ($sleep['count'][1]) $true $past
+ foreach($id in 1..3){Send-Widget @{do='tap';id=$id;key='face';n=0}}
+ $legacy=Wait-Notes 0 ($awake['count'][1]) $true $past
+ Send-Widget @{do='feed';m=@{t='wid';reminder=$null}}
+ $null=Wait-Notes 0 ($legacy['count'][1]) $false
+ Write-Host 'PASS reminder empty/due/clear/sleep states and legacy face wrap; original notes preserved'
  Send-Widget @{do='quit'}
  if (!$worker.WaitForExit(8000) -or $worker.ExitCode -ne 0) { throw 'Worker did not exit cleanly' }
  Write-Host 'PASS isolated widget worker shutdown'

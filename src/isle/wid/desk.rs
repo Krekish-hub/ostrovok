@@ -1885,7 +1885,7 @@ impl Desk {
         }).collect();
         let all = json!({"tiles": tiles, "count": self.count, "sent": self.sent, "edit": self.edit.is_some(), "asleep": self.asleep, "gear": self.gear.is_some(), "paints": self.gear.as_ref().map_or(0, |g| g.paints.len()), "sheets": self.gear.as_ref().map_or(0, |g| g.pile.count.get()), "moving": self.moving,
             "wants": [self.wants.0, self.wants.1], "nest": self.carry.as_ref().and_then(|c| c.to.as_ref()).map(|t| json!([t.0.name, t.1 .0, t.1 .1])), "root": [self.root.0, self.root.1], "light": self.light, "scene": rect(self.h), "wait": self.wait(),
-            "load": self.feed.load, "timer": self.feed.timer.is_some(), "notes": self.feed.notes.len(), "aside": on_desk(under(self.root.0 + 3, self.root.1 + 3)),
+            "load": self.feed.load, "timer": self.feed.timer.is_some(), "notes": self.feed.notes.len(), "reminder": self.feed.reminder.as_ref().map(|n| json!({"at": n.at, "chars": n.text.chars().count()})), "aside": on_desk(under(self.root.0 + 3, self.root.1 + 3)),
             "visible": unsafe { IsWindowVisible(self.h).as_bool() }, "clicks": unsafe { GetWindowLongPtrW(self.h, GWL_EXSTYLE) } & WS_EX_TRANSPARENT.0 as isize == 0, "songs": self.feed.song.as_ref().map(|s| s.place(unix()))});
         let _ = std::fs::write(to, all.to_string());
     }

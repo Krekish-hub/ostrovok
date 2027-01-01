@@ -405,6 +405,29 @@ mod tests {
     }
 
     #[test]
+    fn reminder_privacy_limits_and_hidden_rows() {
+        let (mut i, log) = isle(json!({"wid":true,"jot":true,"wid.list":[slot(1,"note")]}));
+        i.wid_hello();
+        assert!(asked(&log).iter().all(|v| v.get("reminder").is_none()));
+        let now = super::super::super::launch::when::secs(&i.time());
+        let text = format!("target {}", "x".repeat(200));
+        assert!(i.jot_put(crate::jot::Note { text:text.clone(), at:Some(now+300), ..Default::default() }, 0.0));
+        for n in 0..NOTES+2 {
+            assert!(i.jot_put(crate::jot::Note { text:format!("plain {n}"), ..Default::default() }, 0.0));
+        }
+        assert!(i.jot_brief(NOTES).as_array().unwrap().iter().all(|n| !n["text"].as_str().unwrap().starts_with("target ")));
+        assert!(asked(&log).iter().all(|v| v.get("reminder").is_none()), "legacy face must not receive extra reminder data");
+        let mut face = slot(1,"note"); face["face"] = json!(1);
+        i.heard(&json!({"t":"cards","list":[face]}));
+        assert_eq!(i.jot_next_reminder()["text"].as_str().unwrap().chars().count(), 160);
+        assert!(asked(&log).iter().any(|v| v["reminder"]["at"] == now+300));
+        i.store("jot", json!(false));
+        i.wid_scene();
+        assert!(i.jot_next_reminder().is_null());
+        assert!(asked(&log).iter().any(|v| v.get("reminder") == Some(&Value::Null)));
+    }
+
+    #[test]
     fn telling() {
         let (mut i, log) = isle(json!({"wid": true, "jot": true, "wid.list": [slot(1, "clock")]}));
         i.wid_hello();
