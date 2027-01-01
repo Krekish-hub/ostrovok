@@ -178,20 +178,41 @@ fn monitor(window: &Window) -> Option<(Area, bool)> {
     areas.get(n).map(|a| (*a, covered))
 }
 
+/// Привязка во время явного перетаскивания: номера экранов могли смениться со времени сохранения.
+#[derive(Default)]
+struct DragPanel {
+    started: bool,
+}
+
+impl DragPanel {
+    fn pick(&mut self, was: &str, target: &str, end: bool, read: impl FnOnce(&str) -> String) -> Option<String> {
+        let refresh = !self.started || end || was != target;
+        self.started = !end;
+        refresh.then(|| read(target))
+    }
+
+    fn missed(&mut self, end: bool) {
+        if end { self.started = false; }
+    }
+}
+
 /// Островок тянут мышью: ставит его под курсор, хоть на другой экран.
-fn drag(window: &Window, grab: f64) {
+fn drag(window: &Window, grab: f64, end: bool, binding: &mut DragPanel) {
     let mut c = Default::default();
     if unsafe { windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut c) }.is_err() {
+        binding.missed(end);
         return;
     }
     let all = screens(window);
     let areas: Vec<_> = all.iter().map(|(_, a)| *a).collect();
     if let Some((n, shift)) = settle(&areas, (c.x, c.y), grab) {
         let was = std::mem::replace(&mut *SCREEN.lock().unwrap(), all[n].0.clone());
-        if was != all[n].0 {
-            *PANEL.lock().unwrap() = sys::panel(&all[n].0);
+        if let Some(panel) = binding.pick(&was, &all[n].0, end, sys::panel) {
+            *PANEL.lock().unwrap() = panel;
         }
         SHIFT.store(shift, Ordering::Relaxed);
+    } else {
+        binding.missed(end);
     }
 }
 
@@ -378,6 +399,7 @@ fn main() {
     let mut meter = false; // островок показывает полоски музыки
     let mut beat = false; // под неё танцует питомец
     let mut fullscreen = false;
+    let mut drag_panel = DragPanel::default();
     // громкость и яркость для быстрых настроек панели: их открывают и тогда, когда ничего не менялось
     let mut levels = [Value::Null, Value::Null];
     let mut quick = false;
@@ -529,10 +551,11 @@ fn main() {
                     *hit.lock().unwrap() = hit_area(&at, size);
                 }
                 "drag" => {
-                    drag(&window, v["grab"].as_f64().unwrap_or(0.0) * zoom());
+                    let end = v["end"] == true;
+                    drag(&window, v["grab"].as_f64().unwrap_or(0.0) * zoom(), end, &mut drag_panel);
                     let room = spot(move_to(&mut at));
                     *hit.lock().unwrap() = hit_area(&at, size);
-                    if v["end"] == true {
+                    if end {
                         to_ui(json!({"t": "place", "x": SHIFT.load(Ordering::Relaxed), "screen": *SCREEN.lock().unwrap(), "panel": *PANEL.lock().unwrap()}));
                         if let (Some(d), Some(at)) = (&dock, room) {
                             d.place(at); // нижняя панель переезжает вместе с островком
@@ -851,6 +874,44 @@ mod tests {
         assert_eq!((percent(&json!(140.0)), percent(&json!(-3))), (Some(100), Some(0)));
         // непонятную просьбу не выполняем, а не угадываем
         assert_eq!(percent(&serde_json::Value::Null), None);
+    }
+
+    #[test]
+    fn explicit_drag_rebinds_physical_monitor_even_if_old_name_matches() {
+        // After renumbering, monitor A kept its panel ID but now has DISPLAY2.
+        // The first processed drag target can already be on B (DISPLAY1).
+        let all = [("DISPLAY2", "A"), ("DISPLAY1", "B")];
+        let areas = [
+            Area { x: 0, y: 0, w: 1920, h: 1080, scale: 1.0 },
+            Area { x: 1920, y: 0, w: 1920, h: 1080, scale: 1.0 },
+        ];
+        let was = "DISPLAY1";
+        assert_eq!(sys::whose(was, "A", &all), Some((0, true)), "saved panel restores A");
+        let (n, _) = settle(&areas, (2600, 10), 0.0).unwrap();
+        let target = all[n].0;
+        assert_eq!(target, was);
+        let mut binding = DragPanel::default();
+        let panel = binding.pick(was, target, false, |name| {
+            assert_eq!(name, target);
+            all[n].1.into()
+        });
+        assert_eq!(panel.as_deref(), Some("B"), "explicit target must replace the stale panel ID even when its name matches");
+        assert_eq!(sys::whose(target, panel.as_deref().unwrap(), &all), Some((1, true)), "move_to stays on B");
+        assert_eq!(binding.pick(target, target, false, |_| panic!("no repeated panel lookup")), None);
+        assert_eq!(binding.pick(target, target, true, |_| "B".into()).as_deref(), Some("B"), "end records the final target and ends the gesture");
+    }
+
+    #[test]
+    fn drag_panel_lookup_is_scoped_to_gesture_and_missing_ids_fall_back_to_name() {
+        let mut binding = DragPanel::default();
+        binding.missed(false); // no monitor found: first successful target still rebinds
+        assert_eq!(binding.pick("DISPLAY1", "DISPLAY1", false, |_| "B".into()).as_deref(), Some("B"));
+        assert_eq!(binding.pick("DISPLAY1", "DISPLAY1", false, |_| panic!("no repeated lookup")), None);
+        assert_eq!(binding.pick("DISPLAY1", "DISPLAY2", false, |_| "A".into()).as_deref(), Some("A"));
+        binding.missed(true); // release or capture loss while no monitor was available
+        let fallback = binding.pick("DISPLAY2", "DISPLAY2", true, |_| String::new()).unwrap();
+        assert_eq!(sys::whose("DISPLAY2", &fallback, &[("DISPLAY1", "B"), ("DISPLAY2", "A")]), Some((1, true)));
+        assert_eq!(binding.pick("DISPLAY2", "DISPLAY2", false, |_| "A".into()).as_deref(), Some("A"), "new gesture reads again");
     }
 
     #[test]
