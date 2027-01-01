@@ -21,7 +21,7 @@ pub(super) const UPDATES: L = L("Обновления", "Updates");
 
 /// Живые обои: имя для программы, подпись и рисунок в клетке 120 на 64. Толщина 0: заливка.
 pub(super) type Art = &'static [(&'static str, C, f32)];
-pub(super) const WALLS: [(&str, L, Art); 10] = [
+pub(super) const WALLS: [(&str, L, Art); 11] = [
     ("none", L("Обои Windows", "Windows wallpaper"), &[
         ("M0 0H120V64H0Z", 0x2a5bd7ff, 0.0),
         ("M20 64C30 20 60 10 74 30C88 50 66 60 74 64Z", 0x4d86ffff, 0.0),
@@ -79,6 +79,15 @@ pub(super) const WALLS: [(&str, L, Art); 10] = [
         ("O47 44 1.9O55 44 1.9", 0xfff1d6ff, 0.0),
         ("M10 24L8 34M60 4L58 16M94 40L92 52M66 48L64 58M26 2L24 10M112 26L110 36", 0xbfd0ff66, 0.8),
     ]),
+
+    ("neon-horizon", L("Неоновый горизонт", "Neon Horizon"), &[
+        ("M0 0H240V64H0Z", 0x182043ff, 0.0),
+        ("O120 23 13", 0xffaa9bff, 0.0),
+        ("M108 27H132M109 32H131", 0x36234dff, 1.3),
+        ("M0 39L34 24 62 35 86 29 120 40 154 30 176 35 210 24 240 39V64H0Z", 0x252044ff, 0.0),
+        ("M0 42L44 36 84 43 120 40 166 42 206 34 240 42V64H0Z", 0x11162fff, 0.0),
+        ("M0 46H240M0 52H240M0 59H240M120 42L0 64M120 42L60 64M120 42V64M120 42L180 64M120 42L240 64", 0xa977d0aa, 0.6),
+    ]),
     // пока файла нет или показываем чужую тему; у выбранного на карточке его уменьшенная копия
     ("own", L("Своё", "Your own"), &[
         ("M0 0H120V64H0Z", 0x26396fff, 0.0),
@@ -106,6 +115,7 @@ pub(super) fn wall_color(wall: &Value, sky: C, hue: Option<C>) -> Option<C> {
         "aurora" => 0x37a08fff,
         "deep" => 0x3f74c4ff,
         "rain" => 0x4a62b4ff,
+        "neon-horizon" => 0x9a6bcaff,
         // у своих цвет один: тот, что на картинке
         ID => return wall["dye"].as_u64().map(|c| c as C),
         _ => return None,
@@ -483,11 +493,13 @@ impl Isle {
         let tone = Isle::chosen(&self.whole("wall"), "tone", ALL, 0);
         let (at, one) = (self.wall_at(), (a.w - 14.0) / 3.0);
         for n in 0..WALLS.len() {
-            let b = r(a.x + (one + 7.0) * (n % 3) as f32, a.y + (CARD + 7.0) * (n / 3) as f32, one, CARD);
+            let cell = if n == OWN { OWN.div_ceil(3) * 3 } else { n };
+            let width = if WALLS[n].0 == "neon-horizon" { one * 2.0 + 7.0 } else { one };
+            let b = r(a.x + (one + 7.0) * (cell % 3) as f32, a.y + (CARD + 7.0) * (cell / 3) as f32, width, CARD);
             self.wall_card(p, b, n, tone, n == at);
         }
         // рядом со своими: что это и кнопка
-        let b = r(a.x + one + 7.0, a.y + (CARD + 7.0) * (OWN / 3) as f32, a.w - one - 7.0, CARD);
+        let b = r(a.x + one + 7.0, a.y + (CARD + 7.0) * OWN.div_ceil(3) as f32, a.w - one - 7.0, CARD);
         self.own_side(p, r(b.x + 9.0, b.y, b.w - 9.0, b.h));
     }
 
@@ -511,7 +523,7 @@ impl Isle {
         };
         let pic = p.sketch(("wall", n * ALL + tone + hue.map_or(0, |c| (c >> 8) as usize * 100)), size, |p| {
             p.fill(r(0.0, 0.0, size.0, size.1), 0.0, if day { 0x4682bfff } else { 0x0a0d18ff });
-            p.push((0.0, 0.0), (1.0, 1.0), (size.0 / 2.0 - 60.0, 0.0));
+            p.push((0.0, 0.0), (1.0, 1.0), (size.0 / 2.0 - if id == "neon-horizon" { 120.0 } else { 60.0 }, 0.0));
             for (d, c, bold) in art {
                 if *bold > 0.0 {
                     p.icon(d, r(0.0, 0.0, 24.0, 24.0), paint(*c), *bold);
@@ -613,6 +625,25 @@ mod tests {
         log.lock().unwrap().clear();
         i.options_click(Key(Part::Options, name, n));
         std::mem::take(&mut *log.lock().unwrap())
+    }
+
+    #[test]
+    fn neon_registration_and_legacy_ids() {
+        let ids = WALLS.map(|w| w.0);
+        assert_eq!(&ids[..9], &["none", "peaks", "forest", "city", "stars", "waves", "aurora", "deep", "rain"]);
+        assert_eq!(ids[OWN], "own");
+        for (n, id) in ids.into_iter().enumerate() {
+            let (i, _) = isle(json!({"wall": {"id": id, "tone": 3, "calm": true}}));
+            assert_eq!(i.wall_at(), n);
+        }
+        let (mut i, log) = isle(json!({"wall": {"id": "city", "tone": 3, "calm": true}}));
+        let n = ids.iter().position(|id| *id == "neon-horizon").unwrap();
+        let said = tap(&mut i, &log, "wall", n);
+        assert_eq!(i.whole("wall")["id"], "neon-horizon");
+        assert!(said.iter().any(|m| m["t"] == "wall" && m["id"] == "neon-horizon" && m["tone"] == 3 && m["calm"] == true), "{said:?}");
+        assert!(wall_color(&i.whole("wall"), 0, None).is_some());
+        tap(&mut i, &log, "wall", 0);
+        assert_eq!(i.whole("wall")["id"], "none");
     }
 
     #[test]
