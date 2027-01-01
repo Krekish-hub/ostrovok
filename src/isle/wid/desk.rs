@@ -219,7 +219,7 @@ unsafe fn make(covered: bool, act: Box<dyn Fn(Value) + Send>) -> Result<()> {
     let mut feed = Feed::default();
     feed.cover = ART.lock().unwrap().as_ref().map(Cover::twin);
     let mut desk = Desk {
-        h, act, on: false, covered, asleep: true, born: Instant::now(), now: 0.0, last: 0.0, moving: false, tiles: Vec::new(), carry: None, edit: None, screens: Vec::new(), queue: Vec::new(), pending_missing: Vec::new(), #[cfg(test)] screen_override: None, told: None, root: (0, 0), pace: 1,
+        h, act, on: false, covered, asleep: true, born: Instant::now(), now: 0.0, last: 0.0, moving: false, tiles: Vec::new(), carry: None, edit: None, screens: Vec::new(), queue: Vec::new(), pending_adds: Vec::new(), #[cfg(test)] screen_override: None, told: None, root: (0, 0), pace: 1,
         gear: None, failed: -9.0, look: Look::read(&Value::Null, tint::GRAY), skin: 0, light: false, lite: false, still: still(), looks: VecDeque::new(), looked: -9.0, top: false, wants: (false, false, false), loaded: -9.0, read: [NEVER; 2], asked: HashMap::new(), hidden: None,
         feed: Feed::default(), hooks: Vec::new(), blind: Vec::new(), stiff: false, #[cfg(debug_assertions)] sent: Vec::new(), #[cfg(debug_assertions)] count: [0; 4],
     };
@@ -589,6 +589,18 @@ struct Hold {
     left: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum PendingAdd {
+    Manual(Kind),
+    Missing(Kind),
+}
+
+impl PendingAdd {
+    fn kind(self) -> Kind {
+        match self { Self::Manual(kind) | Self::Missing(kind) => kind }
+    }
+}
+
 struct Desk {
     h: HWND,
     act: Box<dyn Fn(Value) + Send>,
@@ -607,8 +619,8 @@ struct Desk {
     screens: Vec<Screen>,
     /// Карточки, которым пока негде лечь: Windows не назвала ни одного экрана.
     queue: Vec<Slot>,
-    /// Виды карточек из быстрого набора ждут экрана, но ещё не имеют места.
-    pending_missing: Vec<Kind>,
+    /// Просьбы добавить карточки ждут экрана в исходном порядке, пока ещё без места.
+    pending_adds: Vec<PendingAdd>,
     #[cfg(test)]
     screen_override: Option<Vec<Screen>>,
     /// Что о карточках уже записано в журнал: сколько их и сколько без своего экрана.
@@ -679,7 +691,7 @@ impl Desk {
         }
         // Даже пустая сцена должна услышать появление экрана, если на нём ждут карточки.
         // Это событие Windows, а не новый периодический опрос.
-        if self.on && (self.covered || self.tiles.is_empty()) && (!self.queue.is_empty() || !self.pending_missing.is_empty()) {
+        if self.on && (self.covered || self.tiles.is_empty()) && (!self.queue.is_empty() || !self.pending_adds.is_empty()) {
             let changed = EVENTS.with(|q| {
                 let mut q = q.borrow_mut();
                 let changed = q.iter().any(|e| matches!(e, Ev::Screens));
@@ -851,30 +863,27 @@ impl Desk {
                 let now = self.now;
                 (0..self.tiles.len()).for_each(|n| self.leave(n, now + n as f64 * 0.04));
             }
-            if !on { self.pending_missing.clear(); }
+            if !on { self.pending_adds.clear(); }
             self.on = on;
         }
         if self.on && v["list"].is_array() {
             self.list(Slot::list(&v["list"]));
         }
-        for k in v["add"].as_array().map(|l| l.as_slice()).unwrap_or_default() {
-            if let Some(kind) = KINDS.into_iter().find(|n| *k == n.id()) {
-                self.add(kind);
-            }
-        }
-        // A preset is deliberately idempotent on the live host, even if several
-        // requests got here before the island received the updated slot list.
         if self.on {
-            for k in v["add-missing"].as_array().map(|l| l.as_slice()).unwrap_or_default() {
+            for k in v["add"].as_array().map(|l| l.as_slice()).unwrap_or_default() {
                 if let Some(kind) = KINDS.into_iter().find(|n| *k == n.id()) {
-                    if !self.has_kind(kind) && !self.pending_missing.contains(&kind) {
-                        self.pending_missing.push(kind);
-                    }
+                    self.request_add(PendingAdd::Manual(kind));
                 }
             }
-            if !self.pending_missing.is_empty() {
+            // A preset is idempotent, including earlier requests still waiting for a monitor.
+            for k in v["add-missing"].as_array().map(|l| l.as_slice()).unwrap_or_default() {
+                if let Some(kind) = KINDS.into_iter().find(|n| *k == n.id()) {
+                    self.request_add(PendingAdd::Missing(kind));
+                }
+            }
+            if !self.pending_adds.is_empty() {
                 self.screens();
-                self.place_missing();
+                self.place_pending();
             }
         }
         if let Some(on) = v["edit"].as_bool() {
@@ -947,20 +956,29 @@ impl Desk {
         self.tiles.iter().any(|t| !t.gone && t.slot.kind == kind) || self.queue.iter().any(|s| s.kind == kind)
     }
 
-    /// Виды из набора лежат только после восстановления сохранённых мест.
-    fn place_missing(&mut self) {
+    /// Ручные добавления могут повторяться, а набор учитывает уже ожидающие виды.
+    fn request_add(&mut self, request: PendingAdd) {
+        let kind = request.kind();
+        match request {
+            PendingAdd::Missing(_) if self.has_kind(kind) || self.pending_adds.iter().any(|a| a.kind() == kind) => return,
+            PendingAdd::Manual(_) if self.pending_adds.iter().filter(|a| matches!(a, PendingAdd::Manual(_))).count() >= MANY => {
+                return self.say(json!({"t": "cards", "full": true}));
+            }
+            _ => {}
+        }
+        self.pending_adds.push(request);
+    }
+
+    /// Не более MANY ручных просьб и KINDS видов набора; места назначаем только после восстановления списка.
+    fn place_pending(&mut self) {
         if !self.on || self.screens.is_empty() { return; }
-        for kind in std::mem::take(&mut self.pending_missing) {
-            if !self.has_kind(kind) { self.add_here(kind); }
+        for request in std::mem::take(&mut self.pending_adds) {
+            let kind = request.kind();
+            if matches!(request, PendingAdd::Manual(_)) || !self.has_kind(kind) { self.add_here(kind); }
         }
     }
 
     /// Новая карточка со страницы настроек: сама находит свободное место и ложится сверху.
-    fn add(&mut self, kind: Kind) {
-        self.screens();
-        self.add_here(kind);
-    }
-
     fn add_here(&mut self, kind: Kind) {
         let Some(s) = self.screens.first().cloned() else { return };
         let others = self.others(&s.name, usize::MAX);
@@ -1151,7 +1169,7 @@ impl Desk {
     fn rise(&mut self) {
         self.still = still() || self.stiff;
         self.screens();
-        self.place_missing();
+        self.place_pending();
         self.top = false;
         unsafe {
             // показываем уже внизу: ни на миг поверх чужих окон
@@ -1590,7 +1608,7 @@ impl Desk {
             Ev::Around => self.looks.extend([0.04, 0.4, 1.2].map(|s| self.now + s)),
             Ev::Screens => {
                 self.screens();
-                self.place_missing();
+                self.place_pending();
                 self.recolor();
                 self.looks.push_back(self.now + 0.4);
             }
