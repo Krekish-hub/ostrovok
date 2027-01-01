@@ -1950,11 +1950,20 @@ impl View {
                 self.gather();
                 self.sniff();
                 if let Some(k) = self.peek.clone() {
-                    let now: Vec<i64> = self.wins(&k).map(|w| w.h).collect();
-                    if now.is_empty() {
+                    let now = self.run.iter().filter(|w| w.key == k);
+                    if now.clone().next().is_none() {
                         self.shut();
-                    } else if now != self.shots.iter().map(|s| s.0).collect::<Vec<_>>() {
+                    } else if !now.clone().map(|w| w.h).eq(self.shots.iter().map(|s| s.0)) {
                         self.pop(Pop::Peek, Some(&k));
+                    } else {
+                        // Тот же HWND может получить другое название (вкладка, документ).
+                        // Обновляем только подпись: живые миниатюры и их место уже готовы.
+                        for (w, shot) in now.zip(&mut self.shots) {
+                            if shot.1 != w.title {
+                                shot.1.clone_from(&w.title);
+                                self.live = true;
+                            }
+                        }
                     }
                 }
                 if !self.ready {
