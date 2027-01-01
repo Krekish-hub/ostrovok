@@ -862,6 +862,12 @@ impl Desk {
                 self.edit(false);
                 let now = self.now;
                 (0..self.tiles.len()).for_each(|n| self.leave(n, now + n as f64 * 0.04));
+                // Спящая сцена уже не рисует уход. Иначе при включении до пробуждения
+                // старые карточки останутся в tiles и займут места новых.
+                if self.asleep {
+                    self.tiles.retain(|t| !t.gone);
+                    self.carry = None;
+                }
             }
             if !on { self.pending_adds.clear(); }
             self.on = on;

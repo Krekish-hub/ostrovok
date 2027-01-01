@@ -214,6 +214,47 @@ fn manual_only_startup_and_off_cancellation_do_not_require_a_saved_list() {
 }
 
 #[test]
+fn covered_off_on_does_not_count_hidden_gone_cards_against_limit() {
+    let (mut d, screen, saved) = waiting_desktop();
+    let messages = std::sync::Arc::new(Mutex::new(Vec::new()));
+    let out = messages.clone();
+    d.act = Box::new(move |v| out.lock().unwrap().push(v));
+    d.covered = true;
+    d.screen_override = Some(vec![screen]);
+    let enable = json!({"t":"wid","on":true,"list":[saved.json()]});
+    d.said(&enable);
+    assert_eq!(d.turn(), Next::Sleep(u32::MAX));
+
+    // Repeated enable/disable while the actual host stays asleep used to leave
+    // old gone cards until step(), so add_here counted over MANY although
+    // only one card was active. Also exercise two commands in one host turn.
+    for n in 0..MANY + 2 {
+        d.said(&json!({"t":"wid","on":false}));
+        if n % 2 == 0 { assert_eq!(d.turn(), Next::Sleep(u32::MAX)); }
+        d.said(&enable);
+        assert_eq!(d.turn(), Next::Sleep(u32::MAX));
+    }
+    d.said(&json!({"t":"wid","add":["focus"]}));
+    let live = d.tiles.iter().filter(|t| !t.gone).map(|t| t.slot.clone()).collect::<Vec<_>>();
+    assert_eq!(live.iter().map(|s| s.kind).collect::<Vec<_>>(), [Kind::Clock, Kind::Focus], "one saved card must not fill the desktop");
+    assert_eq!(live[0], saved);
+    assert_eq!(d.tiles.len(), 2, "gone tiles must not accumulate while sleeping");
+    assert!(messages.lock().unwrap().iter().all(|v| v["full"] != true));
+    assert_eq!(messages.lock().unwrap().iter().filter_map(|v| v["list"].as_array()).last().unwrap(), &live.iter().map(Slot::json).collect::<Vec<_>>());
+}
+
+#[test]
+fn visible_off_keeps_the_normal_card_exit_animation() {
+    let mut d = fixture(1);
+    let slot = d.tiles[0].slot.clone();
+    assert!(!d.asleep && !d.covered && d.tiles[0].shown);
+    d.said(&json!({"t":"wid","on":false}));
+    assert_eq!(d.tiles.len(), 1);
+    assert!(d.tiles[0].gone && d.tiles[0].seen.busy(d.now));
+    assert_eq!(d.tiles[0].slot, slot);
+}
+
+#[test]
 fn hidden_and_visible_covers_expire_after_transition() {
     let mut d = fixture(3);
     d.tiles[2].shown = false;
