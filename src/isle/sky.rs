@@ -225,6 +225,14 @@ impl Isle {
         self.sky.now.as_ref().filter(|n| self.sky_on() && unix() - n.at < STALE)
     }
 
+    /// Idle capsule only shows a fresh, plausible observation, never a loading or error placeholder.
+    pub(super) fn idle_weather(&self) -> Option<&Now> {
+        let n = self.sky_now()?;
+        let age = unix() - n.at;
+        ((0.0..STALE).contains(&age) && (-100..=100).contains(&n.v) &&
+            matches!(n.code, 0..=3 | 45 | 48 | 51..=57 | 61 | 63 | 65..=67 | 71 | 73 | 75 | 77 | 80..=82 | 85 | 86 | 95 | 96 | 99)).then_some(n)
+    }
+
     fn sky_look(&self) -> Look {
         match (self.sky_now(), self.sky.mood) {
             _ if self.sky.pick || !self.sky_on() => Look::Setup,
