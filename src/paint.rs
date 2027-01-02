@@ -580,6 +580,11 @@ impl Paint {
         }
     }
 
+    /// Release full-surface transition buffers when the island shrinks.
+    pub fn release_stage_buffers(&mut self) {
+        (self.pane, self.mists, self.haze) = Default::default();
+    }
+
     pub fn resize(&mut self, size: (u32, u32), scale: f32) -> Result<()> {
         let size = (size.0.max(1), size.1.max(1));
         if size == self.size && scale == self.scale {

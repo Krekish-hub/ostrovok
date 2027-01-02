@@ -114,8 +114,8 @@ const START: &str = "Q4 4 6.5 6.5 2Q13.5 4 6.5 6.5 2Q4 13.5 6.5 6.5 2Q13.5 13.5 
 pub const BELL: &str = "M6 10a6 6 0 0 1 12 0c0 5 2 6 2 7H4c0-1 2-2 2-7M10 20.5h4";
 const KNOBS: &str = "M4 7h9M19 7h1M4 17h1M11 17h9O16 7 2.6O8 17 2.6";
 
-/// Место для размытия раскрытого островка и его страниц: на всю сцену.
-const ALL: R = R { x: 0.0, y: 0.0, w: STAGE.0, h: STAGE.1 };
+
+
 
 /// Кольцо 16 на 16 с серединой в точке.
 pub fn ring(p: &Paint, at: (f32, f32), part: f32, c: C) {
@@ -141,7 +141,7 @@ impl Isle {
     }
 
     fn paint(&mut self, p: &mut Paint, busy: bool) {
-        let (now, mid) = (self.now, STAGE.0 / 2.0);
+        let (now, mid) = (self.now, self.stage.0 / 2.0);
         self.ui.fresh();
         self.ui.now = now;
         self.ui.still = self.still;
@@ -211,7 +211,7 @@ impl Isle {
     }
 
     fn inner(&mut self, p: &mut Paint, a: R) {
-        let (now, mid) = (self.now, STAGE.0 / 2.0);
+        let (now, mid) = (self.now, self.stage.0 / 2.0);
         for s in SCENES {
             let v = &self.views[s as usize];
             let (seen, soft, size) = (v.seen.x(now), v.soft.x(now), v.size.x(now));
@@ -221,7 +221,7 @@ impl Isle {
             self.ui.deaf = s != self.scene;
             p.alpha = seen;
             p.push((mid, TOP), (size, size), (0.0, 0.0));
-            let (slot, area) = if matches!(s, Open | Live | Shot) { (3, ALL) } else { (0, r(0.0, 0.0, STAGE.0, 110.0)) };
+            let (slot, area) = if matches!(s, Open | Live | Shot) { (3, r(0.0, 0.0, self.stage.0, self.stage.1)) } else { (0, r(0.0, 0.0, self.stage.0, 110.0)) };
             let own = |w: f32, h: f32| r(mid - w / 2.0, TOP, w, h);
             p.mist(slot, area, soft, |p| match s {
                 Idle => self.idling(p, a),
@@ -258,7 +258,8 @@ impl Isle {
     /// Где в шапке кнопки и сколько места осталось питомцу.
     fn header(&self, p: &mut Paint) -> (Vec<(Tab, R)>, R) {
         let y = TOP + 12.0;
-        let (mut x, end) = (STAGE.0 / 2.0 - 192.0, STAGE.0 / 2.0 + 192.0);
+        let half = self.open_width() / 2.0 - 10.0;
+        let (mut x, end) = (self.stage.0 / 2.0 - half, self.stage.0 / 2.0 + half);
         let mut all = vec![(Tab::Start, r(x, y, 30.0, 30.0))];
         x += 32.0;
         for t in [Tab::Home, Tab::Music, Tab::Timer, Tab::Shelf] {
@@ -295,11 +296,11 @@ impl Isle {
         let mut gap = self.header(&mut p).1;
         if self.tab.inner() {
             // длинное название страницы под питомца не прячем
-            let end = STAGE.0 / 2.0 - 160.0 + p.exact(self.from.name(), TEXT) + 34.0 + 11.0 + p.exact(self.tab.name(), TEXT.bold()) + 5.0;
+            let end = self.stage.0 / 2.0 - self.open_width() / 2.0 + 42.0 + p.exact(self.from.name(), TEXT) + 34.0 + 11.0 + p.exact(self.tab.name(), TEXT.bold()) + 5.0;
             gap = r(gap.x.max(end), gap.y, gap.right() - gap.x.max(end), gap.h);
         }
         self.p = Some(p);
-        (gap.w >= 22.0).then_some((gap.mid().0 - STAGE.0 / 2.0, 27.0, 24.0))
+        (gap.w >= 22.0).then_some((gap.mid().0 - self.stage.0 / 2.0, 27.0, 24.0))
     }
 
     /// Раскрытый островок: шапка и страница под ней.
@@ -368,8 +369,9 @@ impl Isle {
             self.ui.deaf = deaf || t != self.tab;
             p.alpha = was * seen;
             p.push((0.0, 0.0), (1.0, 1.0), (by, 0.0));
-            let a = r(STAGE.0 / 2.0 - 184.0, TOP + 50.0, 368.0, self.tall.to - 50.0);
-            p.mist(4, ALL, soft, |p| match t {
+            let width = self.width_for(t) - 36.0;
+            let a = r(self.stage.0 / 2.0 - width / 2.0, TOP + 50.0, width, self.tall.to - 50.0);
+            p.mist(4, r(0.0, 0.0, self.stage.0, self.stage.1), soft, |p| match t {
                 Tab::Start => self.start_page(p, a),
                 Tab::Home => self.home_page(p, a),
                 Tab::Music => self.music_page(p, a),
@@ -456,11 +458,40 @@ impl Isle {
             let x = x + wide(p, "00:00", CLOCK) + 9.0 + if self.pet_in() { 29.0 } else { 0.0 };
             self.words_idle(p, r(x, TOP, right - 30.0 - x, 34.0));
         } else {
+            self.idle_info(p, a, x, right, y);
             let was = self.clip_aside(p);
             ring(p, (right - 8.0, y), self.ring.0.x(now) / 100.0, self.ring.1);
             p.alpha = was;
         }
         self.clip_leaf(p, (right - if music { 10.0 } else { 8.0 }, y));
+    }
+
+    /// Only explicit wider clock widths get supplementary data. The measured free
+    /// interval leaves the clock, pet, ring and clipboard animation untouched.
+    fn idle_info(&self, p: &mut Paint, a: R, clock: f32, right: f32, y: f32) {
+        if self.scene != Idle || self.rest_width_at() == 0 || (a.w - self.w.to).abs() > 0.5 {
+            return;
+        }
+        let style = TEXT.size(120);
+        let start = clock + wide(p, "00:00", CLOCK) + if self.pet_in() { 36.0 } else { 8.0 };
+        let end = right - 22.0;
+        let room = end - start;
+        if room < 24.0 { return; }
+        let weather = self.idle_weather().map(|n| (n, sky::deg(n.v)));
+        let weather = weather.as_ref().map(|(n, t)| (*n, t, 22.0 + p.exact(t, style).ceil() + 2.0))
+            .filter(|(_, _, width)| *width <= room);
+        let date_width = p.exact(&self.date, style).ceil() + 2.0;
+        let date = !self.date.is_empty() && date_width + weather.as_ref().map_or(0.0, |w| w.2 + 9.0) <= room;
+        let total = weather.as_ref().map_or(0.0, |w| w.2) + if date { date_width + if weather.is_some() { 9.0 } else { 0.0 } } else { 0.0 };
+        let mut x = start + (room - total) / 2.0;
+        if date {
+            p.text(&self.date, style, r(x, y - 10.0, date_width, 20.0), DIM);
+            x += date_width + if weather.is_some() { 9.0 } else { 0.0 };
+        }
+        if let Some((n, t, width)) = weather {
+            sky::glyph(p, n.code, n.day, (x + 8.0, y), 16.0, None);
+            p.text(t, style, r(x + 22.0, y - 10.0, width - 22.0, 20.0), INK);
+        }
     }
 
     /// Сколько осталось и кольцо, прижатые вправо. `part`: насколько кольцо уже нарисовалось. Возвращает ширину.
@@ -501,7 +532,7 @@ impl Isle {
         let by = rise(p, 0.09);
         // место считаем по конечной ширине: пока островок ещё растёт, погода не поместилась бы, а потом столкнула бы дату
         let room = self.peek_wide() - 32.0 - clock - tail;
-        let left = STAGE.0 / 2.0 - self.peek_wide() / 2.0 + 16.0;
+        let left = self.stage.0 / 2.0 - self.peek_wide() / 2.0 + 16.0;
         // в праздник рядом с числом его название, если помещается
         let feast = self.feast.and_then(|f| [format!("{}, {f}", self.time().short()), f.into()].into_iter().find(|t| p.exact(t, TEXT) < room - 12.0));
         let date = feast.as_ref().unwrap_or(&self.date);

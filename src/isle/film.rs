@@ -438,6 +438,67 @@ fn capsule_width_fit() {
     fits(capsule_width);
 }
 
+/// Fresh, absent, stale and disabled weather, at three DPI scales and both languages.
+#[test]
+fn idle_extras_fit() {
+    fn extras(name: &'static str) -> Option<Vec<String>> {
+        let mut cut = Vec::new();
+        for (n, scale) in [1.0, 1.5, 2.0].into_iter().enumerate() {
+            for (pet, bg) in [(true, 0), (false, 2)] {
+                let mut f = Film::new(name, json!({"pet":pet,"sky":{"on":true,"auto":true},"look":{"bg":bg}}))?;
+                f.i.spot.scale = scale;
+                f.i.p = Some(Paint::off(STAGE, scale)?);
+                f.i.fixed = Moment::of("2026-09-30T14:05:00");
+                f.i.tick();
+                f.i.settle();
+                f.tell(forecast());
+                assert!(f.i.idle_weather().is_some());
+                for width in 0..3 {
+                    f.i.rest_width_pick(width);
+                    f.shot(&format!("idle-extras-{n}-{pet}-{width}"));
+                }
+                f.tell(json!({"t":"sky","state":"wait"}));
+                assert!(f.i.idle_weather().is_none());
+                f.shot(&format!("idle-missing-{n}-{pet}"));
+                let mut stale = forecast();
+                stale["at"] = json!(unix() - super::sky::STALE - 1000.0);
+                f.tell(stale);
+                assert!(f.i.idle_weather().is_none());
+                f.shot(&format!("idle-stale-{n}-{pet}"));
+                f.tell(forecast());
+                f.i.keep.insert("sky".into(), json!({"on":false}));
+                assert!(f.i.idle_weather().is_none());
+                f.shot(&format!("idle-off-{n}-{pet}"));
+                if n == 0 && pet {
+                    f.i.keep.insert("sky".into(), json!({"on":true,"auto":true}));
+                    for (field, bad) in [("at", json!(unix() + 60e3)), ("v", json!(999)), ("code", json!(100))] {
+                        let mut invalid = forecast();
+                        invalid[field] = bad;
+                        f.tell(invalid);
+                        assert!(f.i.idle_weather().is_none(), "{field}");
+                    }
+                    f.tell(forecast());
+                    f.tell(song());
+                    f.shot("idle-weather-music");
+                    f.tell(json!({"t":"media","title":null}));
+                    f.tell(json!({"t":"keeps","k":"timer","v":{"total":60000.0,"end":unix()+60000.0}}));
+                    f.shot("idle-weather-timer");
+                    f.tell(json!({"t":"keeps","k":"timer","v":null}));
+                    f.i.rest_pick(1);
+                    f.shot("idle-weather-drop");
+                    f.i.rest_pick(2);
+                    f.shot("idle-weather-pet");
+                    f.i.rest_pick(3);
+                    f.shot("idle-weather-hidden");
+                }
+                cut.extend(f.cut);
+            }
+        }
+        Some(cut)
+    }
+    fits(extras);
+}
+
 /// Темы: карточки, примерка, своё имя, вечером другая.
 fn themes(name: &'static str) -> Option<Vec<String>> {
     let mut f = rich(name)?;

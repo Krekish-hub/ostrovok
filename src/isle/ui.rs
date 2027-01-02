@@ -414,10 +414,11 @@ impl Isle {
         const WORDS: S = TEXT.size(115);
         let text = std::mem::take(&mut self.ui.tip.text);
         let w = p.exact(&text, WORDS) + 20.0;
-        let (left, foot) = (STAGE.0 / 2.0 - 192.0, TOP + self.tall.to);
+        let span = if self.scene == Open { self.open_width() - 20.0 } else { 384.0 };
+        let (left, foot) = (self.stage.0 / 2.0 - span / 2.0, TOP + self.tall.to);
         // под кнопкой, а у нижнего края над ней
         let (y, from) = if at.bottom() + 34.0 < foot { (at.bottom() + 6.0, -4.0) } else { (at.y - 30.0, 4.0) };
-        let a = r(p.snap((at.mid().0 - w / 2.0).clamp(left, (left + 384.0 - w).max(left))), p.snap(y), w, 24.0);
+        let a = r(p.snap((at.mid().0 - w / 2.0).clamp(left, (left + span - w).max(left))), p.snap(y), w, 24.0);
         let was = p.alpha;
         p.alpha = was * k;
         p.push(a.mid(), (1.0, 1.0), (0.0, from * (1.0 - k)));

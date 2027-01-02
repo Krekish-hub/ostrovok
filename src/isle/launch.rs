@@ -570,7 +570,7 @@ impl Isle {
     /// Закреплённые переставляют мышью: плитка едет за курсором, соседи расступаются.
     pub(super) fn launch_carry(&mut self, k: Key, what: Carry, at: (f32, f32)) {
         // от точки сцены к точке видимой части списка
-        let at = (at.0 - (STAGE.0 / 2.0 - 192.0), at.1 - (TOP + 92.0));
+        let at = (at.0 - (self.stage.0 / 2.0 - 192.0), at.1 - (TOP + 92.0));
         let now = self.now;
         let seats = self.launch_seats();
         let l = &mut self.launch;

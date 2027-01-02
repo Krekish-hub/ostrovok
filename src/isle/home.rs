@@ -298,8 +298,8 @@ impl Isle {
     /// Место питомца в «Обзоре»: от середины островка, от его верха, размер.
     pub(super) fn home_nest(&mut self) -> Option<(f32, f32, f32)> {
         let wide = self.p.as_mut().map_or(125.0, |p| draw::wide(p, "00:00", BIG));
-        let down = (hoops(self.shown_rings().len()).3.max(LEFT) - LEFT) / 2.0;
-        Some(((wide + 12.0).round() + 39.0 - 202.0, 71.0 + (down + 5.0).round(), 42.0))
+        let down = (self.home_hoops(self.shown_rings().len()).3.max(LEFT) - LEFT) / 2.0;
+        Some(((wide + 12.0).round() + 39.0 - self.width_for(Tab::Home) / 2.0, 71.0 + (down + 5.0).round(), 42.0))
     }
 
     /// Таймер дошёл до конца.
@@ -324,9 +324,22 @@ impl Isle {
     }
 
     /// «Обзор»: `a` шириной 368.
+    fn home_hoops(&self, n: usize) -> (f32, f32, u16, f32) {
+        let (side, gap, size, tall) = hoops(n);
+        let extra = (self.width_for(Tab::Home) - 404.0).clamp(0.0, 140.0) / 140.0 * 12.0;
+        let text = size + extra.round() as u16;
+        (side + extra, gap, text, if n > 0 { tall + extra + f32::from(text - size) * 0.13 } else { 0.0 })
+    }
+
+    pub(super) fn home_room_extra(&self) -> f32 {
+        if self.width_for(Tab::Home) == 404.0 { return 0.0; }
+        let n = self.shown_rings().len();
+        self.home_hoops(n).3.max(LEFT) - hoops(n).3.max(LEFT)
+    }
+
     pub(super) fn home_page(&mut self, p: &mut Paint, a: R) {
         let (now, list, was) = (self.now, self.shown_rings(), p.alpha);
-        let (side, gap, size, tall) = hoops(list.len());
+        let (side, gap, size, tall) = self.home_hoops(list.len());
         let row = tall.max(LEFT);
         let y = (a.y + (row - LEFT) / 2.0).round();
         draw::roll(p, &self.clock, BIG, now, (a.x, y + 26.0), 0.0, INK);
