@@ -449,10 +449,15 @@ impl Isle {
             self.clear = !self.clear;
             self.live = true;
         }
-        if new {
-            self.room = expanded::room(self.h, self.spot);
-            if self.scene == Open && self.open_size_at() != 0 { self.go(); }
-            self.adapt_stage();
+        // The work area may change without a new Spot (e.g. taskbar mode).
+        // Reuse the existing Place event only while a larger panel is open.
+        let expanding = self.scene == Open && self.open_size_at() != 0;
+        if new || expanding {
+            let room = expanded::room(self.h, self.spot);
+            let changed = self.room != room;
+            self.room = room;
+            if expanding && (new || changed) { self.go(); }
+            if new || changed { self.adapt_stage(); }
         }
         self.seat();
         if new {
