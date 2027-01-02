@@ -456,11 +456,40 @@ impl Isle {
             let x = x + wide(p, "00:00", CLOCK) + 9.0 + if self.pet_in() { 29.0 } else { 0.0 };
             self.words_idle(p, r(x, TOP, right - 30.0 - x, 34.0));
         } else {
+            self.idle_info(p, a, x, right, y);
             let was = self.clip_aside(p);
             ring(p, (right - 8.0, y), self.ring.0.x(now) / 100.0, self.ring.1);
             p.alpha = was;
         }
         self.clip_leaf(p, (right - if music { 10.0 } else { 8.0 }, y));
+    }
+
+    /// Only explicit wider clock widths get supplementary data. The measured free
+    /// interval leaves the clock, pet, ring and clipboard animation untouched.
+    fn idle_info(&self, p: &mut Paint, a: R, clock: f32, right: f32, y: f32) {
+        if self.scene != Idle || self.rest_width_at() == 0 || (a.w - self.w.to).abs() > 0.5 {
+            return;
+        }
+        let style = TEXT.size(120);
+        let start = clock + wide(p, "00:00", CLOCK) + if self.pet_in() { 36.0 } else { 8.0 };
+        let end = right - 22.0;
+        let room = end - start;
+        if room < 24.0 { return; }
+        let weather = self.idle_weather().map(|n| (n, sky::deg(n.v)));
+        let weather = weather.as_ref().map(|(n, t)| (*n, t, 22.0 + p.exact(t, style).ceil() + 2.0))
+            .filter(|(_, _, width)| *width <= room);
+        let date_width = p.exact(&self.date, style).ceil() + 2.0;
+        let date = !self.date.is_empty() && date_width + weather.as_ref().map_or(0.0, |w| w.2 + 9.0) <= room;
+        let total = weather.as_ref().map_or(0.0, |w| w.2) + if date { date_width + if weather.is_some() { 9.0 } else { 0.0 } } else { 0.0 };
+        let mut x = start + (room - total) / 2.0;
+        if date {
+            p.text(&self.date, style, r(x, y - 10.0, date_width, 20.0), DIM);
+            x += date_width + if weather.is_some() { 9.0 } else { 0.0 };
+        }
+        if let Some((n, t, width)) = weather {
+            sky::glyph(p, n.code, n.day, (x + 8.0, y), 16.0, None);
+            p.text(t, style, r(x + 22.0, y - 10.0, width - 22.0, 20.0), INK);
+        }
     }
 
     /// Сколько осталось и кольцо, прижатые вправо. `part`: насколько кольцо уже нарисовалось. Возвращает ширину.
