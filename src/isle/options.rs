@@ -287,6 +287,7 @@ impl Isle {
             "bg" | "acc" | "size" | "form" | "round" | "light" | "move" => self.reskin(k.1, n),
             "rest" => self.rest_pick(n),
             "rest.width" => self.rest_width_pick(n),
+            "open.size" => self.open_size_pick(n),
             "style" => self.style_send(),
             _ if k.1.starts_with("set") || k.1.starts_with("dusk") => self.looks_click(k),
             "wall" => {

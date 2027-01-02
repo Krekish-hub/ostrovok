@@ -22,6 +22,7 @@ mod clip;
 mod code;
 mod cover;
 mod draw;
+mod expanded;
 mod events;
 #[cfg(test)]
 mod film;
@@ -499,6 +500,8 @@ struct Press {
 pub struct Isle {
     h: HWND,
     spot: Spot,
+    stage: (f32, f32),
+    room: (f32, f32),
     act: Box<dyn Fn(Value) + Send>,
     /// В Windows выключены анимации.
     still: bool,
@@ -642,7 +645,7 @@ pub struct Isle {
 impl Isle {
     fn new(h: HWND, spot: Spot, keep: &Map<String, Value>, act: Box<dyn Fn(Value) + Send>, still: bool) -> Isle {
         let mut me = Isle {
-            h, spot, act, still, born: Instant::now(), now: 0.0, last: 0.0, p: None, live: true, easy: 1, eyes: 1, calm: 1, shown: false, solid: false, due: Vec::new(),
+            h, spot, stage: STAGE, room: expanded::room(h, spot), act, still, born: Instant::now(), now: 0.0, last: 0.0, p: None, live: true, easy: 1, eyes: 1, calm: 1, shown: false, solid: false, due: Vec::new(),
             look: Look::read(&Value::Null, tint::GRAY), tint: tint::GRAY, dye: (Look::read(&Value::Null, tint::GRAY), Look::read(&Value::Null, tint::GRAY), Tw::at(1.0)), edge: Tw::at(0.0), frost: None, clear: !frost::allowed(), w: Spring::at(140.0), tall: Spring::at(34.0), round: Spring::at(17.0), sat: Spring::at(0.0), force: (260.0, 23.0),
             scene: Idle, tab: Tab::Home, from: Tab::Settings, trail: Vec::new(), open: false, pop: None, near: false, over: false, views: SCENES.map(|s| View::new(s == Idle)), pages: TABS.map(|t| Page::new(t == Tab::Home)),
             ui: Ui::default(), pics: Default::default(), grab: None, glow: (0, Tw::at(0.0)), sensing: (false, false), keep: keep.clone(), lite: false, strain: Default::default(), hover: false, press: Tw::at(1.0), down: None, lit: Tw::at(0.0), veil: Tw::at(1.0), mouse: (0.0, 0.0),
@@ -793,7 +796,7 @@ impl Isle {
             Idle => (124.0 + 16.0 * pet, 34.0, 17.0),
             Peek => (self.peek_wide(), 40.0, 20.0),
             Track => (364.0, 56.0, 28.0),
-            Open => (404.0, 50.0 + self.page_tall(), 30.0),
+            Open => (self.open_width(), 50.0 + self.page_tall(), 30.0),
             Drop if self.over => (356.0, 92.0, 32.0),
             Drop => (340.0, 84.0, 30.0),
             Note => (380.0, 74.0, 28.0),
@@ -895,7 +898,7 @@ impl Isle {
                 0 => 104.0,
                 n => n as f32 * 86.0 + 50.0,
             },
-            Tab::Home => (if self.loud.bright.is_none() { 128.0 } else { 164.0 }) + self.home_rows() + self.home_foot(),
+            Tab::Home => (if self.loud.bright.is_none() { 128.0 } else { 164.0 }) + self.home_rows() + self.home_foot() + self.home_room_extra(),
             Tab::Sky => self.sky_tall(),
             Tab::Games => self.games_tall(),
             Tab::Hours => self.hours_tall(),
@@ -1078,6 +1081,7 @@ impl Isle {
 
     /// Раскрыть на вкладке.
     fn show(&mut self, tab: Tab) {
+        if !self.h.is_invalid() && self.open_size_at() != 0 { self.room = expanded::room(self.h, self.spot); }
         let same = self.open && self.tab == tab;
         // назад всегда туда, откуда пришли, а потом той же дорогой дальше
         let was = self.trail.iter().position(|t| *t == tab);
@@ -1503,7 +1507,7 @@ impl Isle {
 
     /// Точка сцены под курсором: в этих точках рисуется всё и лежат кнопки.
     fn point(&self) -> (f32, f32) {
-        (STAGE.0 / 2.0 + self.mouse.0, TOP + self.mouse.1)
+        (self.stage.0 / 2.0 + self.mouse.0, TOP + self.mouse.1)
     }
 
     /// `x` от середины островка, `y` от его верха.

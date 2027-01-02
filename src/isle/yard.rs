@@ -367,7 +367,7 @@ impl Isle {
 
     /// Питомца тянут мышью в раскрытом островке, `at` в точках сцены. Зовётся с первого движения.
     pub(super) fn yard_carry(&mut self, at: (f32, f32)) {
-        let (x, y) = (at.0 - STAGE.0 / 2.0, at.1 - TOP);
+        let (x, y) = (at.0 - self.stage.0 / 2.0, at.1 - TOP);
         let size = self.pet.place().2;
         if self.yard.held.is_none() {
             if !self.pet.on || self.down.as_ref().is_none_or(|d| (x - d.x).hypot(y - d.y) < 5.0) {
@@ -422,9 +422,9 @@ impl Isle {
         }
         let t = (now - toy.at) as f32;
         let (x, y, turn, size, dim) = toy.to.map_or_else(|| fall(t), |to| bounce(t, to));
-        let yard = r(STAGE.0 / 2.0 - 184.0, TOP + 50.0, 368.0, TALL);
+        let yard = r(self.stage.0 / 2.0 - 184.0, TOP + 50.0, 368.0, TALL);
 
-        p.push((STAGE.0 / 2.0, TOP), (k, k), (by, 0.0));
+        p.push((self.stage.0 / 2.0, TOP), (k, k), (by, 0.0));
         p.clip(yard);
         p.alpha = seen * dim;
         let at = (yard.x + x, yard.y + y);
