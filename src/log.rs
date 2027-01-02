@@ -110,6 +110,11 @@ fn clean(text: &str) -> String {
 #[derive(Default, Clone, Copy)]
 struct Dxgi {
     max_gap: Option<u32>,
+    // Provenance of the raw difference. A non-repeat can still be the
+    // first sample after a gap; it is not proof of fresh display stats.
+    max_without_repeat: Option<u32>,
+    max_repeated: Option<u32>,
+    split_samples: u64,
     samples: u64,
     repeated: u64,
     unavailable: u64,
@@ -120,10 +125,16 @@ impl Dxgi {
     fn record(&mut self, sample: crate::paint::present::Sample) {
         use crate::paint::present::Sample;
         self.samples += 1;
+        self.split_samples += 1;
         match sample {
             Sample::Observed { gap, repeated } => {
                 self.max_gap = self.max_gap.max(Some(gap));
                 self.repeated += u64::from(repeated);
+                if repeated {
+                    self.max_repeated = self.max_repeated.max(Some(gap));
+                } else {
+                    self.max_without_repeat = self.max_without_repeat.max(Some(gap));
+                }
             }
             Sample::Unavailable => self.unavailable += 1,
             Sample::Reset => self.resets += 1,
@@ -133,8 +144,16 @@ impl Dxgi {
     fn text(&self) -> String {
         if self.samples == 0 { return String::new(); }
         let gap = self.max_gap.map_or_else(|| "неизвестна".to_owned(), |n| format!("до {n} (не очередь)"));
-        format!(", DXGI разность {gap}, DXGI выборок {}, DXGI повторов {}, DXGI недоступно {}, DXGI несопоставимо {}",
-            self.samples, self.repeated, self.unavailable, self.resets)
+        let mut out = format!(", DXGI разность {gap}, DXGI выборок {}, DXGI повторов {}, DXGI недоступно {}, DXGI несопоставимо {}",
+            self.samples, self.repeated, self.unavailable, self.resets);
+        if self.split_samples > 0 {
+            let value = |gap: Option<u32>| gap.map_or_else(|| "нет в разбивке".to_owned(), |n| format!("до {n}"));
+            let _ = write!(out, ", DXGI разбивка {} из {}, DXGI без обнаруженного повтора {}, DXGI при повторе {}",
+                self.split_samples, self.samples, value(self.max_without_repeat), value(self.max_repeated));
+        } else {
+            out += ", DXGI разбивка неизвестна";
+        }
+        out
     }
 }
 
