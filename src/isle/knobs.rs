@@ -20,8 +20,7 @@ const PART: f32 = 29.0;
 /// Просвет, который отделяет общее от разделов, и место под последней строкой.
 const GAP: f32 = 11.0;
 const FOOT: f32 = 14.0;
-/// Выше страница не бывает: дальше список крутят.
-const MOST: f32 = 281.0;
+
 /// Поле поиска вместе с просветом под ним.
 const FIND: f32 = 42.0;
 /// Сколько секунд светится строка, к которой привёл поиск.
@@ -74,7 +73,7 @@ const APPS: &str = "Q4 4 6.500 6.500 2Q13.500 4 6.500 6.500 2Q4 13.500 6.500 6.5
 const FRESH: &str = "M19 12a7 7 0 1 1-2-4.900L19.500 9.500M19.500 5v4.500H15";
 pub(super) const NEXT: &str = "M9.500 6l6 6-6 6";
 
-static KNOBS: [Knob; 57] = [
+static KNOBS: [Knob; 58] = [
     // первая страница: разделы, а под ними то, что ни к какому разделу не относится
     knob("to", Tab::Settings, L("Вид", "Look"), NONE, "внешний вид|тема|оформление|цвет|appearance|theme|style", Go(Tab::Look, BRUSH, 0x6ea8ffff, |i| {
         let form = if i.look.notch { t!("Вырез", "Notch") } else { t!("Капсула", "Capsule") };
@@ -124,6 +123,7 @@ static KNOBS: [Knob; 57] = [
         (all, Isle::chosen(&i.whole("look"), "acc", AUTO + 1, 0))
     })),
     knob("size", Tab::Look, L("Размер", "Size"), NONE, "крупнее|больше|масштаб|мелко|bigger|scale|zoom|large", Pick(&[L("Обычный", "Normal"), L("Больше", "Bigger"), L("Большой", "Large")], |i| Isle::chosen(&i.whole("look"), "size", 3, 0))),
+    knob("open.size", Tab::Look, L("Раскрытая панель", "Open panel"), L("Дом и настройки", "Home and settings"), "размер раскрыть|ширина открытого|высота|open size|expanded panel", Pick(&[L("Авто", "Auto"), L("Шире", "Wide"), L("Большая", "Large")], Isle::open_size_at)),
     knob("rest.width", Tab::Look, L("Ширина в покое", "Idle width"), L("Для режима «Часы»", "For Clock mode"), "расширить|ширина|шире|авто|капсула шире|width|wide|expand|auto width", Pick(&[L("Авто", "Auto"), L("Шире", "Wide"), L("Макс.", "Wider")], Isle::rest_width_at)),
     knob("form", Tab::Look, L("Форма", "Shape"), L("Вырез прирастает к краю экрана", "A notch grows out of the screen edge"), "вырез|капсула|челка|notch|capsule", Pick(&[L("Капсула", "Capsule"), L("Вырез", "Notch")], |i| Isle::chosen(&i.whole("look"), "form", 2, 0))),
     knob("round", Tab::Look, L("Углы", "Corners"), NONE, "скругление|круглые|острые|rounded|sharp", Pick(&[L("Круглые", "Round"), L("Мягкие", "Soft")], |i| Isle::chosen(&i.whole("look"), "round", 2, 0))),
@@ -266,7 +266,8 @@ impl Isle {
 
     /// Высота страницы без шапки.
     pub(super) fn knobs_tall(&self, t: Tab) -> f32 {
-        if t == Tab::Settings { MOST } else { (self.knob_rows(t).1 + FOOT).min(MOST) }
+        let most = self.open_list_limit();
+        if t == Tab::Settings { most } else { (self.knob_rows(t).1 + FOOT).min(most) }
     }
 
     /// Высота списка и окошка, в котором он ездит.
