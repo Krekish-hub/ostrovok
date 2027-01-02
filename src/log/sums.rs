@@ -33,6 +33,31 @@ fn count(line: &str, field: &str) -> Option<u64> {
     line.split_once(field)?.1.split(',').next()?.split_whitespace().next()?.parse().ok()
 }
 
+/// Новая строка явно указывает покрытие. Старые/обрезанные строки не
+/// позволяют восстановить распределение максимума по двум наблюдениям.
+fn full_split(line: &str, samples: u64) -> bool {
+    line.split_once("DXGI разбивка ").and_then(|(_, tail)| tail.split(',').next())
+        .and_then(|value| value.trim().split_once(" из "))
+        .is_some_and(|(split, total)| split.parse::<u64>().ok() == Some(samples)
+            && total.parse::<u64>().ok() == Some(samples) && samples > 0)
+}
+
+fn exact_count(line: &str, field: &str) -> Option<u64> {
+    line.split_once(field)?.1.split(',').next()?.trim().parse().ok()
+}
+
+/// The raw field must itself be explicitly present in a complete new split.
+fn exact_raw(line: &str) -> Option<Option<u32>> {
+    let value = line.split_once("DXGI разность ")?.1.split(',').next()?.trim();
+    if value == "неизвестна" { Some(None) }
+    else { value.strip_prefix("до ")?.strip_suffix(" (не очередь)")?.parse().ok().map(Some) }
+}
+/// None = нет/некорректное поле; Some(None) = явно нет наблюдений.
+fn split_gap(line: &str, field: &str) -> Option<Option<u32>> {
+    let value = line.split_once(field)?.1.split(',').next()?.trim();
+    if value == "нет в разбивке" { Some(None) }
+    else { value.strip_prefix("до ")?.parse().ok().map(Some) }
+}
 /// День, кто пишет и что.
 fn parts(line: &str) -> Option<(&str, &str, &str)> {
     let (day, rest) = line.trim_end().split_once(' ')?;
@@ -59,11 +84,35 @@ pub fn sums(log: &str) -> String {
             s.missed += n("не ответил ");
             let maximum = |field| count(what, field).and_then(|v| u32::try_from(v).ok());
             s.legacy_queue = s.legacy_queue.max(maximum("в очереди до "));
-            s.dxgi.max_gap = s.dxgi.max_gap.max(maximum("DXGI разность до "));
-            s.dxgi.samples += count(what, "DXGI выборок ").unwrap_or(0);
-            s.dxgi.repeated += count(what, "DXGI повторов ").unwrap_or(0);
-            s.dxgi.unavailable += count(what, "DXGI недоступно ").unwrap_or(0);
-            s.dxgi.resets += count(what, "DXGI несопоставимо ").unwrap_or(0);
+            let raw = maximum("DXGI разность до ");
+            let samples = count(what, "DXGI выборок ").unwrap_or(0);
+            let repeated = count(what, "DXGI повторов ").unwrap_or(0);
+            let unavailable = count(what, "DXGI недоступно ").unwrap_or(0);
+            let resets = count(what, "DXGI несопоставимо ").unwrap_or(0);
+            s.dxgi.max_gap = s.dxgi.max_gap.max(raw);
+            s.dxgi.samples += samples;
+            s.dxgi.repeated += repeated;
+            s.dxgi.unavailable += unavailable;
+            s.dxgi.resets += resets;
+            // Old lines only know the raw max. Never infer which sample produced
+            // it, even when all reported samples were repeated. Accept a split
+            // only if a real new line accounts for its complete sample set.
+            let without = split_gap(what, "DXGI без обнаруженного повтора ");
+            let repeat = split_gap(what, "DXGI при повторе ");
+            let other = repeated.checked_add(unavailable).and_then(|n| n.checked_add(resets))
+                .and_then(|n| samples.checked_sub(n));
+            if let (Some(without), Some(repeat), Some(other)) = (without, repeat, other) {
+                if full_split(what, samples) && (other > 0) == without.is_some()
+                    && (repeated > 0) == repeat.is_some() && without.max(repeat) == raw
+                    && exact_raw(what) == Some(raw)
+                    && [("DXGI выборок ", samples), ("DXGI повторов ", repeated),
+                        ("DXGI недоступно ", unavailable), ("DXGI несопоставимо ", resets)]
+                        .iter().all(|(field, n)| exact_count(what, field) == Some(*n)) {
+                    s.dxgi.split_samples += samples;
+                    s.dxgi.max_without_repeat = s.dxgi.max_without_repeat.max(without);
+                    s.dxgi.max_repeated = s.dxgi.max_repeated.max(repeat);
+                }
+            }
         }
     }
     let mut out = String::new();
@@ -136,13 +185,13 @@ mod tests {
         f.dxgi.record(Sample::Unavailable);
         f.dxgi.record(Sample::Reset);
         let mut log = format!("27.12 0:01 островок: {}\n", f.text("док"));
-        assert!(sums(&log).ends_with("DXGI разность неизвестна, DXGI выборок 2, DXGI повторов 0, DXGI недоступно 1, DXGI несопоставимо 1\n"));
+        assert!(sums(&log).ends_with("DXGI разность неизвестна, DXGI выборок 2, DXGI повторов 0, DXGI недоступно 1, DXGI несопоставимо 1, DXGI разбивка 2 из 2, DXGI без обнаруженного повтора нет в разбивке, DXGI при повторе нет в разбивке\n"));
         let mut next = super::super::Frames { all: 10, ..Default::default() };
         next.dxgi.record(Sample::Observed { gap: 0, repeated: false });
         next.dxgi.record(Sample::Observed { gap: 0, repeated: true });
         log += &format!("27.12 0:02 островок: {}\n", next.text("док"));
         log += "27.12 0:03 островок: плавность, док: кадров 20, в очереди до 9\n";
-        assert_eq!(sums(&log), "Итоги 27.12\n  док: кадров 40, опоздало 5.0 %, рывков 1, худший 75 мс, экран не ответил 3, старое поле очереди (непроверено) до 9, DXGI разность до 0 (не очередь), DXGI выборок 4, DXGI повторов 1, DXGI недоступно 1, DXGI несопоставимо 1\n");
+        assert_eq!(sums(&log), "Итоги 27.12\n  док: кадров 40, опоздало 5.0 %, рывков 1, худший 75 мс, экран не ответил 3, старое поле очереди (непроверено) до 9, DXGI разность до 0 (не очередь), DXGI выборок 4, DXGI повторов 1, DXGI недоступно 1, DXGI несопоставимо 1, DXGI разбивка 4 из 4, DXGI без обнаруженного повтора до 0, DXGI при повторе до 0\n");
         next.dxgi.record(Sample::Observed { gap: 7, repeated: true });
         next.dxgi.record(Sample::Observed { gap: 1, repeated: false });
         let first = format!("27.12 0:00 островок: {}\n", next.text("док"));
@@ -163,10 +212,79 @@ mod tests {
         let report = sums(&format!("27.12 0:00 островок: {raw}\n"));
         assert!(report.contains("опоздало 1.0 %, рывков 1, худший 90 мс, экран не ответил 2"));
         assert!(report.contains("DXGI разность до 1766 (не очередь), DXGI выборок 3, DXGI повторов 2"));
+        assert!(report.contains("DXGI разбивка 3 из 3, DXGI без обнаруженного повтора до 1030, DXGI при повторе до 1766"));
         assert!(!raw.contains("в очереди до"));
         let mut f = super::super::Frames { all: 1, ..Default::default() };
         f.dxgi.record(crate::paint::present::Sample::Observed { gap: u32::MAX, repeated: false });
         assert!(sums(&format!("27.12 0:01 островок: {}\n", f.text("док"))).contains("DXGI разность до 4294967295 (не очередь)"));
+    }
+
+    #[test]
+    fn all_repeat_interval_and_no_false_freshness() {
+        use crate::paint::present::{Counts, Tracker};
+        let t = Tracker::default();
+        let counts = |gap: u32| Counts { submitted: 10 + gap, presented: 10, refresh: 2, sync_refresh: 3, qpc: 100 };
+        let _ = t.observe(Some(counts(12800))); // baseline in previous reporting interval
+        let mut f = super::super::Frames { all: 250, late: 1, worst: 21.0, ..Default::default() };
+        for gap in [12890, 13210, 14650] { f.dxgi.record(t.observe(Some(counts(gap)))); }
+        let report = sums(&format!("02.01 12:44:45 островок: {}\n", f.text("островок")));
+        assert!(report.contains("кадров 250, опоздало 0.4 %, рывков 0, худший 21 мс"));
+        assert!(report.contains("DXGI разность до 14650 (не очередь), DXGI выборок 3, DXGI повторов 3"));
+        assert!(report.contains("DXGI разбивка 3 из 3, DXGI без обнаруженного повтора нет в разбивке, DXGI при повторе до 14650"));
+        // Missing data clears comparison history. The next baseline is not a
+        // detected repeat, but is not guaranteed fresh either.
+        f.dxgi.record(t.observe(None));
+        f.dxgi.record(t.observe(Some(counts(14778))));
+        assert!(f.text("островок").contains("DXGI разбивка 5 из 5, DXGI без обнаруженного повтора до 14778, DXGI при повторе до 14650"));
+    }
+
+    #[test]
+    fn mixed_old_and_new_provenance_never_guesses_historical_maximum() {
+        use crate::paint::present::Sample;
+        let historical = "02.01 11:44:45 островок: плавность, островок: кадров 250, опоздало 0 (0.0 %), рывков 0, худший 16 мс, рисование 0.3 мс в среднем, до 1, DXGI разность до 12890 (не очередь), DXGI выборок 9, DXGI повторов 9, DXGI недоступно 0, DXGI несопоставимо 0\n";
+        let old = sums(historical);
+        assert!(old.contains("DXGI разность до 12890 (не очередь), DXGI выборок 9, DXGI повторов 9"));
+        assert!(old.contains("DXGI разбивка неизвестна"));
+        assert!(!old.contains("DXGI при повторе до"));
+        let mut f = super::super::Frames { all: 50, late: 2, jerk: 1, worst: 91.0, missed: 1, ..Default::default() };
+        f.dxgi.record(Sample::Observed { gap: 0, repeated: false });
+        f.dxgi.record(Sample::Observed { gap: 7, repeated: true });
+        let new = format!("02.01 12:00:00 островок: {}\n", f.text("островок"));
+        let mixed = sums(&(historical.to_owned() + &new));
+        assert!(mixed.contains("кадров 300, опоздало 0.7 %, рывков 1, худший 91 мс, экран не ответил 1"));
+        assert!(mixed.contains("DXGI разность до 12890 (не очередь), DXGI выборок 11, DXGI повторов 10"));
+        assert!(mixed.contains("DXGI разбивка 2 из 11, DXGI без обнаруженного повтора до 0, DXGI при повторе до 7"));
+        // Malformed split or non-partitioning maxima: preserve old counters
+        // and raw max, but never claim coverage. Unknown labels don't collide.
+        for bad in [new.replace("DXGI разбивка 2", "DXGI разбивка 3"),
+            new.replace("DXGI разбивка 2 из 2", "DXGI разбивка 2 из 99"),
+            new.replace("DXGI повторов 1", "DXGI повторов неизвестно"),
+            new.replace("DXGI при повторе до 7", "DXGI при повторе до 8"),
+            new.replace("DXGI повторов 1", "DXGI повторов 1 непроверено"),
+            new.replace("DXGI без обнаруженного повтора до 0", "DXGI неизвестное поле до 0")] {
+            let result = sums(&bad);
+            assert!(result.contains("DXGI разность до 7 (не очередь), DXGI выборок 2"));
+            assert!(result.contains("DXGI разбивка неизвестна"));
+        }
+        let mut f = super::super::Frames { all: 1, ..Default::default() };
+        f.dxgi.record(Sample::Observed { gap: u32::MAX, repeated: true });
+        assert!(sums(&format!("02.01 12:00:00 островок: {}\n", f.text("островок"))).contains("DXGI при повторе до 4294967295"));
+    }
+
+    #[test]
+    fn unavailable_split_requires_explicit_raw_unknown() {
+        use crate::paint::present::Sample;
+        let mut f = super::super::Frames { all: 2, ..Default::default() };
+        f.dxgi.record(Sample::Unavailable);
+        f.dxgi.record(Sample::Reset);
+        let new = format!("02.01 12:00:00 островок: {}\n", f.text("островок"));
+        assert!(sums(&new).contains("DXGI разбивка 2 из 2"));
+        for bad in [new.replace("DXGI разность неизвестна, ", ""),
+            new.replace("DXGI разность неизвестна", "DXGI разность повреждена")] {
+            let result = sums(&bad);
+            assert!(result.contains("DXGI разность неизвестна, DXGI выборок 2, DXGI повторов 0, DXGI недоступно 1, DXGI несопоставимо 1"));
+            assert!(result.contains("DXGI разбивка неизвестна"));
+        }
     }
 
     #[test]
