@@ -2,7 +2,8 @@
 //! а мы убираем окно, когда оно уже за краем: иначе внизу остаётся полоска.
 //! Прежний режим лежит в файле, пока панель спрятана: по нему вернём всё и после сбоя.
 use crate::{log, start, sys, tray, Msg};
-use std::path::PathBuf;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::{Mutex, OnceLock};
@@ -31,8 +32,73 @@ pub fn look() {
     let _ = BELL.get().map(|b| b.send(Cmd::Look));
 }
 
-/// Панель сейчас прячем мы. Замок не даёт спрятать её снова, пока программа закрывается.
-static HIDING: Mutex<bool> = Mutex::new(false);
+/// Панель прячем только после записи прежнего режима. Ждущую просьбу может разбудить `Look`, но не закрытие.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Hiding {
+    Off,
+    WaitingShell,
+    WaitingMarker,
+    On,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Remember {
+    Ready,
+    MissingTray,
+    Blocked,
+}
+
+impl Hiding {
+    fn attempt(&mut self, explicit: bool, remember: impl FnOnce() -> Remember) -> bool {
+        if !explicit && !matches!(*self, Self::WaitingShell | Self::WaitingMarker) { return false; }
+        *self = match remember() {
+            Remember::Ready => Self::On,
+            Remember::MissingTray => Self::WaitingShell,
+            Remember::Blocked => Self::WaitingMarker,
+        };
+        *self == Self::On
+    }
+
+    fn cancel(&mut self) {
+        *self = Self::Off;
+    }
+}
+
+static HIDING: Mutex<Hiding> = Mutex::new(Hiding::Off);
+
+fn hiding_now() -> Hiding {
+    *HIDING.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Без дока нет собственного окна трея. Даём Проводнику немного времени при первой просьбе,
+/// затем ждём только явного повторного включения или уже имеющегося события Look.
+const SHELL_TRIES: u8 = 5;
+const SHELL_WAIT: Duration = Duration::from_secs(1);
+
+#[derive(Default)]
+struct ShellRetry(u8);
+
+impl ShellRetry {
+    fn begin(&mut self, state: Hiding) {
+        self.0 = if state == Hiding::WaitingShell { SHELL_TRIES } else { 0 };
+    }
+
+    fn delay(&self, state: Hiding) -> Option<Duration> {
+        (self.0 > 0 && state == Hiding::WaitingShell).then_some(SHELL_WAIT)
+    }
+
+    fn tick(&mut self, state: Hiding) -> bool {
+        if self.delay(state).is_none() {
+            self.cancel();
+            return false;
+        }
+        self.0 -= 1;
+        true
+    }
+
+    fn cancel(&mut self) { self.0 = 0; }
+}
+
 /// Показывать панель, если задержать курсор у нижнего края. Со своей нижней панелью это только мешает.
 pub static EDGE: AtomicBool = AtomicBool::new(true);
 
@@ -46,7 +112,7 @@ pub fn main_bar() -> Option<HWND> {
     while let Ok(h) = unsafe { FindWindowExW(None, last, w!("Shell_TrayWnd"), None) } {
         let mut pid = 0;
         unsafe { GetWindowThreadProcessId(h, Some(&mut pid)) };
-        if pid != std::process::id() {
+        if pid != 0 && pid != std::process::id() {
             return Some(h);
         }
         last = Some(h);
@@ -70,19 +136,49 @@ fn mode() -> u32 {
     unsafe { SHAppBarMessage(ABM_GETSTATE, &mut d) as u32 }
 }
 
+fn valid_mode(state: u32) -> bool {
+    state & !(ABS_AUTOHIDE | ABS_ALWAYSONTOP) == 0
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Capture {
+    State(u32),
+    MissingTray,
+    Unknown,
+}
+
+/// Ноль у GETSTATE годится только тогда, когда реальная панель не исчезла за время запроса.
+fn capture_mode<T: PartialEq>(mut main: impl FnMut() -> Option<T>, read: impl FnOnce() -> u32) -> Capture {
+    let Some(h) = main() else { return Capture::MissingTray };
+    let state = read();
+    if main() != Some(h) { return Capture::MissingTray; }
+    if valid_mode(state) { Capture::State(state) } else { Capture::Unknown }
+}
+
+fn read_marker(path: &Path) -> io::Result<Option<u32>> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => text.trim().parse::<u32>().ok().filter(|state| valid_mode(*state)).map(Some)
+            .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidData)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
 fn set_mode(state: u32) {
     // пока Проводник занят или меняются окна панели, просьба может потеряться: убеждаемся, что она дошла
     for _ in 0..20 {
-        ask_mode(state);
-        if mode() & ABS_AUTOHIDE == state & ABS_AUTOHIDE {
-            break;
+        if let Some(h) = main_bar() {
+            ask_mode(state, h);
+            if mode() & ABS_AUTOHIDE == state & ABS_AUTOHIDE && main_bar() == Some(h) {
+                break;
+            }
         }
         std::thread::sleep(Duration::from_millis(100));
     }
 }
 
-fn ask_mode(state: u32) {
-    let mut d = APPBARDATA { cbSize: size_of::<APPBARDATA>() as u32, hWnd: main_bar().unwrap_or_default(), lParam: LPARAM(state as isize), ..Default::default() };
+fn ask_mode(state: u32, h: HWND) {
+    let mut d = APPBARDATA { cbSize: size_of::<APPBARDATA>() as u32, hWnd: h, lParam: LPARAM(state as isize), ..Default::default() };
     unsafe { SHAppBarMessage(ABM_SETSTATE, &mut d) };
 }
 
@@ -96,36 +192,85 @@ fn show(on: bool) {
     }
 }
 
+/// Три наблюдения подряд: настоящая панель на месте, окна видны и режим вернулся.
+fn restore_seen(seen: &mut usize, count: usize, visible: bool, actual: Option<u32>, wanted: u32) -> bool {
+    let ready = count > 0 && visible && actual.is_some_and(|state| state & ABS_AUTOHIDE == wanted & ABS_AUTOHIDE);
+    *seen = if ready { *seen + 1 } else { 0 };
+    *seen >= 3
+}
+
+/// Не забываем прежний режим, пока Проводник действительно его не вернул.
+fn finish_restore(path: &Path, confirmed: bool) -> bool {
+    confirmed && std::fs::remove_file(path).is_ok()
+}
+
 /// Вернуть панель, как была. Ничего не делает, если мы её не прятали.
 pub fn restore() {
     let mut hiding = HIDING.lock().unwrap_or_else(|e| e.into_inner());
-    *hiding = false;
-    if let Ok(was) = std::fs::read_to_string(note()) {
+    hiding.cancel();
+    let path = note();
+    let wanted = match read_marker(&path) {
+        Ok(Some(wanted)) => wanted,
+        Ok(None) => return,
+        Err(_) => {
+            // Прежний режим неизвестен: не угадываем его и не стираем запись.
+            tray::stop();
+            show(true);
+            log::note("не удалось прочитать прежний режим панели Windows; её окно возвращено без смены режима");
+            return;
+        }
+    };
+    {
         tray::stop(); // просьбы к панели идут через первое окно её класса, а это могло быть наше
         show(true);
-        set_mode(was.trim().parse().unwrap_or(0));
+        set_mode(wanted);
         // прошлая просьба спрятать панель могла ещё не выполниться и сработать уже после нашей
         let mut seen = 0;
         for _ in 0..20 {
             std::thread::sleep(Duration::from_millis(50));
-            seen = if bars().iter().all(|&h| unsafe { IsWindowVisible(h) }.as_bool()) { seen + 1 } else { 0 };
-            if seen == 3 {
+            let main = main_bar();
+            let all = bars();
+            let visible = all.iter().all(|&h| unsafe { IsWindowVisible(h) }.as_bool());
+            // GETSTATE без панели может вернуть ноль, как будто автоскрытие выключено.
+            let actual = main.filter(|h| all.contains(h)).and_then(|h| {
+                let state = mode();
+                (main_bar() == Some(h) && valid_mode(state)).then_some(state)
+            });
+            if restore_seen(&mut seen, all.len(), visible, actual, wanted) {
                 break;
             }
             show(true);
         }
-        let _ = std::fs::remove_file(note());
+        if !finish_restore(&path, seen >= 3) {
+            log::note("не удалось подтвердить возврат панели Windows или убрать запись о прежнем режиме");
+        }
     }
 }
 
-fn hide() -> bool {
-    let mut hiding = HIDING.lock().unwrap_or_else(|e| e.into_inner());
-    // файл уже есть после сбоя: в нём настоящий прежний режим, а не наш
-    if !note().exists() && std::fs::write(note(), mode().to_string()).is_err() {
-        return false; // не сможем вернуть, значит и не прячем
+fn remember(path: &Path, read: impl FnOnce() -> Capture) -> Remember {
+    match read_marker(path) {
+        Ok(Some(_)) => Remember::Ready, // в оставшейся записи настоящий прежний режим, а не наш
+        Ok(None) => {
+            let state = match read() {
+                Capture::State(state) if valid_mode(state) => state,
+                Capture::MissingTray => return Remember::MissingTray,
+                _ => return Remember::Blocked,
+            };
+            // Не подменяем запись, если она появилась за время запроса.
+            let wrote = match std::fs::OpenOptions::new().write(true).create_new(true).open(path) {
+                Ok(mut file) => file.write_all(state.to_string().as_bytes()).and_then(|_| file.sync_all()).is_ok(),
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => read_marker(path).is_ok_and(|state| state.is_some()),
+                Err(_) => false,
+            };
+            if wrote { Remember::Ready } else { Remember::Blocked }
+        }
+        Err(_) => Remember::Blocked, // неопределённое прошлое: не прячем панель
     }
-    *hiding = true;
-    true
+}
+
+fn hide(explicit: bool) -> bool {
+    let mut hiding = HIDING.lock().unwrap_or_else(|e| e.into_inner());
+    hiding.attempt(explicit, || remember(&note(), || capture_mode(main_bar, mode)))
 }
 
 fn monitor(p: POINT) -> RECT {
@@ -185,22 +330,32 @@ fn pace(calm: bool, told: bool, game: bool) -> Duration {
 pub fn watch(_: EventLoopProxy<Msg>, commands: Receiver<Cmd>) {
     let mut said: Option<Instant> = None;
     let mut on = false;
+    let mut retry = ShellRetry::default();
     let mut peek: Option<Instant> = None; // до какого времени показываем
     let mut slide = Instant::now(); // даём анимации доиграть
     let mut edge = 0;
     let mut calm = false; // панель спрятана, и за краем экрана следить не нужно
     loop {
-        // выключено: просто ждём и ничего не тратим
+        // Выключено: просто ждём. Только первая просьба без Проводника имеет короткий предел ожидания.
         let pace = pace(calm, tray::TOLD.load(Ordering::Relaxed), peek.is_none() && crate::HIDDEN.load(Ordering::Relaxed));
-        let cmd = if on { commands.recv_timeout(pace) } else { commands.recv().map_err(|_| RecvTimeoutError::Disconnected) };
+        let cmd = if on { commands.recv_timeout(pace) } else if let Some(wait) = retry.delay(hiding_now()) {
+            commands.recv_timeout(wait)
+        } else { commands.recv().map_err(|_| RecvTimeoutError::Disconnected) };
         calm = false;
         match cmd {
             Ok(Cmd::Hide(true)) => {
-                on = hide();
+                on = hide(true);
+                retry.begin(hiding_now());
                 slide = Instant::now();
+                if !on {
+                    peek = None;
+                    show(true);
+                    log::note("панель Windows не спрятана: прежний режим не подтверждён");
+                }
             }
             Ok(Cmd::Hide(false)) => {
                 on = false;
+                retry.cancel();
                 peek = None;
                 restore();
             }
@@ -214,6 +369,20 @@ pub fn watch(_: EventLoopProxy<Msg>, commands: Receiver<Cmd>) {
                     }
                 }
             }
+            Ok(Cmd::Look) if !on => {
+                if hide(false) {
+                    on = true;
+                    slide = Instant::now();
+                }
+                if hiding_now() != Hiding::WaitingShell { retry.cancel(); }
+            }
+            Err(RecvTimeoutError::Timeout) if !on => {
+                if retry.tick(hiding_now()) && hide(false) {
+                    on = true;
+                    slide = Instant::now();
+                }
+                if hiding_now() != Hiding::WaitingShell { retry.cancel(); }
+            }
             Ok(Cmd::Peek | Cmd::Look) | Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return,
         }
@@ -221,7 +390,7 @@ pub fn watch(_: EventLoopProxy<Msg>, commands: Receiver<Cmd>) {
             continue;
         }
         let hiding = HIDING.lock().unwrap_or_else(|e| e.into_inner());
-        if !*hiding {
+        if *hiding != Hiding::On {
             return; // программа закрывается
         }
         if mode() & ABS_AUTOHIDE == 0 {
@@ -272,6 +441,154 @@ pub fn watch(_: EventLoopProxy<Msg>, commands: Receiver<Cmd>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn restore_needs_real_visible_tray_and_original_mode() {
+        for wanted in [0, ABS_AUTOHIDE] {
+            let other = wanted ^ ABS_AUTOHIDE;
+            let mut seen = 0;
+            // Windows can return 0 for GETSTATE while Explorer is absent.
+            // all() on zero windows is true, but that is not a restored tray.
+            for _ in 0..20 {
+                assert!(!restore_seen(&mut seen, 0, true, None, wanted));
+                assert!(!restore_seen(&mut seen, 1, true, None, wanted));
+                assert!(!restore_seen(&mut seen, 1, true, Some(other), wanted));
+            }
+            assert_eq!(seen, 0);
+            assert!(!restore_seen(&mut seen, 2, true, Some(wanted), wanted));
+            assert!(!restore_seen(&mut seen, 2, true, Some(wanted), wanted));
+            assert!(!restore_seen(&mut seen, 2, false, Some(wanted), wanted));
+            assert_eq!(seen, 0, "a hidden or replaced bar resets confirmation");
+            assert!(!restore_seen(&mut seen, 2, true, Some(wanted), wanted));
+            assert!(!restore_seen(&mut seen, 2, true, Some(wanted), wanted));
+            assert!(restore_seen(&mut seen, 2, true, Some(wanted), wanted));
+        }
+    }
+
+    #[test]
+    fn deferred_taskbar_restore_keeps_original_marker_through_next_hide() {
+        let dir = std::env::temp_dir().join(format!("ostrovok-taskbar-recovery-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("taskbar");
+        std::fs::write(&path, ABS_AUTOHIDE.to_string()).unwrap();
+        assert!(!finish_restore(&path, false), "unconfirmed restoration must retain the marker");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), ABS_AUTOHIDE.to_string());
+        assert_eq!(remember(&path, || panic!("do not replace original mode on next hide")), Remember::Ready);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), ABS_AUTOHIDE.to_string());
+        assert!(finish_restore(&path, true), "confirmed recovery may remove the marker");
+        assert!(!path.exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn first_hide_waits_for_real_original_mode_and_retries_only_pending_intent() {
+        let dir = std::env::temp_dir().join(format!("ostrovok-taskbar-capture-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("taskbar");
+        let mut state = Hiding::Off;
+        assert!(!state.attempt(false, || panic!("disabled state must not retry")));
+        let reads = std::cell::Cell::new(0);
+        assert!(!state.attempt(true, || remember(&path, || capture_mode(|| None::<u8>, || {
+            reads.set(reads.get() + 1);
+            0
+        }))));
+        assert_eq!(reads.get(), 0, "no GETSTATE without a real tray");
+        assert_eq!(state, Hiding::WaitingShell);
+        assert!(!path.exists());
+        state.cancel(); // Hide(false) calls restore, which cancels even a waiting request
+        assert!(!state.attempt(false, || panic!("canceled waiting request must not retry")));
+        assert!(!state.attempt(true, || remember(&path, || capture_mode(|| None::<u8>, || 0))));
+        let mut changing = [Some(1u8), Some(2u8)].into_iter();
+        assert!(!state.attempt(false, || remember(&path, || capture_mode(|| changing.next().flatten(), || 0))));
+        assert!(!path.exists(), "a shell change during GETSTATE is not a capture");
+        assert!(!state.attempt(false, || remember(&path, || capture_mode(|| Some(2u8), || 1 << 31))));
+        assert_eq!(state, Hiding::WaitingMarker, "an unknown mode is blocked, not a missing tray");
+        assert!(!path.exists());
+        assert!(state.attempt(false, || remember(&path, || capture_mode(|| Some(2u8), || ABS_AUTOHIDE))));
+        assert_eq!(state, Hiding::On);
+        assert_eq!(read_marker(&path).unwrap(), Some(ABS_AUTOHIDE));
+        assert_eq!(remember(&path, || panic!("later hides keep the captured original")), Remember::Ready);
+        state.cancel(); // disable or restore cancels any future Look retry
+        assert!(!state.attempt(false, || panic!("restore canceled pending intent")));
+        assert_eq!(read_marker(&path).unwrap(), Some(ABS_AUTOHIDE));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn corrupt_or_unreadable_taskbar_marker_is_not_a_valid_original_mode() {
+        let dir = std::env::temp_dir().join(format!("ostrovok-taskbar-invalid-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("taskbar");
+        for bad in ["", "not a mode", "2147483648"] {
+            std::fs::write(&path, bad).unwrap();
+            assert!(read_marker(&path).is_err(), "never invent a default prior state");
+            assert_eq!(remember(&path, || panic!("do not replace a corrupt marker")), Remember::Blocked);
+            assert!(!finish_restore(&path, false));
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), bad);
+        }
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        assert!(read_marker(&path).is_err());
+        assert_eq!(remember(&path, || panic!("do not overwrite an unreadable marker")), Remember::Blocked);
+        assert!(path.is_dir());
+        std::fs::remove_dir(&path).unwrap();
+        std::fs::write(&path, "corrupt").unwrap();
+        let mut state = Hiding::Off;
+        assert!(!state.attempt(true, || remember(&path, || panic!("invalid marker must not be overwritten"))));
+        assert_eq!(state, Hiding::WaitingMarker);
+        std::fs::write(&path, ABS_AUTOHIDE.to_string()).unwrap(); // restored valid original from backup
+        assert!(state.attempt(false, || remember(&path, || panic!("valid prior marker must be preserved"))));
+        assert_eq!(state, Hiding::On);
+        assert_eq!(read_marker(&path).unwrap(), Some(ABS_AUTOHIDE));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn waiting_without_tray_events_retries_only_with_a_short_budget() {
+        let mut state = Hiding::Off;
+        let mut retry = ShellRetry::default();
+        for ready in [Hiding::Off, Hiding::On, Hiding::WaitingMarker] {
+            retry.begin(ready);
+            assert_eq!(retry.delay(ready), None);
+            assert!(!retry.tick(ready));
+        }
+        assert!(!state.attempt(true, || Remember::MissingTray));
+        retry.begin(state);
+        // No Look events (the Windows taskbar is hidden without our Dock).
+        for _ in 0..SHELL_TRIES {
+            assert_eq!(retry.delay(state), Some(SHELL_WAIT));
+            assert!(retry.tick(state));
+            assert!(!state.attempt(false, || Remember::MissingTray));
+        }
+        assert_eq!(retry.delay(state), None, "expired retry budget must block for commands");
+        assert!(!retry.tick(state));
+        assert!(state.attempt(false, || Remember::Ready), "an existing Look can still retry after the cap");
+        retry.cancel();
+        assert_eq!(retry.delay(state), None);
+
+        // A new explicit hide can wait again; a successful timer wake stops waiting.
+        assert!(!state.attempt(true, || Remember::MissingTray));
+        retry.begin(state);
+        assert!(retry.tick(state));
+        assert!(state.attempt(false, || Remember::Ready));
+        retry.cancel();
+        assert_eq!(retry.delay(state), None);
+
+        assert!(!state.attempt(true, || Remember::MissingTray));
+        retry.begin(state);
+        assert!(!state.attempt(false, || Remember::Blocked));
+        assert_eq!(retry.delay(state), None, "invalid marker is never polled");
+        assert!(!retry.tick(state));
+        assert!(!state.attempt(true, || Remember::MissingTray));
+        retry.begin(state);
+        state.cancel(); // Hide(false) / terminal restore
+        assert_eq!(retry.delay(state), None);
+        assert!(!retry.tick(state));
+        assert!(!state.attempt(false, || panic!("a late Look must not hide after cancellation")));
+    }
 
     #[test]
     fn paces() {

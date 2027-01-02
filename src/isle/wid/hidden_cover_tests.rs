@@ -19,7 +19,7 @@ fn fixture(count: usize) -> Desk {
     let mut d = Desk {
         h: HWND::default(), act: Box::new(|_| {}), on: true, covered: false, asleep: false,
         born: Instant::now(), now: 0.0, last: 0.0, moving: false, tiles: Vec::new(), carry: None,
-        edit: None, screens: Vec::new(), queue: Vec::new(), told: None, root: (0, 0), pace: 1,
+        edit: None, screens: Vec::new(), queue: Vec::new(), pending_adds: Vec::new(), screen_override: None, told: None, root: (0, 0), pace: 1,
         gear: None, failed: -9.0, look: Look::read(&Value::Null, tint::GRAY), skin: 0,
         light: false, lite: false, still: false, looks: VecDeque::new(), looked: -9.0,
         top: false, wants: (false, false, false), loaded: -9.0, read: [NEVER; 2], asked: HashMap::new(),
@@ -46,6 +46,212 @@ fn fixture(count: usize) -> Desk {
         });
     }
     d
+}
+
+/// Use the same windowless host fixture: requests for present cards must not even visit screens().
+#[test]
+fn quick_set_host_deduplicates_live_and_queued_cards() {
+    let mut d = fixture(2);
+    d.queue.push(Slot { id: 7, kind: Kind::Clock, size: Size::S, face: 0, at: Place::read(&Value::Null) });
+    let before = d.tiles.iter().map(|t| t.slot.clone()).collect::<Vec<_>>();
+    for _ in 0..3 {
+        d.said(&json!({"t":"wid", "add-missing":["tune", "clock", "tune", "clock", "invalid"]}));
+    }
+    assert_eq!(d.tiles.iter().map(|t| t.slot.clone()).collect::<Vec<_>>(), before);
+    assert_eq!(d.queue.len(), 1);
+    assert!(d.screens.is_empty(), "no desktop placement was needed");
+    d.tiles[0].gone = true;
+    assert!(d.has_kind(Kind::Tune));
+    d.tiles[1].gone = true;
+    assert!(!d.has_kind(Kind::Tune), "a removed card can be added again");
+    assert!(d.has_kind(Kind::Clock));
+}
+
+fn waiting_desktop() -> (Desk, Screen, Slot) {
+    let mut d = fixture(0);
+    // Keep host placement deterministic and avoid rendering or real monitor changes.
+    d.asleep = true;
+    d.screen_override = Some(Vec::new());
+    let screen = Screen { name: "A".into(), id: "test".into(), x: -12000, y: 0, w: 1920, h: 1080, scale: 1.0 };
+    let slot = Slot { id: 7, kind: Kind::Clock, size: Size::S, face: 2, at: Place::pin((32.0, 40.0), Size::S, &screen) };
+    (d, screen, slot)
+}
+
+#[test]
+fn quick_set_waits_for_monitor_and_restores_exact_saved_card() {
+    let (mut d, screen, saved) = waiting_desktop();
+    let messages = std::sync::Arc::new(Mutex::new(Vec::new()));
+    let out = messages.clone();
+    d.act = Box::new(move |v| out.lock().unwrap().push(v));
+    let preset = json!({"t":"wid","on":true,"list":[saved.json()],"add-missing":["clock","month","focus","month","invalid"]});
+    for _ in 0..3 {
+        d.said(&preset);
+        assert!(d.tiles.is_empty());
+        assert_eq!(d.queue, [saved.clone()]);
+        assert_eq!(d.pending_adds, [PendingAdd::Missing(Kind::Month), PendingAdd::Missing(Kind::Focus)]);
+    }
+    assert!(messages.lock().unwrap().iter().all(|v| !v["list"].is_array()), "no fake coordinates or destructive save before enumeration");
+    assert_eq!(d.turn(), Next::Sleep(u32::MAX), "no permanent polling");
+
+    // WM_DISPLAYCHANGE/WM_SETTINGCHANGE enqueue Ev::Screens; the normal turn must
+    // process it even while the scene is empty and rendering is asleep.
+    d.covered = true;
+    d.screen_override = Some(vec![screen]);
+    put(Ev::Screens);
+    assert_eq!(d.turn(), Next::Sleep(u32::MAX));
+    let live = d.tiles.iter().filter(|t| !t.gone).map(|t| t.slot.clone()).collect::<Vec<_>>();
+    assert_eq!(live.iter().map(|s| s.kind).collect::<Vec<_>>(), [Kind::Clock, Kind::Month, Kind::Focus]);
+    assert_eq!(live[0], saved, "existing face, size, ID and position unchanged");
+    assert!(d.queue.is_empty() && d.pending_adds.is_empty());
+    assert_eq!(messages.lock().unwrap().iter().filter_map(|v| v["list"].as_array()).last().unwrap(), &live.iter().map(Slot::json).collect::<Vec<_>>());
+
+    d.said(&json!({"t":"wid","add-missing":["clock","month","focus"]}));
+    assert_eq!(d.tiles.len(), 3);
+    assert!(d.pending_adds.is_empty());
+}
+
+#[test]
+fn quick_set_off_cancels_missing_intent_without_losing_saved_card() {
+    let (mut d, screen, saved) = waiting_desktop();
+    d.said(&json!({"t":"wid","on":true,"list":[saved.json()],"add-missing":["clock","month","focus"]}));
+    assert_eq!(d.pending_adds.len(), 2);
+    d.said(&json!({"t":"wid","on":false}));
+    assert!(d.pending_adds.is_empty());
+    d.screen_override = Some(vec![screen]);
+    put(Ev::Screens);
+    assert_eq!(d.turn(), Next::Sleep(u32::MAX));
+    assert!(d.tiles.is_empty());
+    assert_eq!(d.queue, [saved.clone()]);
+    d.said(&json!({"t":"wid","on":true,"list":[saved.json()]}));
+    assert_eq!(d.tiles.iter().filter(|t| !t.gone).map(|t| t.slot.clone()).collect::<Vec<_>>(), [saved]);
+    assert!(d.pending_adds.is_empty());
+}
+
+#[test]
+fn queued_saved_cards_wake_on_screen_event_even_without_preset() {
+    let (mut d, screen, saved) = waiting_desktop();
+    d.said(&json!({"t":"wid","on":true,"list":[saved.json()]}));
+    assert!(d.pending_adds.is_empty() && d.tiles.is_empty());
+    d.covered = true;
+    d.screen_override = Some(vec![screen]);
+    put(Ev::Screens);
+    assert_eq!(d.turn(), Next::Sleep(u32::MAX));
+    assert_eq!(d.tiles.iter().filter(|t| !t.gone).map(|t| t.slot.clone()).collect::<Vec<_>>(), [saved]);
+    assert!(d.queue.is_empty());
+}
+
+#[test]
+fn manual_adds_wait_for_primary_monitor_and_preserve_order_with_presets() {
+    let (mut d, screen, saved) = waiting_desktop();
+    let messages = std::sync::Arc::new(Mutex::new(Vec::new()));
+    let out = messages.clone();
+    d.act = Box::new(move |v| out.lock().unwrap().push(v));
+    d.said(&json!({"t":"wid","on":true,"list":[saved.json()],"add":["month","month"]}));
+    d.said(&json!({"t":"wid","add-missing":["clock","month","focus"]}));
+    d.said(&json!({"t":"wid","add":["focus"]})); // intentional duplicate after the preset
+    d.said(&json!({"t":"wid","add-missing":["clock","month","focus"]}));
+    assert_eq!(d.pending_adds, [
+        PendingAdd::Manual(Kind::Month), PendingAdd::Manual(Kind::Month),
+        PendingAdd::Missing(Kind::Focus), PendingAdd::Manual(Kind::Focus)
+    ]);
+    assert_eq!(d.queue, [saved.clone()]);
+    assert!(messages.lock().unwrap().iter().all(|v| !v["list"].is_array()));
+    assert_eq!(d.turn(), Next::Sleep(u32::MAX));
+
+    d.covered = true;
+    d.screen_override = Some(vec![screen.clone()]);
+    put(Ev::Screens);
+    assert_eq!(d.turn(), Next::Sleep(u32::MAX));
+    let live = d.tiles.iter().filter(|t| !t.gone).map(|t| t.slot.clone()).collect::<Vec<_>>();
+    assert_eq!(live.iter().map(|s| s.kind).collect::<Vec<_>>(), [Kind::Clock, Kind::Month, Kind::Month, Kind::Focus, Kind::Focus]);
+    assert_eq!(live[0], saved);
+    assert!(live.iter().all(|s| s.at.id == screen.id));
+    assert!(d.queue.is_empty() && d.pending_adds.is_empty());
+    assert_eq!(messages.lock().unwrap().iter().filter_map(|v| v["list"].as_array()).last().unwrap(), &live.iter().map(Slot::json).collect::<Vec<_>>());
+}
+
+#[test]
+fn manual_waiting_adds_are_bounded_and_keep_actual_desktop_limit() {
+    let (mut d, screen, saved) = waiting_desktop();
+    let messages = std::sync::Arc::new(Mutex::new(Vec::new()));
+    let out = messages.clone();
+    d.act = Box::new(move |v| out.lock().unwrap().push(v));
+    d.said(&json!({"t":"wid","on":true,"list":[saved.json()],"add":vec!["clock"; MANY + 2]}));
+    assert_eq!(d.pending_adds.len(), MANY);
+    assert_eq!(messages.lock().unwrap().iter().filter(|v| v["full"] == true).count(), 2);
+
+    d.covered = true;
+    d.screen_override = Some(vec![screen]);
+    put(Ev::Screens);
+    assert_eq!(d.turn(), Next::Sleep(u32::MAX));
+    let live = d.tiles.iter().filter(|t| !t.gone).map(|t| t.slot.clone()).collect::<Vec<_>>();
+    assert_eq!(live.len(), MANY);
+    assert_eq!(live[0], saved);
+    let ids = live.iter().map(|s| s.id).collect::<std::collections::HashSet<_>>();
+    assert_eq!(ids.len(), MANY);
+    assert_eq!(messages.lock().unwrap().iter().filter(|v| v["full"] == true).count(), 3, "the saved card occupies one of the slots");
+    assert!(d.pending_adds.is_empty());
+}
+
+#[test]
+fn manual_only_startup_and_off_cancellation_do_not_require_a_saved_list() {
+    let (mut d, screen, _) = waiting_desktop();
+    let defaults = json!({"t":"wid","on":true,"list":[],"add":["clock","month","pc"]});
+    d.said(&defaults);
+    assert!(d.queue.is_empty() && d.tiles.is_empty());
+    assert_eq!(d.pending_adds.len(), 3);
+    d.said(&json!({"t":"wid","on":false}));
+    d.said(&json!({"t":"wid","add":["focus"]}));
+    assert!(d.pending_adds.is_empty(), "disabled host ignores late adds");
+
+    d.said(&defaults);
+    d.covered = true;
+    d.screen_override = Some(vec![screen]);
+    put(Ev::Screens);
+    assert_eq!(d.turn(), Next::Sleep(u32::MAX));
+    assert_eq!(d.tiles.iter().map(|t| t.slot.kind).collect::<Vec<_>>(), [Kind::Clock, Kind::Month, Kind::Pc]);
+    assert!(d.pending_adds.is_empty());
+}
+
+#[test]
+fn covered_off_on_does_not_count_hidden_gone_cards_against_limit() {
+    let (mut d, screen, saved) = waiting_desktop();
+    let messages = std::sync::Arc::new(Mutex::new(Vec::new()));
+    let out = messages.clone();
+    d.act = Box::new(move |v| out.lock().unwrap().push(v));
+    d.covered = true;
+    d.screen_override = Some(vec![screen]);
+    let enable = json!({"t":"wid","on":true,"list":[saved.json()]});
+    d.said(&enable);
+    assert_eq!(d.turn(), Next::Sleep(u32::MAX));
+
+    // Repeated enable/disable while the actual host stays asleep used to leave
+    // old gone cards until step(), so add_here counted over MANY although
+    // only one card was active. Also exercise two commands in one host turn.
+    for n in 0..MANY + 2 {
+        d.said(&json!({"t":"wid","on":false}));
+        if n % 2 == 0 { assert_eq!(d.turn(), Next::Sleep(u32::MAX)); }
+        d.said(&enable);
+        assert_eq!(d.turn(), Next::Sleep(u32::MAX));
+    }
+    d.said(&json!({"t":"wid","add":["focus"]}));
+    let live = d.tiles.iter().filter(|t| !t.gone).map(|t| t.slot.clone()).collect::<Vec<_>>();
+    assert_eq!(live.iter().map(|s| s.kind).collect::<Vec<_>>(), [Kind::Clock, Kind::Focus], "one saved card must not fill the desktop");
+    assert_eq!(live[0], saved);
+    assert_eq!(d.tiles.len(), 2, "gone tiles must not accumulate while sleeping");
+    assert!(messages.lock().unwrap().iter().all(|v| v["full"] != true));
+    assert_eq!(messages.lock().unwrap().iter().filter_map(|v| v["list"].as_array()).last().unwrap(), &live.iter().map(Slot::json).collect::<Vec<_>>());
+}
+
+#[test]
+fn visible_off_keeps_the_normal_card_exit_animation() {
+    let mut d = fixture(1);
+    let slot = d.tiles[0].slot.clone();
+    assert!(!d.asleep && !d.covered && d.tiles[0].shown);
+    d.said(&json!({"t":"wid","on":false}));
+    assert_eq!(d.tiles.len(), 1);
+    assert!(d.tiles[0].gone && d.tiles[0].seen.busy(d.now));
+    assert_eq!(d.tiles[0].slot, slot);
 }
 
 #[test]

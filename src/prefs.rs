@@ -24,7 +24,7 @@ const SCHEMA: &str = "island.schema";
 const CURRENT: u64 = 1;
 
 /// Только этот выпуск знакомит заново: будущие версии не должны повторять показ.
-pub(crate) const MEET_REFRESH: &str = "2.19.15";
+pub(crate) const MEET_REFRESH: &str = "2.19.16";
 const MEET_EPOCH: &str = "meet.epoch";
 
 /// Испорченный файл (свет погас во время записи) откладываем в сторону. Ошибка: файл держит другая программа.
@@ -252,23 +252,25 @@ mod tests {
     #[test]
     fn meet_refresh_only_this_release() {
         for old in [json!({"bar": "dock", "pet": false, "look": {"size": 1}, "share": false}),
-                    json!({"version": "1.1.0", "meet": {"step": 2, "shown": 2}})] {
+                    json!({"version": "1.1.0", "meet": {"step": 2, "shown": 2}}),
+                    json!({"meet.epoch": "2.19.15", "meet": {"step": 4, "epoch": "2.19.15"}, "rest.width": 2, "pet.id": "fox"}),
+                    json!({"meet.epoch": "2.19.15", "rest.width": 1, "lang": "en"})] {
             let mut profile = old.as_object().unwrap().clone();
             let mut skipped_release = profile.clone();
-            meet_refresh(&mut skipped_release, "2.19.16", false);
+            meet_refresh(&mut skipped_release, "2.19.17", false);
             assert_eq!(skipped_release, profile);
 
-            meet_refresh(&mut profile, "2.19.15", false);
-            assert_eq!(profile[MEET_EPOCH], "2.19.15");
+            meet_refresh(&mut profile, "2.19.16", false);
+            assert_eq!(profile[MEET_EPOCH], "2.19.16");
             assert_eq!(profile["meet"], json!({"step": 0, "epoch": MEET_REFRESH}));
             for (k, v) in old.as_object().unwrap() {
-                if k != "meet" { assert_eq!(profile[k], *v); }
+                if k != "meet" && k != MEET_EPOCH { assert_eq!(profile[k], *v); }
             }
             let pending = profile.clone();
-            meet_refresh(&mut profile, "2.19.15", false);
+            meet_refresh(&mut profile, "2.19.16", false);
             assert_eq!(profile, pending, "пока окно не открывалось, ждём следующего подходящего запуска");
             let mut later = pending.clone();
-            meet_refresh(&mut later, "2.19.16", false);
+            meet_refresh(&mut later, "2.19.17", false);
             assert!(!later.contains_key("meet"));
             assert_eq!(later[MEET_EPOCH], MEET_REFRESH);
 
@@ -276,23 +278,23 @@ mod tests {
             assert!(merge(&mut profile, &json!({"k": "meet", "v": null})));
             let text = serde_json::to_string(&profile).unwrap();
             let mut restart = serde_json::from_str::<Map<String, Value>>(&text).unwrap();
-            meet_refresh(&mut restart, "2.19.15", false);
-            assert_eq!(restart, profile);
             meet_refresh(&mut restart, "2.19.16", false);
+            assert_eq!(restart, profile);
+            meet_refresh(&mut restart, "2.19.17", false);
             assert_eq!(restart, profile);
         }
         // Совсем новый профиль в том выпуске тоже получает один показ;
         // у новичка следующего выпуска обычное знакомство никуда не исчезает.
         let mut fresh = settled(None, true, false);
-        meet_refresh(&mut fresh, "2.19.15", false);
+        meet_refresh(&mut fresh, "2.19.16", false);
         assert_eq!(fresh["meet"]["epoch"], MEET_REFRESH);
         let mut fresh_later = settled(None, true, false);
-        meet_refresh(&mut fresh_later, "2.19.16", false);
+        meet_refresh(&mut fresh_later, "2.19.17", false);
         assert_eq!(fresh_later["meet"], json!({"step": 0}));
         assert!(!fresh_later.contains_key(MEET_EPOCH));
 
         let mut shut = Map::new();
-        meet_refresh(&mut shut, "2.19.15", true);
+        meet_refresh(&mut shut, "2.19.16", true);
         assert!(shut.is_empty(), "не меняем недоступный профиль");
     }
 

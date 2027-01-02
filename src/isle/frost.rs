@@ -256,7 +256,7 @@ impl Isle {
                 }
             }
         }
-        let (z, mid, right) = (p.scale, super::STAGE.0 / 2.0, a.right());
+        let (z, mid, right) = (p.scale, self.stage.0 / 2.0, a.right());
         let (x, y) = (|x: f32| (mid + (x - mid) * k) * z, |y: f32| (TOP + (y - TOP) * k - up) * z);
         let veil = if veil > 0.004 { veil } else { 0.0 };
         let body = r(x(a.x), y(a.y), a.w * k * z, a.h * k * z);

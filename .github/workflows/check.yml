@@ -173,6 +173,46 @@ jobs:
           $v = (Select-String -Path Cargo.toml -Pattern '^version = "(\d+\.\d+\.\d+)"').Matches[0].Groups[1].Value
 
           .github/migration.ps1 -Setup "target/installer/ostrovok-setup-$v.exe" -Version $v
+
+      - name: Representative legacy migrations (combined 2.19.16)
+        run: |
+          $v = (Select-String -Path Cargo.toml -Pattern '^version = "(\d+\.\d+\.\d+)"').Matches[0].Groups[1].Value
+          if ($v -eq '2.19.16') {
+            # Fresh PowerShell process and isolated runner data for each baseline.
+            foreach ($previous in @('2.19.2','2.0.0')) {
+              pwsh -NoProfile -File .github/migration.ps1 -Setup "target/installer/ostrovok-setup-$v.exe" -Version $v -FromVersion $previous
+              if ($LASTEXITCODE) { exit 1 }
+            }
+          }
+      # Check-run evidence only: no tag, no release, no signing, no active
+      # manifest filename, and no credentials. Actual release.yml builds/attests
+      # the installation file again after a separately authorized tag.
+      - name: Stage unsigned candidate for review
+        if: github.event_name == 'pull_request' && startsWith(github.head_ref, 'prep/')
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          $v = (Select-String -Path Cargo.toml -Pattern '^version = "(\d+\.\d+\.\d+)"').Matches[0].Groups[1].Value
+          $setup = "target/installer/ostrovok-setup-$v.exe"
+          $hash = (Get-FileHash $setup -Algorithm SHA256).Hash.ToLowerInvariant()
+          $log = Get-Content CHANGELOG.md -Raw -Encoding utf8
+          $section = [regex]::Match($log, "(?ms)^## $([regex]::Escape($v))\s*\r?\n(.*?)(?=^## |\z)").Groups[1].Value.Trim()
+          if (!$section) { throw 'Missing release notes' }
+          $notes = ($section -split "\r?\n")[0] -replace '^[-*]\s*', ''
+          $out = Join-Path $env:RUNNER_TEMP 'candidate-unsigned'
+          New-Item -ItemType Directory $out | Out-Null
+          Copy-Item $setup $out
+          $section | Set-Content "$out/notes.md" -Encoding utf8NoBOM
+          @{ version=$v; sha256=$hash; notes=$notes } | ConvertTo-Json | Set-Content "$out/manifest-UNSIGNED-for-review.json" -Encoding utf8NoBOM
+          @{ version=$v; source_commit=(git rev-parse HEAD); source_tree=(git rev-parse 'HEAD^{tree}'); pull_request_head=$env:HEAD_SHA; installer_sha256=$hash } | ConvertTo-Json | Tee-Object -FilePath "$out/build-info.json"
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4
+        if: github.event_name == 'pull_request' && startsWith(github.head_ref, 'prep/')
+        with:
+          name: candidate-UNSIGNED
+          path: ${{ runner.temp }}/candidate-unsigned/*
+          retention-days: 7
+          if-no-files-found: error
+
       - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5.0.0
         if: always()
         with:

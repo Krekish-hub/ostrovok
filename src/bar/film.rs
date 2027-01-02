@@ -36,12 +36,59 @@ fn all(tongue: &str) -> Option<Vec<String>> {
         v.pop(pop, Some(key));
         take(&mut v, what);
     }
+    v.shut();
+    let win = |h, key, min| json!({"h": h, "title": key, "key": key, "name": key, "min": min});
+    v.heard(json!({"t":"run","list":[win(1,"a",false),win(2,"a",true),win(3,"a",false),win(4,"a",false),win(5,"a",false)],"alive":["a"],"tray":[],"front":1,"lang":"EN"}));
+    v.pop(Pop::Menu, Some("a"));
+    take(&mut v, "menu-minimize-app");
+    v.shut();
+    v.heard(json!({"t":"run","list":[win(1,"a",true),win(2,"a",true)],"alive":["a"],"tray":[],"front":0,"lang":"EN"}));
+    v.pop(Pop::Menu, Some("a"));
+    take(&mut v, "menu-all-minimized");
     Some(cut)
 }
 
 #[test]
 fn dock_fits() {
     crate::paint::judge(all("ru"), lang::english(|| all("en")));
+}
+
+#[test]
+fn minimize_menu_scopes_current_windows_and_keeps_pins_groups() {
+    use std::sync::{Arc, Mutex};
+    let sent: Arc<Mutex<Vec<Value>>> = Default::default();
+    let got = sent.clone();
+    let spot = Spot { x: 0, y: 0, w: 1280, h: 800, scale: 1.0, covered: false };
+    let mut v = View::new(HWND::default(), spot, json!({"t":"keep","pins":["a","b","c","d"],"look":{},"dock":{},"tint":null}), Box::new(move |v| got.lock().unwrap().push(v)), true);
+    v.heard(json!({"t":"names","map":{"a":"Paint","b":"Word","c":"Notes","d":"Mail"}}));
+    let win = |h, key, min| json!({"h":h,"title":key,"key":key,"name":key,"min":min});
+    v.heard(json!({"t":"run","list":[win(1,"a",false),win(2,"a",false),win(3,"b",false),win(4,"c",true)],"alive":["a","b","c"],"tray":[],"front":1,"lang":"EN"}));
+    let has = |rows: &[Row]| rows.iter().any(|r| matches!(r.deed, Deed::Minimize));
+    assert!(has(&v.menu("a")) && has(&v.menu("b")));
+    assert!(!has(&v.menu("c")) && !has(&v.menu("d")));
+    // Open a menu for A, then its windows change while the menu stays open.
+    v.near = Some(0.0);
+    v.groups.insert("+group".into(), vec!["a".into()]);
+    v.rows = v.menu("a");
+    let n = v.rows.iter().position(|r| matches!(r.deed, Deed::Minimize)).unwrap();
+    let pins = v.pins.clone();
+    let groups = v.groups.clone();
+    v.run[1].small = true;
+    v.run.push(Win { h: 6, title: "New".into(), key: "a".into(), name: "Paint".into(), small: false });
+    sent.lock().unwrap().clear();
+    v.chose(n);
+    let packets = std::mem::take(&mut *sent.lock().unwrap());
+    assert_eq!(packets.iter().filter(|v| v["do"] == "min-app").cloned().collect::<Vec<_>>(), [json!({"t":"dock","do":"min-app","id":"a","list":[1,6]})]);
+    assert!(!packets.iter().any(|v| ["close","show","min","quit"].contains(&v["do"].as_str().unwrap_or(""))));
+    assert_eq!((v.pins.clone(), v.groups.clone()), (pins, groups));
+    // A formerly available row must do nothing if all windows got minimized since.
+    v.rows = v.menu("a");
+    let n = v.rows.iter().position(|r| matches!(r.deed, Deed::Minimize)).unwrap();
+    v.run.iter_mut().filter(|w| w.key == "a").for_each(|w| w.small = true);
+    sent.lock().unwrap().clear();
+    v.chose(n);
+    assert!(!sent.lock().unwrap().iter().any(|v| v["do"] == "min-app"));
+    assert!(!has(&v.menu("a")));
 }
 
 /// Впереди, открыто, свёрнуто и работает без окон: отметки под значками разные, а закрыть целиком можно то, что иначе не закрыть.
@@ -74,6 +121,60 @@ fn marks() {
     }
 }
 
+
+// Native Dock rendering: five window states, three standard sizes and two DPI scales.
+#[test]
+fn contrast_window_markers_native() {
+    for (n, scale) in [(0, 1.0), (1, 1.0), (2, 1.5)] {
+        let spot = Spot { x: 0, y: 0, w: 1280, h: 800, scale, covered: false };
+        let draw = |contrast: Option<bool>| {
+            let mut dock = json!({"tools": true, "size": n, "snow": false, "grow": 0, "stacks": []});
+            if let Some(on) = contrast { dock["contrast-marks"] = json!(on); }
+            let mut v = View::new(HWND::default(), spot, json!({"t":"keep", "pins":["a","b","c","d","e"], "look":{}, "dock":dock, "tint":null}), Box::new(|_| {}), true);
+            assert_eq!(v.contrast_marks, contrast == Some(true));
+            let (k, px) = (v.unit(), v.size());
+            // Mirror seat() sizing without ever touching a real HWND.
+            (v.w, v.tall) = (px.0 as f32 / k, px.1 as f32 / k);
+            v.p = Some(Paint::off((px.0 as f32 / k, px.1 as f32 / k), k).expect("native Dock renderer"));
+            v.fixed = Moment::of("2026-12-25T14:05:00");
+            v.heard(json!({"t":"names", "map":{"a":"Active", "b":"Visible", "c":"Minimized", "d":"Background", "e":"Pinned"}}));
+            let win = |h, key, min| json!({"h":h, "title":key, "key":key, "name":key, "min":min});
+            v.heard(json!({"t":"run", "list":[win(1,"a",false),win(2,"b",false),win(3,"c",true)], "alive":["a","b","c","d"], "ours":["a","b","c","d"], "tray":[], "front":1, "lang":"EN"}));
+            (v.up, v.slide) = (true, Glide::at(1.0));
+            let now = Instant::now();
+            for _ in 0..40 { v.step(now, 0.05); }
+            let states = ["a","b","c","d","e"].map(|key| {
+                let i = v.item(key).unwrap();
+                (i.long(), i.back, i.run, i.dot.x > 0.99)
+            });
+            assert_eq!(states, [(AHEAD,false,true,true),(OPEN,false,true,true),(SMALL,false,true,true),(SMALL,true,false,true),(SMALL,false,false,false)]);
+            v.draw(now).expect("draw native Dock indicators");
+            let pos = ["a","b","c","d","e"].map(|key| (v.item(key).unwrap().x * k).round() as usize);
+            let p = v.p.as_ref().unwrap();
+            let name = match contrast { None => "legacy", Some(false) => "off", Some(true) => "contrast" };
+            p.dump(&format!("dock-markers-{n}-{name}"));
+            (p.dots(), pos, (v.w * k) as usize, (v.tall * k) as usize, k)
+        };
+        let (legacy, pos, width, tall, k) = draw(None);
+        let (off, off_pos, _, _, _) = draw(Some(false));
+        let (on, on_pos, _, _, _) = draw(Some(true));
+        assert_eq!(pos, off_pos);
+        assert_eq!(pos, on_pos);
+        assert_eq!(legacy, off, "explicit off is pixel identical to old profiles");
+        // Compare only pixels around the actual five markers. The pinned app is
+        // never given a mark, and the icon/animation geometry above is unchanged.
+        let top = tall.saturating_sub((21.0 * k).ceil() as usize);
+        let bottom = tall.saturating_sub((6.0 * k).floor() as usize);
+        let half = (19.0 * k).ceil() as usize;
+        let delta = |x: usize| (top..bottom).map(|row| {
+            let range = row * width + x - half..row * width + x + half;
+            legacy[range.clone()].iter().zip(&on[range]).filter(|(a,b)| a != b).count()
+        }).sum::<usize>();
+        for x in &pos[..4] { assert!(delta(*x) > 0, "visible marker must change"); }
+        assert_eq!(delta(pos[4]), 0, "stopped pinned app has no mark");
+        assert_eq!(legacy[..top * width], on[..top * width], "icons above the marker band stay pixel identical");
+    }
+}
 /// Значки одним цветом и на стекле: просим их заново, а новые проявляются поверх прежних.
 #[test]
 fn paints() {
@@ -269,4 +370,69 @@ fn folds() {
     run(&mut v, false);
     shot(&mut v);
     assert!(loaded(&v, "a") && !loaded(&v, "b") && !v.icons["b"].pics.is_empty());
+}
+
+// Regression: the title of a live window can change without changing its HWND.
+// Render only against synthetic window messages. No actual DWM thumbnails or windows.
+#[test]
+fn peek_titles_follow_live_windows_without_rebuilding_thumbnails() {
+    let spot = Spot { x: 0, y: 0, w: 1280, h: 800, scale: 1.0, covered: false };
+    let mut v = View::new(HWND::default(), spot, json!({"t":"keep", "pins":["a"], "look":{}, "dock":{"snow":false,"stacks":[],"grow":0}, "tint":null}), Box::new(|_| {}), true);
+    let (k, px) = (v.unit(), v.size());
+    (v.w, v.tall) = (px.0 as f32 / k, px.1 as f32 / k);
+    v.p = Some(Paint::off((v.w, v.tall), k).expect("native Dock renderer"));
+    v.fixed = Moment::of("2026-12-25T14:05:00");
+    v.heard(json!({"t":"names", "map":{"a":"Browser"}}));
+    let tell = |v: &mut View, wins: &[(i64, &str)]| {
+        let list: Vec<_> = wins.iter().map(|(h,title)| json!({"h":h, "title":title, "key":"a", "name":"Browser", "min":false})).collect();
+        v.heard(json!({"t":"run", "list":list, "alive":["a"], "ours":["a"], "tray":[], "front":11, "lang":"EN"}));
+    };
+    tell(&mut v, &[(11,"Old tab"),(22,"Second window")]);
+    (v.up, v.slide) = (true, Glide::at(1.0));
+    let now = Instant::now();
+    for _ in 0..40 { v.step(now, 0.05); }
+    v.pop(Pop::Peek, Some("a"));
+    for _ in 0..40 { v.step(now, 0.05); }
+    assert_eq!(v.peek.as_deref(), Some("a"));
+    assert_eq!(v.shots, [(11,"Old tab".into()),(22,"Second window".into())]);
+    // Represent the stage after thumbnail registration, without creating real DWM resources.
+    v.thumbs = None;
+    v.later.shots = None;
+    v.pane_k = 1.0;
+    let panes = v.panes();
+    let leaf = v.leaf(Pop::Peek);
+    let geometry = (leaf.x.x, leaf.w, leaf.h, leaf.k.x);
+    assert_eq!(geometry.3, 1.0, "settled preview");
+    v.draw(now).expect("old title frame");
+    let before = v.p.as_ref().unwrap().dots();
+    v.p.as_ref().unwrap().dump("dock-peek-title-before");
+
+    tell(&mut v, &[(11,"New tab"),(22,"Second window")]);
+    v.draw(now).expect("new title frame");
+    let after = v.p.as_ref().unwrap().dots();
+    v.p.as_ref().unwrap().dump("dock-peek-title-after");
+    assert_eq!(v.shots, [(11,"New tab".into()),(22,"Second window".into())], "stale caption after existing window changes title");
+    assert_eq!(v.peek.as_deref(), Some("a"));
+    assert_eq!(v.panes(), panes, "same HWNDs and thumbnail placement");
+    assert_eq!(v.pane_k, 1.0, "thumbnail opacity stays settled");
+    assert!(v.thumbs.is_none() && v.later.shots.is_none(), "no thumbnail rebuild");
+    let leaf = v.leaf(Pop::Peek);
+    assert_eq!((leaf.x.x, leaf.w, leaf.h, leaf.k.x), geometry, "no re-open animation");
+    assert_ne!(before, after, "native title pixels changed");
+    let width = (v.w * k) as usize;
+    let y = v.tall - ABOVE - geometry.2;
+    let top = (y * k).floor() as usize * width;
+    let bottom = ((y + 3.4 * v.em(1.0)) * k).ceil() as usize * width;
+    assert_eq!(before[..top], after[..top], "pixels above title unchanged");
+    assert_eq!(before[bottom..], after[bottom..], "thumbnail and Dock pixels unchanged");
+
+    // Identical updates do not schedule DWM work either.
+    tell(&mut v, &[(11,"New tab"),(22,"Second window")]);
+    assert!(v.thumbs.is_none() && v.later.shots.is_none());
+    // Changes to the actual ordered HWND list preserve the existing rebuild/close rules.
+    tell(&mut v, &[(22,"Second window"),(11,"New tab")]);
+    assert_eq!(v.shots.iter().map(|s| s.0).collect::<Vec<_>>(), [22,11]);
+    assert!(v.thumbs.is_some() && v.later.shots.is_some());
+    tell(&mut v, &[]);
+    assert!(v.peek.is_none() && !v.leaf(Pop::Peek).on && v.later.shots.is_none());
 }

@@ -438,6 +438,67 @@ fn capsule_width_fit() {
     fits(capsule_width);
 }
 
+/// Fresh, absent, stale and disabled weather, at three DPI scales and both languages.
+#[test]
+fn idle_extras_fit() {
+    fn extras(name: &'static str) -> Option<Vec<String>> {
+        let mut cut = Vec::new();
+        for (n, scale) in [1.0, 1.5, 2.0].into_iter().enumerate() {
+            for (pet, bg) in [(true, 0), (false, 2)] {
+                let mut f = Film::new(name, json!({"pet":pet,"sky":{"on":true,"auto":true},"look":{"bg":bg}}))?;
+                f.i.spot.scale = scale;
+                f.i.p = Some(Paint::off(STAGE, scale)?);
+                f.i.fixed = Moment::of("2026-09-30T14:05:00");
+                f.i.tick();
+                f.i.settle();
+                f.tell(forecast());
+                assert!(f.i.idle_weather().is_some());
+                for width in 0..3 {
+                    f.i.rest_width_pick(width);
+                    f.shot(&format!("idle-extras-{n}-{pet}-{width}"));
+                }
+                f.tell(json!({"t":"sky","state":"wait"}));
+                assert!(f.i.idle_weather().is_none());
+                f.shot(&format!("idle-missing-{n}-{pet}"));
+                let mut stale = forecast();
+                stale["at"] = json!(unix() - super::sky::STALE - 1000.0);
+                f.tell(stale);
+                assert!(f.i.idle_weather().is_none());
+                f.shot(&format!("idle-stale-{n}-{pet}"));
+                f.tell(forecast());
+                f.i.keep.insert("sky".into(), json!({"on":false}));
+                assert!(f.i.idle_weather().is_none());
+                f.shot(&format!("idle-off-{n}-{pet}"));
+                if n == 0 && pet {
+                    f.i.keep.insert("sky".into(), json!({"on":true,"auto":true}));
+                    for (field, bad) in [("at", json!(unix() + 60e3)), ("v", json!(999)), ("code", json!(100))] {
+                        let mut invalid = forecast();
+                        invalid[field] = bad;
+                        f.tell(invalid);
+                        assert!(f.i.idle_weather().is_none(), "{field}");
+                    }
+                    f.tell(forecast());
+                    f.tell(song());
+                    f.shot("idle-weather-music");
+                    f.tell(json!({"t":"media","title":null}));
+                    f.tell(json!({"t":"keeps","k":"timer","v":{"total":60000.0,"end":unix()+60000.0}}));
+                    f.shot("idle-weather-timer");
+                    f.tell(json!({"t":"keeps","k":"timer","v":null}));
+                    f.i.rest_pick(1);
+                    f.shot("idle-weather-drop");
+                    f.i.rest_pick(2);
+                    f.shot("idle-weather-pet");
+                    f.i.rest_pick(3);
+                    f.shot("idle-weather-hidden");
+                }
+                cut.extend(f.cut);
+            }
+        }
+        Some(cut)
+    }
+    fits(extras);
+}
+
 /// Темы: карточки, примерка, своё имя, вечером другая.
 fn themes(name: &'static str) -> Option<Vec<String>> {
     let mut f = rich(name)?;
@@ -546,6 +607,9 @@ fn widgets(name: &'static str) -> Option<Vec<String>> {
     f.i.keep.insert("wid.skin".into(), json!(1));
     f.i.ui.over = None;
     f.shot("wid-light");
+    f.tell(json!({"t": "cards", "edit": false, "list": [slot(1, "clock"), slot(2, "month"), slot(3, "focus"), slot(4, "cells"), slot(5, "pc")]}));
+    f.i.now += 4.0;
+    f.shot("wid-presets-complete");
     Some(f.cut)
 }
 
@@ -805,6 +869,84 @@ fn capybara_fits() {
     let ru = check("capybara-ru");
     let en = lang::english(|| check("capybara-en"));
     crate::paint::judge(ru, en);
+}
+
+/// Plain timer: adding time whilst running, paused and at the cap.
+#[test]
+fn timer_extension_fits() {
+    fn timer(name: &'static str) -> Option<Vec<String>> {
+        let mut f = rich(name)?;
+        f.i.jot_away();
+        f.i.show(Tab::Timer);
+        f.shot("timer-extension-ready");
+        f.i.start(300, "");
+        f.shot("timer-extension-running");
+        f.i.clicked(Key(Part::Home, "extend", 1));
+        f.i.clicked(Key(Part::Home, "pause", 0));
+        f.i.clicked(Key(Part::Home, "extend", 0));
+        f.shot("timer-extension-paused");
+        let total = 599.0 * 60_000.0;
+        f.i.count_from(Timer { total, end: unix() + total, paused: Some(total), lap: focus::Lap::Plain });
+        f.shot("timer-extension-near-cap");
+        f.i.clicked(Key(Part::Home, "extend", 0));
+        f.shot("timer-extension-cap");
+        Some(f.cut)
+    }
+    fits(timer);
+}
+
+/// Plain timer completion: three actions, exact duration and the previous compact fallback.
+#[test]
+fn timer_repeat_fits() {
+    fn repeat(name: &'static str) -> Option<Vec<String>> {
+        let mut f = rich(name)?;
+        f.i.jot_away();
+        f.i.keep.insert("sound".into(), json!(false));
+        f.i.show(Tab::Timer);
+        f.i.start(1500, t!("Чай", "Tea"));
+        f.i.clicked(Key(Part::Home, "extend", 1));
+        f.i.set_timer(Some(Timer { end: unix() - 1.0, ..f.i.timer.unwrap() }));
+        assert_eq!((f.i.w.to, f.i.tall.to), (350.0, 96.0));
+        f.shot("timer-repeat-completed");
+        let completed = f.i.timer_done_key();
+        f.i.clicked(Key(Part::Home, "repeat", completed));
+        f.shot("timer-repeat-running");
+        f.i.start(36_000, "");
+        f.i.set_timer(Some(Timer { end: unix() - 1.0, ..f.i.timer.unwrap() }));
+        f.shot("timer-repeat-long");
+        let completed = f.i.timer_done_key();
+        f.i.clicked(Key(Part::Home, "ok", completed));
+        f.i.rang(None);
+        assert_eq!((f.i.w.to, f.i.tall.to), (350.0, 72.0));
+        f.shot("timer-repeat-fallback");
+        Some(f.cut)
+    }
+    fits(repeat);
+}
+
+/// Секундомер: вход, старт, отметки и длинные значения.
+#[test]
+fn stopwatch_fits() {
+    fn watch(name: &'static str) -> Option<Vec<String>> {
+        let mut f = rich(name)?;
+        f.i.jot_away();
+        f.i.show(Tab::Timer);
+        f.shot("entry");
+        f.i.clicked(Key(Part::Home, "watch-open", 0));
+        f.shot("ready");
+        f.i.stopwatch.fixture(83_400, true, &[12_300, 62_800]);
+        f.i.stopwatch_scene();
+        f.shot("running");
+        f.i.stopwatch.fixture(3_661_900, false, &[10_000, 61_200, 80_300, 101_400, 150_000, 180_000, 600_000, 900_000, 3_600_000, 3_661_900]);
+        f.i.stopwatch_scene();
+        f.shot("full");
+        f.i.clicked(Key(Part::Home, "watch-view-lap", 0));
+        f.shot("lap-times");
+        f.i.stopwatch.fixture(u64::MAX, false, &[u64::MAX]);
+        f.shot("long");
+        Some(f.cut)
+    }
+    fits(watch);
 }
 
 /// История выпусков: вход, свежая версия, список и прокрутка самой длинной записи.

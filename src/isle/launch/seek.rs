@@ -888,6 +888,45 @@ mod tests {
     }
 
     #[test]
+    fn copied_scientific_answer_can_continue() {
+        let check = || {
+            for q in ["2^64", "2^-64", "-2^64", "1.7976931348623157e308*1"] {
+                let first = answer(q).unwrap();
+                let Act::Copy(copied) = first.act else { panic!("expected numeric copy") };
+                assert!(copied.contains('E'));
+                assert!(answer(&copied).is_none());
+                let next = answer(&format!("{copied}/2")).unwrap();
+                let want = count::show(count::count(&format!("{copied}/2")).unwrap());
+                assert_eq!(next.big, want);
+                assert!(matches!(next.act, Act::Copy(_)) && next.sure && next.unit.is_empty());
+            }
+            for invalid in ["1e2kg+1", "1e+*2", "1e309+1", "1e2e3+1"] {
+                assert!(answer(invalid).is_none(), "{invalid}");
+            }
+        };
+        check();
+        crate::lang::english(check);
+    }
+
+    #[test]
+    fn scientific_boundary_answer_native_fit() {
+        let check = || {
+            let Some(mut p) = Paint::off((384.0, 80.0), 2.0) else { return };
+            let first = answer("1.7976931348623157e308*1").unwrap();
+            let Act::Copy(copied) = first.act else { panic!("expected numeric copy") };
+            assert_eq!(count::count(&format!("{copied}/2")), Some(f64::MAX / 2.0));
+            let next = answer(&format!("{copied}/2")).unwrap();
+            assert!(matches!(next.act, Act::Copy(_)));
+            let hint = t!("Enter скопирует", "Enter copies");
+            let side = p.exact(hint, HINT).min(210.0) + 2.0;
+            let free = 384.0 - 28.0 - side - 12.0;
+            assert!(draw::wide(&mut p, &first.big, TEXT.size(120).bold().num().show()) <= free, "{}", first.big);
+        };
+        check();
+        crate::lang::english(check);
+    }
+
+    #[test]
     fn asking() {
         assert!(words("до").is_empty() && words("а б").is_empty());
         assert_eq!(words("отчёт 7"), [vec!["отчёт".to_string(), "jnx`n".into()], vec!["7".into()]]);

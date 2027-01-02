@@ -296,6 +296,7 @@ enum Deed {
     Show(i64),
     Launch,
     Pin,
+    Minimize,
     Close,
     /// Закрыть программу целиком, даже если она работает без окон.
     Quit,
@@ -438,6 +439,7 @@ struct View {
     /// Анимации в Windows выключены.
     calm: bool,
     hide: bool,
+    contrast_marks: bool,
     grow: f32,
     tint: [C; 2],
     blue: C,
@@ -602,7 +604,7 @@ impl View {
         let now = Instant::now();
         let mut v = View {
             h, shown: false, solid: false, room: None, panes: Vec::new(), pane_k: 1.0, rear: HWND::default(), stale: Vec::new(),
-            act, p: None, w: 1500.0, tall: 520.0, z: 0.8, spot, calm, hide: true, grow: GROWS[2], tint: [0x17171bf2, 0x060608f2], blue: 0x6ea8ffff, fill: 0x3b82f6ff, card: 0x0f0f12fa, dye: (1.0, [0; 5], [0; 5]), keep: Value::Null,
+            act, p: None, w: 1500.0, tall: 520.0, z: 0.8, spot, calm, hide: true, contrast_marks: false, grow: GROWS[2], tint: [0x17171bf2, 0x060608f2], blue: 0x6ea8ffff, fill: 0x3b82f6ff, card: 0x0f0f12fa, dye: (1.0, [0; 5], [0; 5]), keep: Value::Null,
             names: HashMap::new(), pins: Vec::new(), run: Vec::new(), alive: HashSet::new(), ours: HashSet::new(), scent: (0, false), aside: Vec::new(), strip: false, bare: false, off: Vec::new(), tile: None, recast: now - PROOF, night: night(), front: 0, signs: HashMap::new(), lively: true, stacks: Vec::new(), files: HashMap::new(), fan: Default::default(), groups: HashMap::new(), group: String::new(), into: None, near: None, snow: Default::default(), walk: Default::default(), line: Default::default(), slow: false, zero: now, lang: String::new(), ready: false, gone: false, icons: HashMap::new(), icon_cold: Default::default(), asked: HashMap::new(),
             items: Vec::new(), order: Vec::new(), born: 0, left: 0.0, width: 0.0, left0: 0.0, width0: 0.0, tight: 1.0,
             over: false, mouse: None, at: (-1.0, -1.0), eye: None, wake: 0.0, drag: None, press: None, hot: None, warm: HashMap::new(), firm: HashMap::new(), hits: Vec::new(),
@@ -727,6 +729,7 @@ impl View {
         }
         self.pour(dock["pour"] != false);
         self.hide = dock["hide"] != false;
+        self.contrast_marks = dock["contrast-marks"] == true;
         self.z = SIZES.get(n(&dock["size"], 1)).copied().unwrap_or(0.8);
         self.grow = GROWS.get(n(&dock["grow"], 2)).copied().unwrap_or(GROWS[2]);
         let strip = dock["tray"] == "dock";
@@ -1312,6 +1315,7 @@ impl View {
         }
         let mut all: Vec<Row> = self.wins(key).take(5).map(|w| Row { text: w.title.clone(), deed: Deed::Show(w.h) }).collect();
         let n = self.wins(key).count();
+        let visible = self.wins(key).any(|w| !w.small && w.h != 0);
         let mut put = |t: &str, deed| all.push(Row { text: t.into(), deed });
         match key.as_bytes().first() {
             Some(b'|') => put(t!("Убрать черту", "Remove the divider"), Deed::Rule),
@@ -1336,6 +1340,9 @@ impl View {
         let grouped = self.near.is_some() && self.groups.values().flatten().any(|k| k == key);
         if !grouped && (listed || is_exe(key)) {
             put(if self.pins.iter().any(|p| p == key) { t!("Открепить", "Unpin") } else { t!("Закрепить", "Pin") }, Deed::Pin);
+        }
+        if visible {
+            put(if n > 1 { t!("Свернуть окна", "Minimize windows") } else { t!("Свернуть", "Minimize") }, Deed::Minimize);
         }
         if n > 0 {
             put(if n > 1 { t!("Закрыть все окна", "Close all windows") } else { t!("Закрыть", "Close") }, Deed::Close);
@@ -1368,6 +1375,12 @@ impl View {
             Some(Deed::Ask(what)) => self.dock(what),
             Some(Deed::Show(h)) => self.act(json!({"t": "dock", "do": "show", "h": h})),
             Some(Deed::Launch) => self.act(json!({"t": "dock", "do": "launch", "id": key})),
+            Some(Deed::Minimize) => {
+                let windows: Vec<i64> = self.wins(&key).filter(|w| !w.small && w.h != 0).map(|w| w.h).collect();
+                if !windows.is_empty() {
+                    self.act(json!({"t": "dock", "do": "min-app", "id": key, "list": windows}));
+                }
+            }
             Some(Deed::Close) => self.wins(&key).for_each(|w| self.act(json!({"t": "dock", "do": "close", "h": w.h}))),
             Some(Deed::Quit) => self.act(json!({"t": "dock", "do": "quit", "id": key})),
             Some(Deed::Pin) => {
@@ -1948,11 +1961,20 @@ impl View {
                 self.gather();
                 self.sniff();
                 if let Some(k) = self.peek.clone() {
-                    let now: Vec<i64> = self.wins(&k).map(|w| w.h).collect();
-                    if now.is_empty() {
+                    let now = self.run.iter().filter(|w| w.key == k);
+                    if now.clone().next().is_none() {
                         self.shut();
-                    } else if now != self.shots.iter().map(|s| s.0).collect::<Vec<_>>() {
+                    } else if !now.clone().map(|w| w.h).eq(self.shots.iter().map(|s| s.0)) {
                         self.pop(Pop::Peek, Some(&k));
+                    } else {
+                        // Тот же HWND может получить другое название (вкладка, документ).
+                        // Обновляем только подпись: живые миниатюры и их место уже готовы.
+                        for (w, shot) in now.zip(&mut self.shots) {
+                            if shot.1 != w.title {
+                                shot.1.clone_from(&w.title);
+                                self.live = true;
+                            }
+                        }
                     }
                 }
                 if !self.ready {

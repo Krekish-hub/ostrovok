@@ -413,7 +413,7 @@ impl Isle {
     pub(super) fn tune_over(&mut self, p: &mut Paint) {
         let Some(f) = self.tune.fly else { return };
         let (x, y, k, round) = f.now(self.now);
-        let (x, side) = (STAGE.0 / 2.0 + x, f.to.side);
+        let (x, side) = (self.stage.0 / 2.0 + x, f.to.side);
         p.push((x, y), (k, k), (0.0, 0.0));
         sleeve(p, self.cover.as_mut(), r(x - side / 2.0, y - side / 2.0, side, side), round);
         p.pop();

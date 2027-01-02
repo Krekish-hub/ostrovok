@@ -21,18 +21,21 @@ Ostrovok (Russian “Островок”, “little island”) is a free, open s
 - An optional replacement for the Windows taskbar, switchable in Settings.
 - Pinned and running apps together, with window-state and active-app indicators.
 - Hover magnifies the icons smoothly, with app names and previews of open windows.
-- The dock can auto-hide and reveal itself at the bottom edge. A minimized window flows into its icon and returns when clicked.
+- The dock can auto-hide and reveal itself at the bottom edge. A minimized window flows into its icon and returns when clicked. Right-click an app and choose Minimize windows to put away only that app’s visible windows without closing them or touching other apps.
 - Quick settings for network, Bluetooth, volume and brightness; a clock and calendar with Russian public holidays.
 - Customize icon appearance with matching tiles, the apps' own colors, a shared color or clear glass.
 
 ## What it does
 - Capsule: clock, music controls, volume and brightness, timer, notifications, download progress, a microphone switch during calls, weather with a card half an hour before rain
+- Countdown timer: while running or paused, the duration presets become +1, +5, +15, +25 minutes and +1 hour to extend the existing countdown, preserving elapsed time and pause state. The total planned time is capped at ten hours; Reset returns to the usual presets. Focus is unchanged. On the completion card, Repeat starts the same completed duration again, including added minutes; +1 min and Done are still available. Dismissing the card disables Repeat. Timer names remain session-only.
+- Stopwatch: on the Timer page, start, pause, resume, reset, and log up to ten splits. Switch between cumulative time (From start) and individual lap times without altering the recorded splits. Independent of countdown and Focus, keeps running when the island is collapsed, excludes PC sleep, and is session-only. The display refreshes only on its visible page.
 - Settings → Look → Idle width: Auto keeps the familiar adaptive capsule; Wide and Wider set a larger minimum width without changing the scale. Applies to Clock at rest (including music and timer), not the drop, pet-only or hidden modes.
 - Rings on the Overview page: CPU, memory, GPU, fan, disk, device batteries and network speed (download and upload)
 - A volume slider for every app that plays sound: turn a game down and a call up. The page opens from the three-slider button next to the volume
 - Desktop widgets, off until you add them: clock, calendar with holidays, weather, music, computer load, notes, focus timer, device batteries, game history and screen time (click a day or an app to see just that one). Drag them around, change their size and look; they snap to a grid and remember their place. When windows cover the desktop or a game is running, they draw nothing. The Computer widget also has a Network face for download and upload in MiB/s from the same Windows counters as the network ring. It requests existing sensor samples only while visible; no addresses, websites or traffic contents are read
 - Weather widget: choose Other face for the dated upcoming forecast (one, three or five days, depending on size). It uses the weather service's dates and local UTC offset, not the computer's time zone, with no extra requests. An outdated or undated forecast waits for the usual refresh instead of guessing a date.
-- World time: right-click the clock widget and choose Other face to cycle three city groups. Times use the Windows time zone database, including seasonal changes; no internet required.
+- Quick widget sets: Time (clock, calendar and Focus) and PC (clock, computer and batteries) add just the missing cards without replacing saved positions, sizes or faces. Repeated clicks do not create duplicates; if the desktop is full, only cards that fit are added.
+- World time: right-click the clock widget and choose Other face to cycle three city groups. Times use the Windows time zone database, including seasonal changes; no internet required. A −1 d or +1 d marker beneath the city indicates yesterday or tomorrow relative to the computer’s current local date.
 - The Notes widget also has a next-reminder face (Other face), showing the nearest outstanding reminder and its countdown, including recurring tasks. The countdown updates once a minute while the tile is visible.
 - Themes: the wallpaper, the colors of the island and the dock, the shape and the motion change in one click. Eleven are ready, you can save your own, and another one can come on by itself in the evening
 - Song lyrics that follow the music line by line, off until you add them: click a line to jump to it, or keep the current line in the closed capsule. Words come from the open database lrclib.net, and not every song is there. You can shift the lines if they run early or late, or ask for another version
@@ -52,10 +55,12 @@ Ostrovok (Russian “Островок”, “little island”) is a free, open s
 - Screenshots, off until you add them: a picture taken with Snipping Tool or PrtScn lands on the island as a card. Drag it into a chat or a folder, save it, put it on the shelf or copy the text from it. Text is read by Windows itself, offline
 - Notes, off until you add them: to-dos and reminders, one-off or repeating. The time is read from plain words, in English or Russian: “call Anna tomorrow at 9”, “water the plants every weekday at 18:30”
 - Clipboard history, off until you add it: the last 30 texts, links, pictures and files, plus up to 20 pinned. It lives in memory only; pinned items are saved encrypted for your Windows account. Anything an app marks as secret is never read, but a password copied from an ordinary window is stored like any other text
-- Five-step introduction. In 2.19.15 the updated introduction is offered to existing users as well until explicitly completed or skipped; it can always be opened in Settings.
+- Five-step introduction. In 2.19.16 the updated introduction is offered to existing users as well until explicitly completed or skipped; it can always be opened in Settings.
 - Modules (Settings → Modules): remove the parts you do not need. A removed part does not run at all, and its settings and records stay until you add it back
 
 Under a full-screen game everything hides and stops drawing.
+
+**Neon Horizon** is a built-in live wallpaper with a retro sunset, faceted hills and a gently moving grid. It supports color tints, calm mode and music response.
 
 ![Live wallpapers: northern lights, jellyfish, rain, city, mountains and forest](docs/walls.png)
 

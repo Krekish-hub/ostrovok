@@ -20,8 +20,7 @@ const PART: f32 = 29.0;
 /// Просвет, который отделяет общее от разделов, и место под последней строкой.
 const GAP: f32 = 11.0;
 const FOOT: f32 = 14.0;
-/// Выше страница не бывает: дальше список крутят.
-const MOST: f32 = 281.0;
+
 /// Поле поиска вместе с просветом под ним.
 const FIND: f32 = 42.0;
 /// Сколько секунд светится строка, к которой привёл поиск.
@@ -74,7 +73,7 @@ const APPS: &str = "Q4 4 6.500 6.500 2Q13.500 4 6.500 6.500 2Q4 13.500 6.500 6.5
 const FRESH: &str = "M19 12a7 7 0 1 1-2-4.900L19.500 9.500M19.500 5v4.500H15";
 pub(super) const NEXT: &str = "M9.500 6l6 6-6 6";
 
-static KNOBS: [Knob; 56] = [
+static KNOBS: [Knob; 58] = [
     // первая страница: разделы, а под ними то, что ни к какому разделу не относится
     knob("to", Tab::Settings, L("Вид", "Look"), NONE, "внешний вид|тема|оформление|цвет|appearance|theme|style", Go(Tab::Look, BRUSH, 0x6ea8ffff, |i| {
         let form = if i.look.notch { t!("Вырез", "Notch") } else { t!("Капсула", "Capsule") };
@@ -124,6 +123,7 @@ static KNOBS: [Knob; 56] = [
         (all, Isle::chosen(&i.whole("look"), "acc", AUTO + 1, 0))
     })),
     knob("size", Tab::Look, L("Размер", "Size"), NONE, "крупнее|больше|масштаб|мелко|bigger|scale|zoom|large", Pick(&[L("Обычный", "Normal"), L("Больше", "Bigger"), L("Большой", "Large")], |i| Isle::chosen(&i.whole("look"), "size", 3, 0))),
+    knob("open.size", Tab::Look, L("Раскрытая панель", "Open panel"), L("Дом и настройки", "Home and settings"), "размер раскрыть|ширина открытого|высота|open size|expanded panel", Pick(&[L("Авто", "Auto"), L("Шире", "Wide"), L("Большая", "Large")], Isle::open_size_at)),
     knob("rest.width", Tab::Look, L("Ширина в покое", "Idle width"), L("Для режима «Часы»", "For Clock mode"), "расширить|ширина|шире|авто|капсула шире|width|wide|expand|auto width", Pick(&[L("Авто", "Auto"), L("Шире", "Wide"), L("Макс.", "Wider")], Isle::rest_width_at)),
     knob("form", Tab::Look, L("Форма", "Shape"), L("Вырез прирастает к краю экрана", "A notch grows out of the screen edge"), "вырез|капсула|челка|notch|capsule", Pick(&[L("Капсула", "Capsule"), L("Вырез", "Notch")], |i| Isle::chosen(&i.whole("look"), "form", 2, 0))),
     knob("round", Tab::Look, L("Углы", "Corners"), NONE, "скругление|круглые|острые|rounded|sharp", Pick(&[L("Круглые", "Round"), L("Мягкие", "Soft")], |i| Isle::chosen(&i.whole("look"), "round", 2, 0))),
@@ -138,7 +138,7 @@ static KNOBS: [Knob; 56] = [
     knob("dusk", Tab::Sets, L("Вечером другая тема", "Another theme in the evening"), L("Меняется сама после заката и утром", "It changes by itself at sunset and at sunrise"), "закат|ночь|по расписанию|днем и ночью|sunset|night|schedule|auto", Flip(Isle::dusk_on)),
     Knob { seen: Isle::dusk_on, ..knob("dusk.pair", Tab::Sets, NONE, NONE, "", Own(92.0)) },
     // «Обои»
-    knob("wall", Tab::Wall, L("Живые обои", "Live wallpaper"), NONE, "фон|заставка|горы|лес|город|созвездия|волны|сияние|глубина|медузы|дождь|свои|своя картинка|фото|видео|гифка|background|mountains|forest|city|waves|stars|aurora|jellyfish|rain|custom|photo|picture|video|gif", Own(258.0)),
+    knob("wall", Tab::Wall, L("Живые обои", "Live wallpaper"), NONE, "фон|заставка|горы|лес|город|созвездия|волны|сияние|глубина|медузы|дождь|неоновый горизонт|ретро|свои|своя картинка|фото|видео|гифка|background|mountains|forest|city|waves|stars|aurora|jellyfish|rain|neon horizon|retro|custom|photo|picture|video|gif", Own(322.0)),
     Knob { seen: |i| i.wall_at() == options::OWN, ..knob("fit", Tab::Wall, L("Кадр", "Fit"), L("Заполняет весь экран", "It fills the whole screen"), "обрезать|растянуть|целиком|на весь экран|размер картинки|crop|stretch|fill|whole", Pick(&[L("Обрезать", "Crop"), L("Целиком", "Whole")], |i| (i.whole("wall")["fit"] == 1) as usize)) },
     Knob { seen: |i| ours(i), ..knob("tone", Tab::Wall, L("Оттенок обоев", "Wallpaper tint"), NONE, "цвет обоев|по часам|закат|ночь|обложка|color|sunset|night|colour|album cover", Dots(|i| {
         // последние две точки: небо по часам и обложка песни
@@ -160,6 +160,7 @@ static KNOBS: [Knob; 56] = [
     Knob { seen: docked, ..knob("paint", Tab::Dock, L("Цвет значков", "Icon colors"), L("Одинаковые, как на телефоне", "Matching, like on a phone"), "тема значков|одноцветные|прозрачные|стекло|айфон|monochrome|tinted|clear|glass|iphone", Pick(&[L("Свои", "Own"), L("Один", "Single"), L("Стекло", "Glass")], |i| i.paint_at())) },
     Knob { seen: docked, ..knob("tray", Tab::Dock, L("Программы в фоне", "Background apps"), L("За стрелкой у часов", "Behind the arrow by the clock"), "трей|значки у часов|tray|hidden icons", Pick(&[L("Стрелка", "Arrow"), L("В доке", "In the dock")], |i| (i.whole("dock")["tray"] == "dock") as usize)) },
     Knob { seen: docked, ..knob("live", Tab::Dock, L("Метки на значках", "Badges on icons"), L("Счётчики и ход загрузки", "Counters and download progress"), "непрочитанные|число|unread|progress", Flip(|i| i.whole("dock")["live"] != false)) },
+    Knob { seen: docked, ..knob("contrast-marks", Tab::Dock, L("Контрастные индикаторы окон", "Contrast window markers"), L("Крупнее и с чётким контуром", "Larger, with a clear outline"), "контраст|индикаторы|активное окно|свернутые окна|contrast|accessibility|window markers|running apps", Flip(|i| i.whole("dock")["contrast-marks"] == true)) },
     Knob { seen: docked, ..knob("load", Tab::Dock, L("Папка «Загрузки» в доке", "Downloads in the dock"), NONE, "скачанное|папки в доке|folder", Flip(|i| i.stacks().iter().any(|k| k == options::LOADS))) },
     // снег только с середины декабря до середины января
     Knob { seen: |i| docked(i) && snowy(&i.time()), ..knob("snow", Tab::Dock, L("Снег на доке", "Snow on the dock"), NONE, "новый год|гирлянда|праздник|зима|christmas|lights|winter", Flip(|i| i.whole("dock")["snow"] != false)) },
@@ -265,7 +266,8 @@ impl Isle {
 
     /// Высота страницы без шапки.
     pub(super) fn knobs_tall(&self, t: Tab) -> f32 {
-        if t == Tab::Settings { MOST } else { (self.knob_rows(t).1 + FOOT).min(MOST) }
+        let most = self.open_list_limit();
+        if t == Tab::Settings { most } else { (self.knob_rows(t).1 + FOOT).min(most) }
     }
 
     /// Высота списка и окошка, в котором он ездит.
@@ -770,6 +772,8 @@ mod tests {
     #[test]
     fn finding() {
         let mut i = isle(json!({"bar": "dock"}));
+        assert!(typed(&mut i, "контрастные индикаторы окон").contains(&"Контрастные индикаторы окон"));
+        crate::lang::english(|| { assert!(typed(&mut i, "contrast window markers").contains(&"Contrast window markers")); });
         for (q, want) in [("размер", "Размер"), ("size", "Размер"), ("ширина", "Ширина в покое"), ("width", "Ширина в покое"), ("hfpvth", "Размер"), ("вырез", "Форма"), ("автозапуск", "Запускать вместе с Windows"), ("язык", "Язык"), ("language", "Язык"), ("погода", "Погода"), ("помодоро", "Фокус"),
             ("отчёт", "Отчёт файлом"), ("обновления", "Обновления и отчёты"), ("пуск", "Клавиша Win открывает наш «Пуск»"), ("скрыть островок", "В покое"), ("капелька", "В покое"), ("стекло", "Цвет островка"), ("снег", "Снег на доке"), ("выход", "Выключить островок"), ("обои", "Обои"), ("температура", "Кружки")] {
             assert_eq!(typed(&mut i, q).first(), Some(&want), "{q}: {:?}", typed(&mut i, q));

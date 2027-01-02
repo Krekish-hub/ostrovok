@@ -33,6 +33,8 @@ pub enum Cmd {
     Icons(Vec<String>, Vec<u32>, Option<bar::Dye>),
     Show(isize),
     Min(isize),
+    /// Explicit, one-way minimize of the selected app's window handles.
+    MinApp(String, Vec<isize>),
     Close(isize),
     /// Закрыть программу целиком, даже если она работает без окон.
     Quit(String),
@@ -217,6 +219,23 @@ fn bare(laid: &mut Vec<isize>) {
         let back = std::mem::take(laid);
         if left.is_empty() {
             back.into_iter().rev().map(|h| HWND(h as _)).filter(|h| unsafe { IsWindow(Some(*h)) }.as_bool()).for_each(show);
+        }
+    }
+}
+
+/// Minimize only requested windows which still belong to the selected app.
+/// Work bottom-to-top so intermediate focus changes are small. Recheck
+/// visibility after ownership resolution; never toggle/restore a window.
+fn minimize_app_windows(
+    key: &str, requested: &[isize], windows: impl DoubleEndedIterator<Item = HWND>,
+    mut visible: impl FnMut(HWND) -> bool, mut app: impl FnMut(HWND) -> String,
+    mut minimize: impl FnMut(HWND),
+) {
+    if key.is_empty() || requested.is_empty() { return }
+    let mut wanted: HashSet<_> = requested.iter().copied().filter(|h| *h != 0).collect();
+    for h in windows.rev() {
+        if wanted.remove(&(h.0 as isize)) && visible(h) && app(h) == key && visible(h) {
+            minimize(h);
         }
     }
 }
@@ -425,6 +444,12 @@ pub fn watch(commands: Receiver<Cmd>) {
                     None => {}
                 }
             }
+            Ok(Cmd::MinApp(key, requested)) => {
+                minimize_app_windows(&key, &requested, start::windows().into_iter().map(|w| w.0),
+                    |h| unsafe { IsWindow(Some(h)).as_bool() && IsWindowVisible(h).as_bool() && !IsIconic(h).as_bool() },
+                    |h| owner(h, &apps).0,
+                    |h| { let _ = unsafe { ShowWindowAsync(h, SW_MINIMIZE) }; });
+            }
             Ok(Cmd::Close(h)) => {
                 if let Some(h) = valid(h) {
                     unsafe {
@@ -525,6 +550,35 @@ pub fn release(h: isize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn minimize_app_revalidates_current_visible_windows_and_owner() {
+        let handle = |n: isize| HWND(n as _);
+        let windows = [1, 2, 3, 5, 6, 6, 7, 8].map(handle);
+        let requested = [1, 2, 3, 4, 5, 6, 6, 8];
+        let mut checks = HashMap::new();
+        let mut owners = Vec::new();
+        let mut minimized = Vec::new();
+        minimize_app_windows("a", &requested, windows.into_iter(),
+            |h| {
+                let id = h.0 as isize;
+                let n = checks.entry(id).or_insert(0);
+                *n += 1;
+                // 2 minimized, 5 hidden, 8 became minimized during the app lookup.
+                ![2, 5].contains(&id) && (id != 8 || *n == 1)
+            },
+            |h| {
+                let id = h.0 as isize;
+                owners.push(id);
+                // HWND 3 now belongs to another app (e.g. reused handle).
+                if id == 3 { "b".into() } else { "a".into() }
+            },
+            |h| minimized.push(h.0 as isize));
+        // Missing HWND 4, unrequested HWND 7, minimized/hidden, changed owner,
+        // and the race on HWND 8 cannot be acted on. Duplicate 6 is used once.
+        assert_eq!(minimized, [6, 1]);
+        assert_eq!(owners, [8, 6, 3, 1]);
+    }
 
     #[test]
     fn who_is_ahead() {

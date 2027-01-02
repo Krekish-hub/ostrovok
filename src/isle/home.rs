@@ -14,6 +14,23 @@ use windows::Win32::Media::Audio::{PlaySoundW, SND_ASYNC, SND_MEMORY, SND_NODEFA
 const BIG: S = TEXT.size(460).bold().num().show();
 /// Готовые времена, минуты.
 const READY: [(u32, L); 5] = [(1, L("1 мин", "1 min")), (5, L("5 мин", "5 min")), (15, L("15 мин", "15 min")), (25, L("25 мин", "25 min")), (60, L("1 час", "1 hour"))];
+const MINUTE_MS: f64 = 60_000.0;
+const TIMER_LIMIT: f64 = 600.0 * MINUTE_MS;
+
+/// Add a full interval to a plain countdown, never revive an expired timer
+/// or affect a Focus round. Preserve the elapsed part and the paused state.
+fn extended(t: Timer, now: f64, mins: u32) -> Option<Timer> {
+    let extra = f64::from(mins) * MINUTE_MS;
+    let left = t.left(now);
+    let total = t.total + extra;
+    if mins == 0 || t.lap != Lap::Plain || !left.is_finite() || left <= 0.0
+        || !t.total.is_finite() || t.total <= 0.0 || total > TIMER_LIMIT
+        || !t.end.is_finite() {
+        return None;
+    }
+    Some(Timer { total, end: t.end + extra, paused: t.paused.map(|left| left + extra), ..t })
+}
+
 /// Часы вместе с датой.
 const LEFT: f32 = 68.9;
 /// Модули, у которых есть что посмотреть: их страницы открываются прямо из «Обзора». Второе имя короче, для тесного ряда.
@@ -30,6 +47,10 @@ pub struct House {
     rung: u32,
     /// Для чего таймер, если сказали в строке поиска. На диск не пишем.
     pub name: String,
+    /// Snapshot of the most recently completed plain timer. This is not a setting.
+    completed: Option<(f64, String)>,
+    pub(super) repeat_ready: bool,
+    completed_id: usize,
 }
 
 /// Кружок в «Обзоре»: сколько заполнено и цвет, оба меняются плавно.
@@ -162,14 +183,21 @@ impl Isle {
             "start" | "ready" if !self.focus_sure(k) => {}
             "start" => self.start(self.mins() * 60, ""),
             "ready" => self.start(READY.get(k.2).map_or(5, |m| m.0) * 60, ""),
-            "more" => self.start(60, &self.house.name.clone()),
-            "ok" => self.unpop(),
+            "extend" => self.extend_timer(k.2),
+            "more" if self.plain_done() && k.2 == self.timer_done_key() => {
+                let name = self.timer_done().map_or_else(|| self.house.name.clone(), |(_, name)| name.to_owned());
+                self.start(60, &name);
+            }
+            "repeat" => self.repeat_done(k.2),
+            "ok" if self.plain_done_key(k.2) => self.unpop(),
             "reset" => {
                 self.store("timer", Value::Null);
                 self.set_timer(None);
                 self.go();
             }
             "pause" => self.pause(),
+            "watch-open" => self.show(Tab::Stopwatch),
+            "watch-toggle" | "watch-reset" | "watch-lap" | "watch-view-total" | "watch-view-lap" => self.stopwatch_click(k.1),
             "focus" => self.show(Tab::Focus),
             "jot" => self.show(Tab::Jot),
             "sound" => self.store("sound", json!(!self.flag("sound", true))),
@@ -193,15 +221,65 @@ impl Isle {
         self.go();
     }
 
+    /// Продлить обычный таймер без сброса уже прошедшего времени.
+    fn extend_timer(&mut self, n: usize) {
+        let Some((mins, _)) = READY.get(n) else { return };
+        let Some(t) = self.timer.and_then(|t| extended(t, unix(), *mins)) else { return };
+        self.count_from(t);
+        self.go();
+    }
+
     /// Поставить таймер на столько секунд; `name`: для чего.
     pub(super) fn start(&mut self, secs: u32, name: &str) {
+        self.start_total(f64::from(secs) * 1e3, name);
+    }
+
+    fn start_total(&mut self, total: f64, name: &str) {
         if self.pop == Some(Done) {
             self.unpop();
         }
+        self.house.repeat_ready = false;
         self.focus_leave();
         self.house.name = name.into();
-        self.count_from(Timer::new(secs as f64 * 1e3, Lap::Plain));
+        self.count_from(Timer::new(total, Lap::Plain));
         self.go();
+    }
+
+    fn plain_done_key(&self, n: usize) -> bool {
+        self.scene == Done && self.pop == Some(Done) && !self.spot.covered
+            && self.focus_size().is_none() && self.jot_size().is_none() && n == self.timer_done_key()
+    }
+
+    fn plain_done(&self) -> bool {
+        self.timer.is_none() && self.plain_done_key(self.timer_done_key())
+    }
+
+    fn repeat_done(&mut self, n: usize) {
+        // A stale click, a reminder or a Focus completion must never start a timer.
+        if !self.plain_done() || !self.house.repeat_ready || n != self.timer_done_key() { return }
+        let Some((total, name)) = self.house.completed.clone() else { return };
+        self.start_total(total, &name);
+    }
+
+    /// Keep a finished-card snapshot during its fade, while disabling its actions.
+    pub(super) fn timer_done(&self) -> Option<(f64, &str)> {
+        self.house.completed.as_ref().filter(|_| self.house.repeat_ready || self.scene != Done)
+            .map(|(total, name)| (*total, name.as_str()))
+    }
+
+    /// Zero is reserved for the legacy compact fallback. Each real completion gets
+    /// a distinct session key so a held press can't land on a later timer card.
+    pub(super) fn timer_done_key(&self) -> usize {
+        if self.timer_done().is_some() { self.house.completed_id } else { 0 }
+    }
+
+    pub(super) fn timer_done_size(&self) -> (f32, f32, f32) {
+        (350.0, if self.timer_done().is_some() { 96.0 } else { 72.0 }, 30.0)
+    }
+
+    pub(super) fn timer_done_forget(&mut self) {
+        self.house.repeat_ready = false;
+        self.house.completed = None;
     }
 
     /// Считать от `t` и запомнить: таймер переживёт перезапуск.
@@ -220,15 +298,20 @@ impl Isle {
     /// Место питомца в «Обзоре»: от середины островка, от его верха, размер.
     pub(super) fn home_nest(&mut self) -> Option<(f32, f32, f32)> {
         let wide = self.p.as_mut().map_or(125.0, |p| draw::wide(p, "00:00", BIG));
-        let down = (hoops(self.shown_rings().len()).3.max(LEFT) - LEFT) / 2.0;
-        Some(((wide + 12.0).round() + 39.0 - 202.0, 71.0 + (down + 5.0).round(), 42.0))
+        let down = (self.home_hoops(self.shown_rings().len()).3.max(LEFT) - LEFT) / 2.0;
+        Some(((wide + 12.0).round() + 39.0 - self.width_for(Tab::Home) / 2.0, 71.0 + (down + 5.0).round(), 42.0))
     }
 
     /// Таймер дошёл до конца.
-    pub(super) fn rang(&mut self) {
+    pub(super) fn rang(&mut self, total: Option<f64>) {
         self.open = false;
         self.focus_yields();
         self.jot_yields();
+        // Keep only a valid timer duration that can have been started by this program.
+        self.house.completed = total.filter(|t| t.is_finite() && *t > 0.0 && *t <= f64::from(u32::MAX) * 1e3)
+            .map(|total| (total, self.house.name.clone()));
+        self.house.completed_id = self.house.completed_id.wrapping_add(1).max(1);
+        self.house.repeat_ready = self.house.completed.is_some();
         self.hop(9.0, 1.2);
         self.popup(Done, 60.0);
         self.ring_bells();
@@ -241,9 +324,22 @@ impl Isle {
     }
 
     /// «Обзор»: `a` шириной 368.
+    fn home_hoops(&self, n: usize) -> (f32, f32, u16, f32) {
+        let (side, gap, size, tall) = hoops(n);
+        let extra = (self.width_for(Tab::Home) - 404.0).clamp(0.0, 140.0) / 140.0 * 12.0;
+        let text = size + extra.round() as u16;
+        (side + extra, gap, text, if n > 0 { tall + extra + f32::from(text - size) * 0.13 } else { 0.0 })
+    }
+
+    pub(super) fn home_room_extra(&self) -> f32 {
+        if self.width_for(Tab::Home) == 404.0 { return 0.0; }
+        let n = self.shown_rings().len();
+        self.home_hoops(n).3.max(LEFT) - hoops(n).3.max(LEFT)
+    }
+
     pub(super) fn home_page(&mut self, p: &mut Paint, a: R) {
         let (now, list, was) = (self.now, self.shown_rings(), p.alpha);
-        let (side, gap, size, tall) = hoops(list.len());
+        let (side, gap, size, tall) = self.home_hoops(list.len());
         let row = tall.max(LEFT);
         let y = (a.y + (row - LEFT) / 2.0).round();
         draw::roll(p, &self.clock, BIG, now, (a.x, y + 26.0), 0.0, INK);
@@ -392,11 +488,29 @@ impl Isle {
             }
         }
         let wide = (a.w - 32.0) / 5.0;
-        for (n, (mins, name)) in READY.into_iter().enumerate() {
-            // набранное время светлее: видно, что пустит «Старт»
-            let on = self.ui.tw(key("ready", n), 4, (timer.is_none() && mins == self.mins()) as u8 as f32, 0.25, EASE);
-            let how = Skin { bg: mix(FILL, 0x5a5a61ff, on), hot: mix(PLAIN.hot, 0x6a6a72ff, on), ..PLAIN };
-            self.pill(p, key("ready", n), r(a.x + (wide + 8.0) * n as f32, a.y + 66.0, wide, 36.0), &name, how);
+        if let Some(t) = timer {
+            let now = unix();
+            let limit = t.total + MINUTE_MS > TIMER_LIMIT;
+            let label = if limit { t!("Предел: 10 часов", "Limit: 10 hours") } else { t!("Добавить время", "Add time") };
+            ui::say(p, label, TEXT.size(110).mid(), r(a.x, a.y + 46.0, a.w, 18.0), DIM);
+            for (n, (mins, name)) in READY.into_iter().enumerate() {
+                let b = r(a.x + (wide + 8.0) * n as f32, a.y + 66.0, wide, 36.0);
+                let label = format!("+{}", name.t());
+                let how = Skin { s: TEXT.size(115), ..PLAIN };
+                if extended(t, now, mins).is_some() {
+                    self.pill(p, key("extend", n), b, &label, how);
+                } else {
+                    p.fill(b, 18.0, FILL);
+                    ui::say(p, &label, how.s.mid(), b, DIM);
+                }
+            }
+        } else {
+            for (n, (mins, name)) in READY.into_iter().enumerate() {
+                // набранное время светлее: видно, что пустит «Старт»
+                let on = self.ui.tw(key("ready", n), 4, (mins == self.mins()) as u8 as f32, 0.25, EASE);
+                let how = Skin { bg: mix(FILL, 0x5a5a61ff, on), hot: mix(PLAIN.hot, 0x6a6a72ff, on), ..PLAIN };
+                self.pill(p, key("ready", n), r(a.x + (wide + 8.0) * n as f32, a.y + 66.0, wide, 36.0), &name, how);
+            }
         }
         let asks = self.ui.tw(key("start", 0), 3, self.focus_asks(Part::Home) as u8 as f32, 0.2, EASE);
         for (text, c, seen) in [(t!("Звук, когда время выйдет", "A sound when the time is up"), INK, 1.0 - 2.0 * asks), (t!("Нажмите ещё раз: таймер заменит фокус", "Press again: the timer replaces focus"), AMBER, 2.0 * asks - 1.0)] {
@@ -414,6 +528,10 @@ impl Isle {
                 y += 38.0;
             }
         }
+        self.label(p, r(a.x, y + 1.0, 238.0, 26.0), t!("Измерить время", "Measure elapsed time"));
+        let name = t!("Секундомер", "Stopwatch");
+        let wide = p.exact(name, TEXT) + 26.0;
+        self.pill(p, key("watch-open", 0), r(a.right() - wide, y, wide, 28.0), name, PLAIN);
     }
 
     #[cfg(debug_assertions)]
@@ -476,6 +594,151 @@ mod tests {
     }
 
     #[test]
+    fn extension_preserves_elapsed_and_obeys_limit() {
+        let t = Timer { total: 300_000.0, end: 1_000_000.0, paused: None, lap: Lap::Plain };
+        let now = 900_000.0;
+        let plus = extended(t, now, 5).unwrap();
+        assert_eq!((plus.total, plus.end, plus.paused), (600_000.0, 1_300_000.0, None));
+        assert_eq!(t.total - t.left(now), plus.total - plus.left(now));
+        let paused = Timer { paused: Some(120_000.0), ..t };
+        let plus = extended(paused, now, 1).unwrap();
+        assert_eq!(plus.paused, Some(180_000.0));
+        assert_eq!(paused.total - paused.left(now), plus.total - plus.left(now));
+        let near = Timer { total: TIMER_LIMIT - MINUTE_MS, ..paused };
+        assert_eq!(extended(near, now, 1).unwrap().total, TIMER_LIMIT);
+        assert!(extended(near, now, 5).is_none());
+        assert!(extended(Timer { total: TIMER_LIMIT, ..paused }, now, 1).is_none());
+        assert!(extended(Timer { lap: Lap::Work, ..t }, now, 1).is_none());
+        assert!(extended(t, t.end, 1).is_none());
+        assert!(extended(t, now, 0).is_none());
+    }
+
+    #[test]
+    fn extending_keeps_timer_name_pause_schedule_and_persistence() {
+        let mut i = isle(json!({}));
+        i.show(Tab::Timer);
+        i.start(300, "tea");
+        let before = i.timer.unwrap();
+        i.clicked(Key(Part::Home, "extend", 1));
+        let after = i.timer.unwrap();
+        assert_eq!((after.total, after.end), (before.total + 300_000.0, before.end + 300_000.0));
+        assert_eq!(i.house.name, "tea");
+        assert_eq!(i.due.iter().filter(|d| d.0 == Due::Timer).count(), 1);
+        i.pause();
+        let before = i.timer.unwrap();
+        i.clicked(Key(Part::Home, "extend", 0));
+        let after = i.timer.unwrap();
+        assert_eq!(after.paused, before.paused.map(|left| left + MINUTE_MS));
+        assert_eq!(after.total, before.total + MINUTE_MS);
+        assert!(!i.due.iter().any(|d| d.0 == Due::Timer));
+        assert_eq!(Timer::read(i.pref("timer")), Some(after));
+        assert_eq!(isle(Value::Object(i.keep.clone())).timer, Some(after));
+        i.pause();
+        assert_eq!(i.due.iter().filter(|d| d.0 == Due::Timer).count(), 1);
+        i.count_from(Timer::new(300_000.0, Lap::Work));
+        let before = i.timer;
+        let saved = i.pref("timer").clone();
+        i.clicked(Key(Part::Home, "extend", 0));
+        assert_eq!(i.timer, before);
+        assert_eq!(i.pref("timer"), &saved);
+        i.home_click(Key(Part::Home, "reset", 0));
+        i.clicked(Key(Part::Home, "extend", 0));
+        assert!(i.timer.is_none());
+    }
+
+    #[test]
+    fn repeat_completed_timer_uses_extended_duration_and_name_once() {
+        let mut i = isle(json!({"sound":false}));
+        i.show(Tab::Timer);
+        i.start(300, "tea");
+        i.clicked(Key(Part::Home, "extend", 1));
+        i.pause();
+        i.clicked(Key(Part::Home, "extend", 0));
+        i.pause();
+        let total = i.timer.unwrap().total;
+        assert_eq!(total, 660_000.0);
+        // Actual expiration path, including a timer whose end passed while the PC slept.
+        i.set_timer(Some(Timer { end: unix() - 10_000.0, ..i.timer.unwrap() }));
+        assert!(i.timer.is_none() && i.pref("timer").is_null() && i.plain_done());
+        assert_eq!(i.timer_done(), Some((total, "tea")));
+        assert_eq!(i.timer_done_size(), (350.0, 96.0, 30.0));
+        let first = i.timer_done_key();
+        assert_ne!(first, 0);
+        i.spot.covered = true;
+        i.clicked(Key(Part::Home, "repeat", first));
+        assert!(i.timer.is_none(), "covered card cannot be clicked");
+        i.spot.covered = false;
+        let before = unix();
+        i.clicked(Key(Part::Home, "repeat", first));
+        let repeated = i.timer.unwrap();
+        assert_eq!((repeated.total, repeated.paused, repeated.lap), (total, None, Lap::Plain));
+        assert!(repeated.end >= before + total && repeated.end <= unix() + total);
+        assert_eq!(i.house.name, "tea");
+        assert!(i.pop.is_none() && !i.house.repeat_ready);
+        assert_eq!(i.due.iter().filter(|d| d.0 == Due::Timer).count(), 1);
+        i.clicked(Key(Part::Home, "repeat", first)); // late double-click
+        assert_eq!(i.timer, Some(repeated));
+
+        i.start(120, "water");
+        i.set_timer(Some(Timer { end: unix() - 1.0, ..i.timer.unwrap() }));
+        let second = i.timer_done_key();
+        assert_ne!(first, second);
+        for name in ["repeat", "more", "ok"] {
+            i.clicked(Key(Part::Home, name, first)); // old press reaches a distinct completed card
+            assert!(i.timer.is_none() && i.pop == Some(Done));
+        }
+        i.clicked(Key(Part::Home, "repeat", second));
+        assert_eq!(i.timer.unwrap().total, 120_000.0);
+        assert_eq!(i.house.name, "water");
+    }
+
+    #[test]
+    fn restored_expired_timer_can_repeat_but_dismissed_card_cannot() {
+        let total = 90_000.0;
+        let mut i = isle(json!({"sound":false, "timer": {"total": total, "end": unix() - 36e5}}));
+        assert!(i.plain_done());
+        assert_eq!(i.timer_done(), Some((total, ""))); // names are session-only, as before
+        let first = i.timer_done_key();
+        i.clicked(Key(Part::Home, "repeat", first));
+        assert_eq!(i.timer.unwrap().total, total);
+        i.set_timer(Some(Timer { end: unix() - 1.0, ..i.timer.unwrap() }));
+        let second = i.timer_done_key();
+        i.clicked(Key(Part::Home, "ok", second));
+        i.clicked(Key(Part::Home, "repeat", second));
+        assert!(i.timer.is_none() && i.pref("timer").is_null());
+        let restored = isle(Value::Object(i.keep.clone()));
+        assert!(restored.house.completed.is_none() && !restored.house.repeat_ready);
+    }
+
+    #[test]
+    fn repeat_cannot_replace_focus_or_reminder_card() {
+        let mut i = isle(json!({"sound":false, "focus":true, "jot":true}));
+        i.set_timer(Some(Timer { total: 60_000.0, end: unix() - 1.0, paused: None, lap: Lap::Plain }));
+        assert!(i.house.repeat_ready);
+        let first = i.timer_done_key();
+        i.unpop();
+        i.count_from(Timer { total: 60_000.0, end: unix() - 1.0, paused: None, lap: Lap::Rest });
+        assert!(i.focus_size().is_some() && i.pop == Some(Done));
+        let timer = i.timer;
+        i.clicked(Key(Part::Home, "repeat", first));
+        assert_eq!(i.timer, timer);
+        assert!(i.focus_size().is_some() && !i.house.repeat_ready);
+        i.focus_yields();
+        i.unpop();
+        i.set_timer(Some(Timer { total: 60_000.0, end: unix() - 1.0, paused: None, lap: Lap::Plain }));
+        let second = i.timer_done_key();
+        i.unpop();
+        i.fixed = Moment::of("2027-01-02T12:00:00");
+        let at = launch::when::secs(&i.time()) - 10;
+        i.jot_put(crate::jot::Note { text: "Tea".into(), at: Some(at), ..Default::default() }, 0.0);
+        i.now += 3.0;
+        i.overdue();
+        assert!(i.jot_size().is_some() && i.pop == Some(Done));
+        i.clicked(Key(Part::Home, "repeat", second));
+        assert!(i.timer.is_none() && i.jot_size().is_some() && !i.house.repeat_ready);
+    }
+
+    #[test]
     fn bells() {
         let mut i = isle(json!({}));
         i.show(Tab::Timer);
@@ -485,15 +748,15 @@ mod tests {
             i.home_due(0);
         }
         assert_eq!(i.house.rung, 4);
-        i.home_click(Key(Part::Home, "more", 0));
+        i.home_click(Key(Part::Home, "more", i.timer_done_key()));
         assert!(i.pop.is_none() && i.timer.is_some_and(|t| t.total == 6e4));
         // закрыли плашку или выключили звук: больше не звенит
-        i.rang();
+        i.rang(None);
         i.home_click(Key(Part::Home, "ok", 0));
         i.home_due(0);
         assert!(i.pop.is_none() && i.house.rung == 5);
         i.home_click(Key(Part::Home, "sound", 0));
-        i.rang();
+        i.rang(None);
         assert_eq!(i.house.rung, 5);
     }
 

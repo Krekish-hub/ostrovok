@@ -15,7 +15,12 @@ const SIDE: usize = 5;
 const ROW: f32 = 87.0;
 /// Подсказка сверху и строка с кнопками снизу. Выше 260 островок раскрываться не умеет.
 const HEAD: f32 = 23.0;
-const FOOT: f32 = 37.0;
+const FOOT: f32 = 63.0;
+/// Quick sets add only cards that aren't already on the desktop.
+const PRESETS: [[Kind; 3]; 2] = [
+    [Kind::Clock, Kind::Month, Kind::Focus],
+    [Kind::Clock, Kind::Pc, Kind::Cells],
+];
 /// Сколько секунд вместо «+» видна галочка: легла.
 const LAID: f64 = 1.1;
 /// Сколько дел отдаём карточкам: на самой большой помещается меньше.
@@ -44,19 +49,19 @@ impl Isle {
     pub(in super::super) fn wid_hello(&mut self) {
         self.wids.list = Slot::list(self.pref("wid.list"));
         if self.wid_on() {
-            self.wid_ask(None);
+            self.wid_ask(None, false);
         }
     }
 
     /// Включить модуль или заново рассказать о нём окну. `add`: что положить ещё.
-    fn wid_ask(&mut self, add: Option<Vec<Kind>>) {
+    fn wid_ask(&mut self, add: Option<Vec<Kind>>, missing: bool) {
         self.wids.told.clear();
         let mut v = json!({"t": "wid", "on": true, "skin": self.wid_skin(), "list": self.wids.list.iter().map(Slot::json).collect::<Vec<_>>()});
         if let Some(all) = self.wid_news() {
             all.into_iter().for_each(|(k, n)| v[k] = n);
         }
         if let Some(add) = add {
-            v["add"] = add.into_iter().map(Kind::id).collect();
+            v[if missing { "add-missing" } else { "add" }] = add.into_iter().map(Kind::id).collect();
         }
         self.ask(v);
     }
@@ -70,7 +75,7 @@ impl Isle {
         // в первый раз стол не должен остаться пустым
         let first = self.pref("wid.list").is_null();
         let more = if self.has("sky") { Kind::Sky } else { Kind::Pc };
-        self.wid_ask(first.then(|| vec![Kind::Clock, Kind::Month, more]));
+        self.wid_ask(first.then(|| vec![Kind::Clock, Kind::Month, more]), false);
     }
 
     fn wid_skin(&self) -> usize {
@@ -172,7 +177,22 @@ impl Isle {
                 }
                 // первая карточка сама включает модуль
                 self.store("wid", json!(true));
-                self.wid_ask(Some(vec![kind]));
+                self.wid_ask(Some(vec![kind]), false);
+            }
+            "preset" => {
+                let Some(kinds) = PRESETS.get(k.2) else { return };
+                if self.wid_on() && self.wid_preset_missing(kinds) == 0 { return }
+                self.wids.full = 0.0;
+                for kind in kinds.iter().filter(|kind| !self.wids.list.iter().any(|s| s.kind == **kind)) {
+                    self.wids.laid[*kind as usize] = self.now;
+                }
+                // Send the whole set to the host: its live list is authoritative, including
+                // other clicks whose replies have not yet returned to the island.
+                if self.wid_on() {
+                    return self.ask(json!({"t": "wid", "add-missing": kinds.map(Kind::id)}));
+                }
+                self.store("wid", json!(true));
+                self.wid_ask(Some(kinds.to_vec()), true);
             }
             "edit" => self.ask(json!({"t": "wid", "edit": !self.wids.edit})),
             "skin" => {
@@ -183,11 +203,17 @@ impl Isle {
         }
     }
 
+    fn wid_preset_missing(&self, kinds: &[Kind]) -> usize {
+        kinds.iter().filter(|kind| !self.wids.list.iter().any(|s| s.kind == **kind)).count()
+    }
+
     pub(in super::super) fn wid_about(&self, name: &str, n: usize) -> Option<&'static str> {
         Some(match (name, n) {
             ("edit", _) if !self.wids.edit => t!("Или правой кнопкой по самой карточке", "Or right-click a card"),
             ("skin", 0) => t!("Цвета островка", "The island’s colors"),
             ("skin", 2) => t!("Светлые или тёмные вместе с Windows", "Light or dark, following Windows"),
+            ("preset", 0) => t!("Часы, календарь и Фокус. Только недостающие карточки", "Clock, calendar and Focus. Adds missing cards only"),
+            ("preset", 1) => t!("Часы, компьютер и заряд. Только недостающие карточки", "Clock, computer and batteries. Adds missing cards only"),
             _ => return None,
         })
     }
@@ -244,6 +270,16 @@ impl Isle {
             self.pill(p, key("edit", 0), r(a.x, y - 13.0, wide, 26.0), text, how);
         }
         self.seg(p, key("skin", 0), (a.right(), y), &[t!("Островок", "Island"), t!("Светлые", "Light"), "Windows"], self.wid_skin());
+        let y = y + 28.0;
+        say(p, t!("Добавить набор", "Add quick set"), TEXT.size(115), r(a.x, y - 11.0, a.w - 240.0, 22.0), DIM);
+        for (n, name) in [t!("Время", "Time"), t!("ПК", "PC")].into_iter().enumerate() {
+            let missing = self.wid_preset_missing(&PRESETS[n]);
+            let label = if missing > 0 { format!("{name} +{missing}") }
+                else if self.wid_on() { format!("{name} ✓") }
+                else { name.into() };
+            let how = Skin { s: TEXT.size(115), ..PLAIN };
+            self.pill(p, key("preset", n), r(a.right() - 112.0 - (1 - n) as f32 * 120.0, y - 11.0, 112.0, 22.0), &label, how);
+        }
         p.pop();
         p.alpha = was;
     }
@@ -382,6 +418,47 @@ mod tests {
         assert_eq!(asked(&log), [json!({"t": "wid", "edit": true}), json!({"t": "wid", "edit": false})]);
         i.now += 9.0;
         assert!(!i.wid_step());
+    }
+
+    #[test]
+    fn quick_sets_add_missing_without_replacing_saved_slots() {
+        let (mut i, log) = isle(json!({}));
+        i.show(Tab::Wid);
+        i.wid_click(key("preset", 0));
+        let all = asked(&log);
+        assert!(i.wid_on() && all.len() == 1 && all[0]["on"] == true);
+        assert_eq!(all[0]["add-missing"], json!(["clock", "month", "focus"]));
+        assert!(all[0]["add"].is_null());
+
+        let old = json!({"id": 71, "kind": "clock", "size": 2, "face": 4, "screen": "B", "x": 70, "y": 90});
+        let saved = json!([old.clone(), slot(72, "month")]);
+        i.heard(&json!({"t": "cards", "list": saved}));
+        let _ = asked(&log);
+        assert_eq!(i.wid_preset_missing(&PRESETS[0]), 1);
+        i.wid_click(key("preset", 0));
+        i.wid_click(key("preset", 0)); // Host can receive both before reporting its new list.
+        assert_eq!(asked(&log), vec![json!({"t":"wid", "add-missing":["clock", "month", "focus"]}); 2]);
+        assert_eq!(i.pref("wid.list"), &saved);
+        i.heard(&json!({"t": "cards", "list": [old.clone(), slot(72, "month"), slot(73, "focus")]}));
+        let _ = asked(&log);
+        assert_eq!(i.wid_preset_missing(&PRESETS[0]), 0);
+        i.wid_click(key("preset", 0));
+        assert!(asked(&log).is_empty());
+        i.wid_click(key("preset", 1));
+        assert_eq!(asked(&log), [json!({"t":"wid", "add-missing":["clock", "pc", "cells"]})]);
+        i.wid_click(key("add", 0)); // Manual add remains allowed to create a second clock.
+        assert_eq!(asked(&log), [json!({"t":"wid", "add":["clock"]})]);
+        i.wid_click(key("preset", 99));
+        assert!(asked(&log).is_empty());
+
+        i.wid_turn(false);
+        let _ = asked(&log);
+        let before = i.pref("wid.list").clone();
+        i.wid_click(key("preset", 0));
+        let all = asked(&log);
+        assert!(all.len() == 1 && all[0]["on"] == true && all[0]["list"].as_array().unwrap().len() == 3);
+        assert_eq!(all[0]["add-missing"], json!(["clock", "month", "focus"]));
+        assert_eq!(i.pref("wid.list"), &before);
     }
 
     /// Дела уходят к карточкам, только пока там есть карточка с делами, и только когда сменились.

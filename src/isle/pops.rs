@@ -590,12 +590,27 @@ impl Isle {
         if let Some((w, h, _)) = self.focus_size() {
             return self.focus_card(p, r(a.mid().0 - w / 2.0, a.y, w, h));
         }
-        let y = a.y + a.h / 2.0;
+        let completed = self.timer_done().map(|(total, name)| (total, name.to_owned()));
+        let y = if completed.is_some() { a.y + 25.0 } else { a.y + a.h / 2.0 };
         let b = r(a.x + 20.0, y - 13.0, 26.0, 26.0);
         let turn = if self.still { 0.0 } else { keys(self.been(Done) / 1.1 % 1.0, &BELLS) };
         p.spin((b.mid().0, b.y + 2.6), turn);
         p.icon(draw::BELL, b, AMBER, 1.8);
         p.pop();
+        if let Some((total, name)) = completed {
+            lines(p, (a.x + 60.0, y), 160.0, &[(t!("Время вышло", "Time’s up"), TEXT.size(150).bold(), INK), (&name, TEXT.size(120), DIM)]);
+            let span = span((total / 1000.0).ceil() as u64);
+            let mut font = TEXT.size(190).num().bold().right();
+            let need = p.exact(&span, font);
+            if need > 104.0 { font.size = (font.size as f32 * 102.0 / need) as u16; }
+            ui::say(p, &span, font, r(a.right() - 124.0, y - 18.0, 108.0, 36.0), DIM);
+            let w = (a.w - 48.0) / 3.0;
+            let completion = self.timer_done_key();
+            for (n, (key, text, how)) in [("repeat", t!("Повтор", "Repeat"), PLAIN), ("more", t!("+1 мин", "+1 min"), PLAIN), ("ok", t!("Готово", "Done"), MAIN)].into_iter().enumerate() {
+                self.pill(p, Key(Part::Home, key, completion), r(a.x + 16.0 + n as f32 * (w + 8.0), a.y + 52.0, w, 32.0), text, how);
+            }
+            return;
+        }
         lines(p, (a.x + 60.0, y), 130.0, &[(t!("Время вышло", "Time’s up"), TEXT.size(150).bold(), INK), (&self.house.name.clone(), TEXT.size(120), DIM)]);
         let mut right = a.right() - 16.0;
         // кнопки таймера: их нажатия придут прямо в `home_click`

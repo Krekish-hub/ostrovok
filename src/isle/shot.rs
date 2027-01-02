@@ -512,7 +512,7 @@ impl Isle {
     pub(super) fn shot_over(&mut self, p: &mut Paint) {
         let mut s = std::mem::take(&mut self.shot);
         let k = self.press.x(self.now);
-        p.push((STAGE.0 / 2.0, TOP), (k, k), (0.0, 0.0));
+        p.push((self.stage.0 / 2.0, TOP), (k, k), (0.0, 0.0));
         if let Some(o) = &s.old {
             self.shot_pic(p, o, &s);
         }
@@ -529,18 +529,19 @@ impl Isle {
     }
 
     fn shot_pic(&mut self, p: &mut Paint, o: &One, s: &Card) {
-        let (now, a, was) = (self.now, seat(o.side, s.col), p.alpha);
+        let (now, mut a, was) = (self.now, seat(o.side, s.col), p.alpha);
+        a.x += (self.stage.0 - STAGE.0) / 2.0;
         let ((cx, cy), big, round) = (a.mid(), o.big(), (a.w.min(a.h) * 0.22).min(13.0));
         let Some(pic) = self.pics.at(p, &o.pic(), a.h * big) else { return };
         // полёт: от большой, висящей под самым краем экрана, к месту в карточке
         let (f, went) = (o.fly.x / 100.0, if self.still { 99.0 } else { (now - o.since) as f32 });
-        let from = (STAGE.0 / 2.0, TOP + 12.0 + a.h * big / 2.0);
+        let from = (self.stage.0 / 2.0, TOP + 12.0 + a.h * big / 2.0);
         let (mut x, mut y) = (from.0 + (cx - from.0) * f, from.1 + (cy - from.1) * f);
         let mut k = (big + (1.0 - big) * f) * (0.93 + 0.07 * bend(OUT, went / 0.24));
         let mut seen = bend(EASE, went / 0.11);
         let mut lift = 1.0 - f.clamp(0.0, 1.0);
         if let Some(t) = o.left {
-            let (t, mid) = ((now - t) as f32, STAGE.0 / 2.0);
+            let (t, mid) = ((now - t) as f32, self.stage.0 / 2.0);
             let (w, h) = ((self.w.x / wide(o.side, s.col)).min(1.0), (self.tall.x / TALL).min(1.0));
             if s.now.is_none() && matches!(self.scene, Idle | Peek | Track) {
                 // сжимается вместе с самим островком, не выглядывая из него

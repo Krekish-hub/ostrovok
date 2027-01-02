@@ -273,7 +273,7 @@ impl Isle {
         self.now = self.born.elapsed().as_secs_f64();
         while let Some(e) = EVENTS.with(|q| q.borrow_mut().pop_front()) {
             let up = TOP - self.lift();
-            let at = |x: f32, y: f32| (x / self.spot.scale - STAGE.0 / 2.0, y / self.spot.scale - up);
+            let at = |x: f32, y: f32| (x / self.spot.scale - self.stage.0 / 2.0, y / self.spot.scale - up);
             match e {
                 Ev::Move(x, y) => {
                     let (x, y) = at(x, y);
@@ -331,6 +331,10 @@ impl Isle {
                     self.live = true;
                 }
                 Ev::Key(k, ..) if self.meet_held() && k == VK_ESCAPE => self.meet_skip(),
+                Ev::Key(k, false, false) if self.scene == Open && self.tab == Tab::Stopwatch && !self.spot.covered => {
+                    if k == VK_RETURN { self.stopwatch_click("watch-toggle"); }
+                    if k == VK_ESCAPE { self.show(Tab::Timer); }
+                }
                 Ev::Key(..) | Ev::Letter(_) => {}
                 Ev::Blur => {
                     self.launch_blur();
@@ -369,6 +373,7 @@ impl Isle {
         self.live = false;
         let busy = self.step(dt.clamp(0.0, 0.05));
         self.live |= busy;
+        if self.adapt_stage() { self.seat(); }
         if seen {
             // под игрой окно сворачивали: разворачиваем
             let (size, scale) = (self.size(), self.spot.scale);
@@ -426,7 +431,7 @@ impl Isle {
     }
 
     pub(super) fn size(&self) -> (u32, u32) {
-        ((STAGE.0 * self.spot.scale).round() as u32, (STAGE.1 * self.spot.scale).round() as u32)
+        ((self.stage.0 * self.spot.scale).round() as u32, (self.stage.1 * self.spot.scale).round() as u32)
     }
 
     /// Зовётся раз в секунду: окно трогаем, только если что-то сменилось.
@@ -438,10 +443,21 @@ impl Isle {
             self.strain.game = Some(Instant::now());
         }
         if self.spot.covered { self.later(Due::Fold, crate::paint::AWAY.as_secs_f64()) } else { self.never(Due::Fold) }
+        self.stopwatch_scene();
         // прозрачность выключают в настройках Windows, пока островок работает
         if self.look.bg & 255 < 255 && self.clear == frost::allowed() {
             self.clear = !self.clear;
             self.live = true;
+        }
+        // The work area may change without a new Spot (e.g. taskbar mode).
+        // Reuse the existing Place event only while a larger panel is open.
+        let expanding = self.scene == Open && self.open_size_at() != 0;
+        if new || expanding {
+            let room = expanded::room(self.h, self.spot);
+            let changed = self.room != room;
+            self.room = room;
+            if expanding && (new || changed) { self.go(); }
+            if new || changed { self.adapt_stage(); }
         }
         self.seat();
         if new {
@@ -500,7 +516,7 @@ impl Isle {
             GetWindowRect(self.h, &mut a).ok()?;
         }
         let k = self.spot.scale;
-        Some(((c.x - a.left) as f32 / k - STAGE.0 / 2.0, (c.y - a.top) as f32 / k - TOP + self.lift()))
+        Some(((c.x - a.left) as f32 / k - self.stage.0 / 2.0, (c.y - a.top) as f32 / k - TOP + self.lift()))
     }
 
     pub(super) fn free_mouse(&self) {
@@ -607,7 +623,7 @@ impl Isle {
                 }
                 if let Some(a) = find(self) {
                     let k = v["at"].as_f64().unwrap_or(0.5) as f32;
-                    let (x, y) = (a.x + a.w * k - STAGE.0 / 2.0, a.y + a.h / 2.0 - TOP);
+                    let (x, y) = (a.x + a.w * k - self.stage.0 / 2.0, a.y + a.h / 2.0 - TOP);
                     self.moved(x, y);
                     if v["do"] != "to" {
                         self.pressed(x, y);

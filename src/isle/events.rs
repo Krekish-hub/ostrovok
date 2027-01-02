@@ -680,7 +680,7 @@ impl Isle {
         let was = p.alpha;
         // вид сменился на ходу: новое проявляется
         p.alpha *= if self.still { 1.0 } else { bend(EASE, ((self.now - self.events.laid.2) / 0.3) as f32) };
-        let mid = STAGE.0 / 2.0;
+        let mid = self.stage.0 / 2.0;
         match &list[..] {
             [] => {}
             [one] => self.live_one(p, one, r(mid - 182.0, TOP, 364.0, 66.0)),
